@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useReducer } from 'react'
-import { createDeck } from '../game/deck'
-import { PAIRS_BY_DIFFICULTY } from '../game/difficulty'
-import { createGameState, gameReducer } from '../game/gameReducer'
-import type { Difficulty } from '../game/types'
+import {
+  createDeck,
+  createGameState,
+  gameReducer,
+  MISMATCH_DELAY_MS,
+  PAIRS_BY_DIFFICULTY,
+  type Difficulty,
+} from '@memory-game/game'
 import { loadProgress, saveProgress } from '../utils/progressStorage'
-
-const MISMATCH_DELAY_MS = 900
 
 const useGame = () => {
   const [state, dispatch] = useReducer(gameReducer, undefined, () => createGameState(loadProgress()))

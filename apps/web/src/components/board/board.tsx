@@ -1,6 +1,6 @@
 import { memo } from 'react'
 import Card from '../card/card'
-import type { Difficulty, GameCard, GameStatus } from '../../game/types'
+import type { Difficulty, GameCard, GameStatus } from '@memory-game/game'
 import { BoardContainer } from '../../styles/board'
 
 interface BoardProps {

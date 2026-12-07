@@ -1,5 +1,11 @@
-import { createEmptyBestMoves, DEFAULT_DIFFICULTY, DIFFICULTIES, isDifficulty } from '../game/difficulty'
-import type { BestMoves, Difficulty } from '../game/types'
+import {
+  createEmptyBestMoves,
+  DEFAULT_DIFFICULTY,
+  DIFFICULTIES,
+  isDifficulty,
+  type BestMoves,
+  type Difficulty,
+} from '@memory-game/game'
 
 export const PROGRESS_STORAGE_KEY = 'memory-game:progress'
 

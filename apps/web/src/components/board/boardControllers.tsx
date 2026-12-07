@@ -1,5 +1,4 @@
-import { DIFFICULTIES } from '../../game/difficulty'
-import type { Difficulty } from '../../game/types'
+import { DIFFICULTIES, type Difficulty } from '@memory-game/game'
 import { BoardControllersContainer } from '../../styles/board'
 
 interface BoardControllersProps {

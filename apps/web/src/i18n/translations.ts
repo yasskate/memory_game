@@ -1,4 +1,4 @@
-import type { Difficulty } from '../game/types'
+import type { Difficulty } from '@memory-game/game'
 
 export type Language = 'es' | 'en'
 
