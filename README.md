@@ -11,7 +11,16 @@ La interfaz está disponible en español e inglés; usa el selector de idioma en
 - Node `22.13.0` (gestionado por asdf en `.tool-versions`)
 - Yarn `1.22.22` mediante Corepack
 
+## Estructura
+
+Monorepo con Yarn workspaces:
+
+- `apps/web/`: el juego (Vite + React), desplegado en Vercel.
+- `docs/`: especificación y arquitectura del modo multijugador, en desarrollo.
+
 ## Desarrollo
+
+Desde la raíz del repo:
 
 ```bash
 corepack yarn install
@@ -21,16 +30,14 @@ corepack yarn dev
 ## Calidad
 
 ```bash
-corepack yarn test
-corepack yarn test:watch
-corepack yarn test:coverage
-corepack yarn build
-corepack yarn verify
+corepack yarn test     # pruebas de todos los workspaces
+corepack yarn build    # compilación de todos los workspaces
+corepack yarn verify   # pruebas + compilación
+corepack yarn workspace @memory-game/web test:watch
+corepack yarn workspace @memory-game/web test:coverage
 ```
 
-`verify` ejecuta las pruebas y la compilación de producción.
-
-## Arquitectura
+## Arquitectura del juego (`apps/web`)
 
 - `src/game/`: reducer puro, niveles de dificultad, creación/barajado de cartas y reglas testeadas.
 - `src/hooks/useGame.ts`: coordina el retraso de cartas no emparejadas, limpia el temporizador al reiniciar y guarda el progreso.
@@ -41,4 +48,4 @@ corepack yarn verify
 
 ## Deploy en Vercel
 
-Vercel detecta Vite sin configuración adicional. Usa el comando de build definido en `package.json` y sirve `dist`. El proyecto fija Node 22 mediante `engines` para que el entorno remoto coincida con el local.
+El proyecto de Vercel usa `apps/web` como *Root Directory*. Vercel detecta Vite y el workspace de Yarn, instala desde la raíz y sirve `apps/web/dist`. El proyecto fija Node 22 mediante `engines` para que el entorno remoto coincida con el local.

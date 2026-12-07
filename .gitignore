@@ -25,4 +25,4 @@ dist-ssr
 *.sw?
 
 # High-resolution card illustrations stay local; the game uses the WebP files in src/assets/cards
-design/cards/masters/
+apps/web/design/cards/masters/

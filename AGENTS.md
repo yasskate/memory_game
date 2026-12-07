@@ -3,10 +3,12 @@
 ## Working agreement
 
 - Use Node 22.13.0 through asdf (`.tool-versions`) and Yarn 1.22.22.
-- Run `yarn verify` before handing off a change. `yarn test` is non-interactive; use `yarn test:watch` while developing.
-- Vercel deploys the static Vite output from `dist`; keep `package.json` `engines.node` aligned with `.tool-versions`.
+- This is a Yarn workspaces monorepo: `apps/web` is the game frontend. Install from the repo root.
+- Run `yarn verify` from the root before handing off a change; it runs every workspace's tests and build. `yarn test` is non-interactive; use `yarn workspace @memory-game/web test:watch` while developing.
+- Vercel deploys the static Vite output from `apps/web/dist` (project Root Directory: `apps/web`). Keep `engines.node` in both the root and `apps/web` `package.json` aligned with `.tool-versions`.
+- Multiplayer work follows `docs/specs/multiplayer.md` and `docs/architecture/multiplayer.md`.
 
-## Project map
+## Project map (`apps/web`)
 
 - `src/game/` contains the deterministic game state machine and its unit tests. Keep its reducer pure: no timers, mutable state, or browser APIs.
 - `src/hooks/useGame.ts` owns the mismatch timeout and must clean it up on reset or unmount.
