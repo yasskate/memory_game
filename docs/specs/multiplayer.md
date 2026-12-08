@@ -1,6 +1,6 @@
 # Especificación: partidas 1 vs 1 por invitación, historial y rachas
 
-Estado: aprobada (2026-12-07). La arquitectura técnica se define en un documento aparte.
+Estado: aprobada (2026-12-07), actualizada el 2026-12-08 con lo decidido en los ADR. Las decisiones técnicas están en [`docs/adr/`](../adr/README.md) y la vista general en [la arquitectura](../architecture/multiplayer.md).
 
 ## Historia de usuario
 
@@ -24,7 +24,7 @@ Como jugador quiero:
 | 6 | Dificultad | La elige quien crea la partida; el invitado no la cambia. |
 | 7 | Primer turno | Se sortea al azar. |
 | 8 | Tiempo por turno | Sin límite. |
-| 9 | Identidad | Primero se juega como invitado, con un apodo y la identidad guardada en el dispositivo. Después se puede vincular una cuenta (Google o enlace mágico por correo), conservando el historial previo. |
+| 9 | Identidad | Primero se juega como invitado, con un apodo y la identidad guardada en el dispositivo. Después se puede vincular una cuenta (Google o enlace mágico por correo), conservando el historial previo si la cuenta es nueva (ver 21). Apodos: únicos para registrados, libres para invitados (ADR-0009). |
 | 10 | Reconocer al rival | Por su identidad (de invitado o de cuenta), no por el apodo. Dos apodos iguales son jugadores distintos. |
 | 11 | Invitar = retar | Es la misma acción: crear una partida y compartir su link. |
 | 12 | Compartir | Menú nativo de compartir, botones directos de WhatsApp y Telegram, y "copiar link". |
@@ -34,13 +34,15 @@ Como jugador quiero:
 | 16 | Desconexión | 60 s de gracia para volver; después, se pierde por abandono. |
 | 17 | Abandono | Cuenta como derrota para quien se fue y como victoria para el rival, en el historial y en la racha. |
 | 18 | Revancha | Se puede pedir al terminar, con el mismo rival y sin link nuevo. |
-| 19 | Alcance del historial | Incluye partidas en solitario y multijugador. |
+| 19 | Alcance del historial | Incluye partidas en solitario y multijugador. Las partidas en solitario solo se registran si el jugador ya tiene identidad; las de quien nunca creó una no se guardan. |
 | 20 | Datos por partida | Fecha, modo, dificultad, rival, movimientos y pares de cada jugador, movimientos totales, resultado (ganador/perdedor/empate) y si hubo abandono. |
-| 21 | Acceso al historial | Como invitado, solo en ese dispositivo. Con cuenta vinculada, en cualquier dispositivo. |
+| 21 | Acceso al historial | Como invitado, solo en ese dispositivo. Con cuenta vinculada, en cualquier dispositivo. Si el invitado intenta vincular una cuenta que ya existe, se le avisa que sus partidas de invitado no se transferirán y elige entre iniciar sesión con esa cuenta o seguir como invitado (ADR-0008). |
 | 22 | Estadísticas por rival | Victorias, derrotas, empates y racha actual (por ejemplo, "3 victorias seguidas"). |
 | 23 | Modo solitario | Sin cambios; conserva los mejores resultados por dificultad. |
 | 24 | Exclusiones | Sin chat, espectadores, emparejamiento con desconocidos, lista de amigos ni notificaciones push. |
 | 25 | Idioma | Cada jugador ve la interfaz en su propio idioma (es/en), sin importar el del rival. |
+| 26 | Retador ausente | Si el invitado llega y el retador no está en la sala, ve "El retador salió de la sala. Esperemos 1 minuto a ver si tiene el valor de enfrentarte" con una cuenta regresiva. Si el retador no vuelve, puede seguir esperando (el reto vence a las 24 h) o crear su propio reto. No se registra resultado (ADR-0011). |
+| 27 | Dispositivos | Cada dispositivo sin cuenta es un jugador distinto. Con cuenta, el mismo usuario retoma su asiento desde otro dispositivo (ADR-0007, ADR-0011). |
 
 ## Alcance
 
@@ -69,6 +71,7 @@ Como jugador quiero:
 - [ ] Quien abre un link válido pone un apodo, si aún no tiene identidad, y entra a la sala.
 - [ ] Un tercero que abre el link ve "partida llena / no disponible".
 - [ ] Un link sin aceptar deja de funcionar a las 24 h.
+- [ ] Si el retador no está cuando llega el invitado, el invitado ve el aviso con la cuenta regresiva de 1 minuto y, al terminar, puede seguir esperando o crear su propio reto.
 
 ### Partida
 
@@ -81,10 +84,12 @@ Como jugador quiero:
 
 ### Historial y rachas
 
-- [ ] Cada partida terminada (en solitario o multijugador) queda guardada con todos los datos del supuesto 20.
+- [ ] Cada partida multijugador terminada, y cada partida en solitario de un jugador con identidad, queda guardada con todos los datos del supuesto 20.
 - [ ] Puedo ver mi historial ordenado por fecha.
 - [ ] Puedo ver, contra cada rival, mis victorias, derrotas, empates y racha actual.
-- [ ] Al vincular una cuenta conservo el historial que tenía como invitado y lo veo desde otro dispositivo.
+- [ ] Al vincular una cuenta nueva conservo el historial que tenía como invitado y lo veo desde otro dispositivo.
+- [ ] Al intentar vincular una cuenta que ya existe, veo cuántas partidas de invitado no se transferirán y elijo entre iniciar sesión o seguir como invitado.
+- [ ] No puedo registrarme con un apodo que ya usa otro jugador registrado.
 
 ### Sin regresiones
 
