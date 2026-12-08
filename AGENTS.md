@@ -2,7 +2,7 @@
 
 ## Working agreement
 
-- Use Node 22.13.0 through asdf (`.tool-versions`) and Yarn 1.22.22.
+- Use Node 24.11.1 through asdf (`.tool-versions`) and Yarn 1.22.22.
 - This is a Yarn workspaces monorepo: `apps/web` is the game frontend and `packages/game` the pure game rules shared with the future server. Install from the repo root.
 - Run `yarn verify` from the root before handing off a change; it runs every workspace's tests and build. `yarn test` is non-interactive; use `yarn workspace @memory-game/web test:watch` while developing.
 - Vercel deploys the static Vite output from `apps/web/dist` (project Root Directory: `apps/web`). Keep `engines.node` in both the root and `apps/web` `package.json` aligned with `.tool-versions`.

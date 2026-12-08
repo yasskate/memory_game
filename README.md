@@ -8,7 +8,7 @@ La interfaz está disponible en español e inglés; usa el selector de idioma en
 
 ## Requisitos
 
-- Node `22.13.0` (gestionado por asdf en `.tool-versions`)
+- Node `24.11.1` (gestionado por asdf en `.tool-versions`)
 - Yarn `1.22.22` mediante Corepack
 
 ## Estructura
@@ -49,4 +49,4 @@ corepack yarn workspace @memory-game/web test:coverage
 
 ## Deploy en Vercel
 
-El proyecto de Vercel usa `apps/web` como *Root Directory*. Vercel detecta Vite y el workspace de Yarn, instala desde la raíz y sirve `apps/web/dist`. El proyecto fija Node 22 mediante `engines` para que el entorno remoto coincida con el local.
+El proyecto de Vercel usa `apps/web` como *Root Directory*. Vercel detecta Vite y el workspace de Yarn, instala desde la raíz y sirve `apps/web/dist`. El proyecto fija Node 24 mediante `engines` para que el entorno remoto coincida con el local.

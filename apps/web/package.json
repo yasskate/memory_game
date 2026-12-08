@@ -4,7 +4,7 @@
   "type": "module",
   "version": "0.0.0",
   "engines": {
-    "node": ">=22.13.0 <23"
+    "node": ">=24.11.0 <25"
   },
   "scripts": {
     "dev": "vite",
