@@ -1,6 +1,8 @@
 import { memo } from 'react'
-import type { GameCard } from '../../game/types'
+import type { GameCard } from '@memory-game/game'
+import coverImage from '../../assets/cards/cover.webp'
 import { CardContainer } from '../../styles/card'
+import { images } from '../../utils/images'
 
 interface CardProps {
   card: GameCard
@@ -26,10 +28,10 @@ const Card = ({ card, disabled, labels, onSelect }: CardProps) => {
         {/* Both faces stay mounted so the rotation can animate in either direction. */}
         <span className='card-inner' data-face-up={isFaceUp}>
           <span className='card-face card-face--back'>
-            <img className='card-image' src={card.coverImage} alt='' />
+            <img className='card-image' src={coverImage} alt='' />
           </span>
           <span className='card-face card-face--front'>
-            <img className='card-image' src={card.image} alt='' />
+            <img className='card-image' src={images[card.pairId]} alt='' />
           </span>
         </span>
       </button>

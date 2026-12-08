@@ -7,7 +7,7 @@ AGENTS.md holds the project's working agreement; the essentials are repeated her
 ## Environment
 
 - Node 22.13.0 via asdf (`.tool-versions`), Yarn 1.22.22 (via Corepack, e.g. `corepack yarn install`).
-- Yarn workspaces monorepo: `apps/web` is the game frontend (package `@memory-game/web`). Install and run `verify` from the repo root. The server (`apps/server`) and shared rules (`packages/game`) arrive in later phases of `docs/architecture/multiplayer.md`; multiplayer behavior is specified in `docs/specs/multiplayer.md`.
+- Yarn workspaces monorepo: `apps/web` is the game frontend (`@memory-game/web`) and `packages/game` holds the pure game rules (`@memory-game/game`), consumed as TypeScript source. Shared compiler options live in `tsconfig.base.json`. Install and run `verify` from the repo root. The server (`apps/server`) arrives in a later phase of `docs/architecture/multiplayer.md`; multiplayer behavior is specified in `docs/specs/multiplayer.md`.
 - Keep `engines.node` in the root and `apps/web` `package.json` aligned with `.tool-versions`; Vercel uses it to pick the Node version.
 - Vercel deploys the static Vite output from `apps/web/dist`; the Vercel project's Root Directory is `apps/web`.
 
@@ -29,10 +29,10 @@ yarn workspace @memory-game/web test:watch     # vitest watch mode
 yarn workspace @memory-game/web test:coverage  # coverage via @vitest/coverage-v8
 ```
 
-Run a single test file or test by name (from `apps/web`):
+Run a single test file or test by name (from the workspace that owns it):
 
 ```bash
-yarn vitest run src/game/gameReducer.test.ts
+yarn vitest run src/gameReducer.test.ts     # from packages/game
 yarn vitest run -t "mismatch"
 ```
 
@@ -40,9 +40,11 @@ There is no lint script; `tsc` (in `build`) is the static check. Tests run in js
 
 ## Architecture
 
-The game (`apps/web`; paths below are relative to it) is a small state machine split across three layers:
+The game is a small state machine split across three layers:
 
-1. **`src/game/` (pure core).** `gameReducer` handles `select-card`, `resolve-mismatch`, and `new-game` actions over `GameState`. Status flows `playing` → `resolving` (two face-up cards that don't match) → back to `playing`, or → `won` once every card is matched. A move is counted when the second card of a pair is flipped. On a win the reducer updates `bestMoves` for the current difficulty and sets `isNewRecord`. `new-game` carries its own deck, so the reducer never calls `Math.random`. `difficulty.ts` maps easy/medium/hard to 8/12/16 pairs (default medium). `deck.ts` picks that many random images from `src/utils/images.ts` (a glob over the numbered WebP files) and shuffles two cards per image; `createDeck`/`shuffle` accept an injectable `random` so tests are deterministic. Keep the reducer pure: no timers, mutable state, or browser APIs.
+1. **`packages/game/src/` (pure core, shared with the future server).** `gameReducer` handles `select-card`, `resolve-mismatch`, and `new-game` actions over `GameState`. Status flows `playing` → `resolving` (two face-up cards that don't match) → back to `playing`, or → `won` once every card is matched. A move is counted when the second card of a pair is flipped. On a win the reducer updates `bestMoves` for the current difficulty and sets `isNewRecord`. `new-game` carries its own deck, so the reducer never calls `Math.random`. `difficulty.ts` maps easy/medium/hard to 8/12/16 pairs (default medium). `deck.ts` picks that many random faces from `CARD_FACE_IDS` (`cards.ts`) and shuffles two cards per face; `createDeck`/`shuffle` accept injectable faces and `random` so tests are deterministic. Cards carry only a `pairId`; the web app maps it to an image. `versus.ts` holds the two-player rules (`versusReducer`: a match keeps the turn, a mismatch passes it after `resolve-mismatch`, most pairs wins, equal pairs is a draw, `forfeit` gives the win to the opponent) and `toBoardView`, which hides the `pairId` of face-down cards. `protocol.ts` types the Socket.IO events and `timing.ts` the shared delays. Keep everything pure: no timers, mutable state, or browser APIs (its tsconfig has no DOM types).
+
+Paths in layers 2 and 3 are relative to `apps/web`.
 2. **`src/hooks/useGame.ts` (side effects).** Wraps the reducer with `useReducer`, seeds it from `localStorage` through `src/utils/progressStorage.ts`, and saves difficulty and best results whenever they change. It owns the only timer: when status becomes `resolving`, it dispatches `resolve-mismatch` after a delay. The effect cleanup must clear the timeout on a new game or unmount. It also builds decks for `restart` and `changeDifficulty`.
 3. **UI.** `App.tsx` consumes `useGame`, holds the current language in local state, and syncs `document.lang`, title, and meta description. Components in `src/components/` receive all strings as props from `src/i18n/translations.ts` (Spanish `es` is the default, English `en`); they don't read translations themselves. Board disables cards while status is `resolving` and sets `data-difficulty` so the grid can change columns. `WinDialog` is a native `<dialog>` opened with `showModal()` on a win; jsdom lacks `showModal`, so `src/test/setup.ts` polyfills it and clears `localStorage` after each test.
 
@@ -52,11 +54,11 @@ Game state stays local to `useGame`; don't introduce global state (context/store
 
 ## Change expectations
 
-- Paths in this section are relative to `apps/web`.
-- Every game-rule change needs reducer tests in `src/game/gameReducer.test.ts`, covering mismatches, new games, difficulty changes, best results, and winning states.
+- Paths in this section are relative to `apps/web` unless they say otherwise.
+- Every game-rule change needs reducer tests in `packages/game/src/gameReducer.test.ts` (solo) or `packages/game/src/versus.test.ts` (two players), covering mismatches, turns, new games, difficulty changes, best results, winning, draw, and forfeit states.
 - Only `src/utils/progressStorage.ts` touches `localStorage`; keep it tolerant of blocked storage and corrupted data.
 - New UI strings must be added to both languages in `translations.ts` (the `TranslationStrings` interface enforces this).
 - Card controls must stay keyboard-accessible with visible focus styles.
 - Styles live in `src/styles/` as styled-components. Below 48rem the board is four columns at every difficulty; keep cards at least 44px wide on a 320px screen. Wider screens: easy and medium use six columns from 48rem, hard eight from 64rem.
-- New card faces go in `src/assets/cards/` as numbered 250 x 324 WebP files; adding one makes it available to the deck automatically.
+- New card faces go in `src/assets/cards/` as numbered 250 x 324 WebP files, and their number must be added to `CARD_FACE_IDS` in `packages/game/src/cards.ts` (the server deals from that list); `src/utils/images.test.ts` fails when the two disagree.
 - No visual redesigns unless explicitly requested; responsive and accessibility improvements are welcome.

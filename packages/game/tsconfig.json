@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // No DOM types: the rules run on the server too and must not touch browser APIs.
+    "lib": ["ESNext"],
+    "types": []
+  },
+  "include": ["src"]
+}

@@ -1,13 +1,13 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import coverImage from '../../assets/cards/cover.webp'
+import { images } from '../../utils/images'
 import Card from './card'
 
 const card = {
   id: 'card-1-0',
   pairId: 1,
-  image: 'image.webp',
-  coverImage: 'cover.webp',
   isFaceUp: false,
   isMatched: false,
 }
@@ -30,14 +30,14 @@ describe('Card', () => {
     expect(screen.getByRole('button', { name: 'Hidden card' })).toBeDisabled()
   })
 
-  it('keeps both faces mounted and flips when the card is revealed or covered again', () => {
+  it('shows the cover and the face for its pair, keeps both mounted, and flips when the card is revealed or covered again', () => {
     const labels = { hidden: 'Hidden card', revealed: 'Revealed card' }
     const { container, rerender } = render(<Card card={card} disabled={false} labels={labels} onSelect={vi.fn()} />)
     const inner = container.querySelector('.card-inner')
     const imageSources = () => Array.from(container.querySelectorAll('img')).map(image => image.getAttribute('src'))
 
     expect(inner).toHaveAttribute('data-face-up', 'false')
-    expect(imageSources()).toEqual(['cover.webp', 'image.webp'])
+    expect(imageSources()).toEqual([coverImage, images[1]])
 
     rerender(<Card card={{ ...card, isFaceUp: true }} disabled={false} labels={labels} onSelect={vi.fn()} />)
     expect(inner).toHaveAttribute('data-face-up', 'true')
@@ -45,7 +45,7 @@ describe('Card', () => {
 
     rerender(<Card card={card} disabled={false} labels={labels} onSelect={vi.fn()} />)
     expect(inner).toHaveAttribute('data-face-up', 'false')
-    expect(imageSources()).toEqual(['cover.webp', 'image.webp'])
+    expect(imageSources()).toEqual([coverImage, images[1]])
   })
 
   it('stays face up once matched', () => {

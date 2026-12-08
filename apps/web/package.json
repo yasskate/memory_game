@@ -16,6 +16,7 @@
     "verify": "yarn test && yarn build"
   },
   "dependencies": {
+    "@memory-game/game": "0.0.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "styled-components": "^6.6.0"

@@ -5,11 +5,10 @@ export type Difficulty = 'easy' | 'medium' | 'hard'
 /** Fewest moves needed to win each difficulty; null until the first win. */
 export type BestMoves = Record<Difficulty, number | null>
 
+/** A card only knows its pair; the web app maps `pairId` to a face image. */
 export interface GameCard {
   id: string
   pairId: number
-  image: string
-  coverImage: string
   isFaceUp: boolean
   isMatched: boolean
 }

@@ -73,7 +73,7 @@ type VersusAction =
 1. El cliente manda la intención (`card:flip { cardIndex }`); nunca manda el estado.
 2. El servidor aplica `versusReducer`. Si cambió algo, emite a ambos `room:state` con el estado completo y un número `version`. Las cartas son 32 como máximo, así que mandar el estado completo es barato y hace trivial la reconexión.
 3. En `resolving`, el servidor programa `resolve-mismatch` tras `MISMATCH_DELAY_MS`.
-4. **Información oculta.** El estado que se envía es una proyección: cada carta es `{ index, state: 'down' | 'up' | 'matched', pairId? }`, y `pairId` solo aparece si la carta está boca arriba o emparejada. Los ids internos (`card-<pairId>-<n>`) nunca salen del servidor, porque revelan el par. Sin esto, cualquiera podría ver el tablero completo desde las herramientas de desarrollo.
+4. **Información oculta.** El estado que se envía es una proyección (`toBoardView`): un arreglo en el orden del mazo, donde cada carta es `{ state: 'down' }` o `{ state: 'up' | 'matched', pairId }`, así que `pairId` solo aparece si la carta está boca arriba o emparejada. Los ids internos (`card-<pairId>-<n>`) nunca salen del servidor, porque revelan el par. Sin esto, cualquiera podría ver el tablero completo desde las herramientas de desarrollo.
 
 ### Protocolo Socket.IO
 

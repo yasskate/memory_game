@@ -1,0 +1,20 @@
+{
+  "name": "@memory-game/game",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Pure memory game rules shared by the web app and the multiplayer server.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "verify": "yarn test && yarn build"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.4"
+  }
+}

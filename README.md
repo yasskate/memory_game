@@ -16,6 +16,7 @@ La interfaz está disponible en español e inglés; usa el selector de idioma en
 Monorepo con Yarn workspaces:
 
 - `apps/web/`: el juego (Vite + React), desplegado en Vercel.
+- `packages/game/`: reglas puras del juego (solitario y dos jugadores), compartidas por la web y el futuro servidor.
 - `docs/`: especificación y arquitectura del modo multijugador, en desarrollo.
 
 ## Desarrollo
@@ -39,12 +40,12 @@ corepack yarn workspace @memory-game/web test:coverage
 
 ## Arquitectura del juego (`apps/web`)
 
-- `src/game/`: reducer puro, niveles de dificultad, creación/barajado de cartas y reglas testeadas.
+- Las reglas viven en `packages/game` (reducer puro, niveles de dificultad, creación/barajado de cartas, con tests); la web solo asocia cada `pairId` a su imagen.
 - `src/hooks/useGame.ts`: coordina el retraso de cartas no emparejadas, limpia el temporizador al reiniciar y guarda el progreso.
 - `src/utils/progressStorage.ts`: lee y guarda en `localStorage` el nivel y los récords, tolerando datos corruptos o almacenamiento bloqueado.
 - `src/components/`: UI accesible del tablero y los controles.
 - `src/styles/`: estilos responsive. En móvil y tablet, cuatro columnas en todos los niveles; en pantallas anchas, seis columnas en fácil y medio, y ocho en difícil.
-- `src/assets/cards/`: caras de las cartas en WebP de 250 × 324. `design/cards/` contiene la herramienta para generar cartas nuevas.
+- `src/assets/cards/`: caras de las cartas en WebP de 250 × 324; al agregar una, también se agrega su número a `CARD_FACE_IDS` en `packages/game/src/cards.ts`. `design/cards/` contiene la herramienta para generar cartas nuevas.
 
 ## Deploy en Vercel
 

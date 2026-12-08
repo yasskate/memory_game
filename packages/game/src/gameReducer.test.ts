@@ -6,8 +6,6 @@ import type { GameCard, GameState } from './types'
 const card = (id: string, pairId: number): GameCard => ({
   id,
   pairId,
-  image: `${id}.webp`,
-  coverImage: 'cover.webp',
   isFaceUp: false,
   isMatched: false,
 })
