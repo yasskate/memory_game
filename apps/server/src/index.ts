@@ -1,0 +1,26 @@
+import { buildApp } from './app'
+import { loadConfig } from './config'
+import { createDatabase } from './db/client'
+
+const config = loadConfig()
+const database = createDatabase(config.databaseUrl)
+const app = buildApp({ checkDatabase: database.ping }, { logger: { level: config.logLevel } })
+
+// Railway sends SIGTERM before replacing an instance; finish in-flight requests, then close the pool.
+const shutdown = async (signal: NodeJS.Signals) => {
+  app.log.info({ signal }, 'shutting down')
+  await app.close()
+  await database.close()
+  process.exit(0)
+}
+
+process.once('SIGTERM', shutdown)
+process.once('SIGINT', shutdown)
+
+try {
+  await app.listen({ port: config.port, host: config.host })
+} catch (error) {
+  app.log.error(error)
+  await database.close()
+  process.exit(1)
+}

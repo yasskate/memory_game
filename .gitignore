@@ -26,3 +26,8 @@ dist-ssr
 
 # High-resolution card illustrations stay local; the game uses the WebP files in src/assets/cards
 apps/web/design/cards/masters/
+
+# Local environment files (secrets); .env.example files are committed
+.env
+.env.*
+!.env.example
