@@ -8,7 +8,7 @@ Estado: propuesta (2026-12-07). Implementa [la especificación de multijugador](
 |---|---|---|
 | Repositorio | Monorepo con yarn workspaces dentro del repo actual (`memory_game`). | Frontend y servidor comparten las reglas del juego y los tipos del protocolo; se conserva el historial git y el remoto. |
 | Frontend | Sigue en Vercel, con *Root Directory* `apps/web`. | Sin cambios de plataforma; se conservan los previews. |
-| Servidor | Node 22 + TypeScript, Fastify (HTTP) + Socket.IO (tiempo real), en Railway con Docker. | Socket.IO trae salas, reconexión y *acks*; Fastify es ligero y tipado. |
+| Servidor | Node 24 + TypeScript, Fastify (HTTP) + Socket.IO (tiempo real), en Railway con Docker. | Socket.IO trae salas, reconexión y *acks*; Fastify es ligero y tipado. |
 | Base de datos | Postgres en Railway, con Drizzle ORM y migraciones de `drizzle-kit`. | SQL tipado, migraciones versionadas en el repo. |
 | Autenticación | Better Auth en el servidor: plugin anónimo (invitados), Google y enlace mágico por correo (Resend). | Cubre "invitado primero, cuenta después" y la vinculación que conserva el historial. |
 | Autoridad | El servidor decide turnos, volteos y resultado con el mismo reducer puro que usa el cliente. | El cliente no puede hacer trampa. |
@@ -171,9 +171,9 @@ match_players
 
 `apps/server/Dockerfile` (contexto de build: la raíz del repo), multi-stage:
 
-1. **deps**: `node:22.13-alpine`; copia `package.json` de la raíz, de `apps/server` y de `packages/game`, más `yarn.lock`; ejecuta `yarn install --frozen-lockfile`.
+1. **deps**: `node:24.11-alpine`; copia `package.json` de la raíz, de `apps/server` y de `packages/game`, más `yarn.lock`; ejecuta `yarn install --frozen-lockfile`.
 2. **build**: copia el código y ejecuta `tsup`, que empaqueta el servidor e incluye `packages/game`.
-3. **runtime**: `node:22.13-alpine` con dependencias de producción, el bundle y las migraciones; usuario sin privilegios; `CMD ["node", "dist/index.js"]`.
+3. **runtime**: `node:24.11-alpine` con dependencias de producción, el bundle y las migraciones; usuario sin privilegios; `CMD ["node", "dist/index.js"]`.
 
 Un `.dockerignore` excluye `node_modules`, `apps/web` (salvo su `package.json`, que yarn necesita para resolver el workspace), `coverage` y `dist`.
 

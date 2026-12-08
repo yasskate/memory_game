@@ -6,7 +6,7 @@ AGENTS.md holds the project's working agreement; the essentials are repeated her
 
 ## Environment
 
-- Node 22.13.0 via asdf (`.tool-versions`), Yarn 1.22.22 (via Corepack, e.g. `corepack yarn install`).
+- Node 24.11.1 via asdf (`.tool-versions`), Yarn 1.22.22 (via Corepack, e.g. `corepack yarn install`).
 - Yarn workspaces monorepo: `apps/web` is the game frontend (`@memory-game/web`) and `packages/game` holds the pure game rules (`@memory-game/game`), consumed as TypeScript source. Shared compiler options live in `tsconfig.base.json`. Install and run `verify` from the repo root. The server (`apps/server`) arrives in a later phase of `docs/architecture/multiplayer.md`; multiplayer behavior is specified in `docs/specs/multiplayer.md`.
 - Keep `engines.node` in the root and `apps/web` `package.json` aligned with `.tool-versions`; Vercel uses it to pick the Node version.
 - Vercel deploys the static Vite output from `apps/web/dist`; the Vercel project's Root Directory is `apps/web`.
