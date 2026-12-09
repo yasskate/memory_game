@@ -218,6 +218,6 @@ Cada fase es un PR que deja todo funcionando y pasa `pnpm verify` (y CI desde la
    - Cuotas y límites de frecuencia.
    - En el frontend: `/r/:code`, `useVersusGame`, compartir y anuncios accesibles.
    - Tests de integración con `socket.io-client` contra Postgres, incluidas las carreras de ADR-0011.
-6. **Historial y rachas** (ADR-0012): endpoints de historial y rivales, partidas en solitario con identidad y pantalla `/history`.
+6. **Historial y rachas** (ADR-0012): endpoints de historial y rivales, partidas en solitario con identidad, pantalla `/history`, duración de las partidas y récord de partida más rápida en solitario.
 7. **Cuentas** (ADR-0008, ADR-0009). Empieza con la prueba de concepto de Better Auth que exige ADR-0008; después, Google, enlace mágico, vinculación con cuenta nueva y manejo de cuenta existente.
 8. **Datos y operación** (ADR-0017, ADR-0018): limpieza programada, borrado de cuenta, respaldos con ensayo de restauración, monitoreo mínimo y alertas.

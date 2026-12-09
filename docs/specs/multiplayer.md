@@ -35,10 +35,10 @@ Como jugador quiero:
 | 17 | Abandono | Cuenta como derrota para quien se fue y como victoria para el rival, en el historial y en la racha. |
 | 18 | Revancha | Se puede pedir al terminar, con el mismo rival, la misma dificultad y sin link nuevo. La oferta vence a los 30 s o si alguien sale; si ambos la piden, se acepta sola (ADR-0011). |
 | 19 | Alcance del historial | Incluye partidas en solitario y multijugador. De las partidas en solitario solo se registran las victorias, y solo si el jugador ya tiene identidad al terminar; no cuentan en las estadísticas por rival (ADR-0012). |
-| 20 | Datos por partida | Fecha, modo, dificultad, rival, movimientos y pares de cada jugador, movimientos totales, resultado (ganador/perdedor/empate) y si hubo abandono. |
+| 20 | Datos por partida | Fecha, modo, dificultad, rival, movimientos y pares de cada jugador, movimientos totales, **duración** (desde el primer volteo, sin contar pausas), resultado (ganador/perdedor/empate) y si hubo abandono. |
 | 21 | Acceso al historial | Como invitado, solo en ese dispositivo. Con cuenta vinculada, en cualquier dispositivo. Si el invitado intenta vincular una cuenta que ya existe, después de verificar el correo se le avisa que sus partidas de invitado no se transferirán y elige entre iniciar sesión con esa cuenta o seguir como invitado. No se puede vincular ni cambiar de cuenta durante una partida activa (ADR-0008). |
 | 22 | Estadísticas por rival | Victorias, derrotas, empates y racha actual (por ejemplo, "3 victorias seguidas"). Un empate corta la racha. Los rivales que borraron su cuenta siguen en el historial, pero no en las estadísticas (ADR-0012, ADR-0017). |
-| 23 | Modo solitario | Sin cambios; conserva los mejores resultados por dificultad. |
+| 23 | Modo solitario | Conserva los mejores resultados por dificultad y suma un récord de partida más rápida por dificultad, guardado en el navegador. Muestra la duración al ganar (ADR-0012). |
 | 24 | Exclusiones | Sin chat, espectadores, emparejamiento con desconocidos, lista de amigos ni notificaciones push. |
 | 25 | Idioma | Cada jugador ve la interfaz en su propio idioma (es/en), sin importar el del rival. |
 | 26 | Retador ausente | Si el invitado llega y el retador no está en la sala, ve "El retador salió de la sala. Esperemos 1 minuto a ver si tiene el valor de enfrentarte" con una cuenta regresiva. Si el retador no vuelve, puede seguir esperando (el reto vence a las 24 h) o crear su propio reto. No se registra resultado (ADR-0011). |
@@ -101,7 +101,7 @@ Como jugador quiero:
 
 ### Sin regresiones
 
-- [ ] El modo solitario funciona igual que hoy, sin necesidad de identidad ni conexión.
+- [ ] El modo solitario funciona igual que hoy, sin necesidad de identidad ni conexión, y además muestra la duración al ganar y el récord de partida más rápida por dificultad.
 - [ ] Todos los textos nuevos existen en es y en.
 - [ ] Los controles nuevos se pueden usar con teclado y tienen foco visible.
 - [ ] Un lector de pantalla anuncia los cambios de turno, los volteos del rival, la pausa y el resultado, sin revelar cartas ocultas; las cuentas regresivas solo se anuncian en hitos (ADR-0011).

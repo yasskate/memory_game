@@ -1,8 +1,8 @@
 # ADR-0012: Modelo de datos de partidas e historial
 
-- Estado: Propuesto
+- Estado: Aceptado
 - Fecha: 2026-12-08
-- Revisado: 2026-12-08 (revisión externa, hallazgos R6, R7, R8, R16, R17, R20, R21 y R22)
+- Revisado: 2026-12-08 (revisión externa, hallazgos R6, R7, R8, R16, R17, R20, R21 y R22); 2026-12-09 (duración de la partida y récord de tiempo)
 - Relacionados: ADR-0006, ADR-0008, ADR-0009, ADR-0011, ADR-0017
 
 ## Contexto
@@ -31,6 +31,7 @@ La spec pide guardar, por partida: modo, dificultad, rival, movimientos y pares 
 | `owner_instance` | `server_instances.id`, admite nulo |
 | `created_at`, `expires_at`, `started_at`, `finished_at` | `timestamptz` (se guardan en UTC) |
 | `total_moves` | entero |
+| `duration_ms` | duración de la partida (ver "Duración"); nulo en partidas canceladas |
 | `rematch_of` | `matches.id`, **único**: una partida tiene como mucho una revancha |
 | `client_game_id` | uuid generado por el navegador; solo en partidas en solitario |
 | `played_at` | cuándo terminó la partida en solitario según el navegador |
@@ -63,6 +64,15 @@ La spec pide guardar, por partida: modo, dificultad, rival, movimientos y pares 
 - **Cola local y reintentos**: cada partida lleva un `client_game_id` (uuid) generado una sola vez, y la cola local guarda la identidad con la que se jugó. El servidor confirma cada elemento por separado y descarta duplicados por `(created_by, client_game_id)`, así que reintentar un lote no duplica nada.
 - Al vincular una cuenta nueva, o al iniciar sesión con una existente, la cola se trata según ADR-0008. Los límites de tamaño de lote están en ADR-0018.
 - Las partidas en solitario aparecen en el historial, pero **no** cuentan en las estadísticas por rival.
+
+### Duración
+
+- **Versus**: la mide el servidor, desde el **primer volteo** hasta el final de la partida, **sin contar las pausas** por desconexión. En una partida por abandono, se cuenta hasta el abandono.
+- **Solitario**: la mide el navegador, del primer volteo a la victoria. Es un dato declarado: el servidor solo revisa que sea razonable (al menos 1 s por par y menos de 24 h).
+- **Dónde se muestra**:
+  - En la pantalla de resultado al terminar y en cada partida del historial ("12 movimientos · 2:35").
+  - En solitario hay un **récord de partida más rápida** por dificultad, junto al de menos movimientos. Se guarda en el navegador, como el récord actual, así que funciona sin identidad ni conexión.
+- **El reducer solitario sigue siendo puro**: el *hook* pasa la hora del volteo en la acción (por ejemplo, `{ type: 'select-card', cardId, at }`) y el reducer calcula la duración y el récord, sin leer el reloj. El cambio de reglas lleva sus tests en `gameReducer.test.ts`.
 
 ### Historial
 
