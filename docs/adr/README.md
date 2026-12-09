@@ -11,7 +11,7 @@ Fuente de requisitos: [especificación del multijugador](../specs/multiplayer.md
 | [0001](0001-monorepo.md) | Monorepo con pnpm workspaces | Aceptado |
 | [0002](0002-hosting.md) | Frontend en Vercel; servidor y Postgres en Railway | Aceptado |
 | [0003](0003-node-24.md) | Node 24.11 | Aceptado |
-| [0004](0004-servidor-autoritativo.md) | Servidor autoritativo y tablero oculto | Propuesto |
+| [0004](0004-servidor-autoritativo.md) | Servidor autoritativo y tablero oculto | Aceptado |
 | [0005](0005-tiempo-real.md) | Tiempo real con Socket.IO y estado completo | Aceptado |
 | [0006](0006-stack-del-servidor.md) | Stack del servidor | Propuesto |
 | [0007](0007-identidad.md) | Identidad: invitado primero, cuenta opcional | Aceptado |
