@@ -1,8 +1,8 @@
 # ADR-0008: Vincular un invitado con una cuenta que ya existe
 
-- Estado: Propuesto
+- Estado: Aceptado; su implementación depende de la prueba de concepto descrita abajo.
 - Fecha: 2026-12-08
-- Revisado: 2026-12-08 (revisión externa, hallazgos R1, R2, R3, R5, R20)
+- Revisado: 2026-12-08 (revisión externa, hallazgos R1, R2, R3, R5, R20); 2026-12-09 (vencimiento, conteo del aviso y cierre de sesión)
 - Relacionados: ADR-0007, ADR-0009, ADR-0011, ADR-0012, ADR-0017, ADR-0019
 
 ## Contexto
@@ -39,6 +39,12 @@ Opción 3, con estas reglas:
 
 - El correo solo se conoce en el *callback* de OAuth. Ahí el servidor detecta el conflicto, conserva la sesión anónima y redirige a la web con un estado de "cuenta existente" (mismas reglas: ligado a la sesión, un solo uso, 15 minutos).
 
+**El aviso**
+
+Cuenta **todas** las partidas del invitado en ese dispositivo, versus y solitario: aunque las versus sigan en el historial de sus rivales, el jugador las pierde de su propio historial. Ejemplo: "Tienes 12 partidas como invitado en este dispositivo. Si inicias sesión con esta cuenta, no se transferirán."
+
+Si los 15 minutos vencen sin elegir, no pasa nada: el jugador sigue como invitado y puede intentarlo de nuevo.
+
 **Durante una partida**
 
 - No se puede vincular ni cambiar de cuenta mientras el jugador tiene una partida activa; la web muestra un mensaje traducido ("Termina tu partida para vincular tu cuenta").
@@ -51,6 +57,12 @@ Opción 3, con estas reglas:
 | Retos abiertos en espera | Se conservan y se reasignan | Se cancelan |
 | Cola local de partidas en solitario | El servidor reasigna las ya enviadas; las pendientes se envían con la cuenta nueva | Se descarta |
 | Usuario anónimo | Pasa a ser la cuenta (sin borrado) | Se borra según ADR-0017 |
+
+**Cerrar sesión**
+
+- Quien tiene cuenta y cierra sesión deja el dispositivo **sin identidad**. Si después crea o acepta un reto, se crea un invitado nuevo. Para recuperar su historial, vuelve a iniciar sesión.
+- Cerrar sesión se bloquea durante una partida activa, igual que vincular.
+- Los invitados no tienen "Cerrar sesión", porque perderían su identidad para siempre. Solo pueden borrarla a propósito con "Borrar mis datos" (ADR-0017), con una confirmación previa.
 
 ## Consecuencias
 

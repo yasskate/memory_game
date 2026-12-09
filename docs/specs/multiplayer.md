@@ -46,6 +46,7 @@ Como jugador quiero:
 | 28 | Límites | Máximo 3 retos abiertos y 1 partida activa por jugador, y límites de frecuencia contra abuso; al superarlos se muestra un mensaje claro (ADR-0018). |
 | 29 | Actualizaciones del servidor | Si el servidor se actualiza durante una partida, la partida se cancela sin resultado y se avisa a ambos jugadores. Los retos en espera no se pierden (ADR-0011). |
 | 30 | Borrado de datos | Cualquier jugador puede borrar su cuenta desde la app. Los invitados inactivos 6 meses se borran. En ambos casos, sus partidas siguen en el historial de sus rivales, anonimizadas (ADR-0017). |
+| 31 | Cerrar sesión | Quien tiene cuenta puede cerrar sesión (no durante una partida); el dispositivo queda sin identidad hasta que inicie sesión o juegue como invitado nuevo. Los invitados no cierran sesión: solo pueden borrar sus datos, con confirmación (ADR-0008). |
 
 ## Alcance
 
