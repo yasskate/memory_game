@@ -65,7 +65,7 @@ Todo lo que afecta a una sala (comandos de los jugadores, entradas, desconexione
   - Si **ambos** están ausentes cuando vence el primer plazo, la partida se cancela sin resultado (`cancel_reason = 'both-absent'`).
 - `room:leave` durante la partida es abandono inmediato.
 - **Reglas de tiempo**:
-  - Manda el reloj del servidor. Un plazo corre desde que **el servidor** detecta la desconexión, y vence cuando `ahora >= plazo`.
+  - Manda el reloj del servidor. Un plazo corre desde que **el servidor** detecta la desconexión (en ~15 s como máximo, ADR-0005), y vence cuando `ahora >= plazo`.
   - Cada temporizador recuerda la partida, la fase y la generación con que nació, y se revalida antes de actuar.
   - Si una reconexión entra a la cola antes que el vencimiento, gana la reconexión.
   - El servidor envía su hora (`serverNow`) y los plazos como fechas absolutas, y el cliente calcula su desfase para mostrar cuentas regresivas consistentes.
