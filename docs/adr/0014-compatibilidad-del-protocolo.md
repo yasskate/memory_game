@@ -1,8 +1,8 @@
 # ADR-0014: Compatibilidad de versiones entre web y servidor
 
-- Estado: Propuesto
+- Estado: Aceptado
 - Fecha: 2026-12-08
-- Revisado: 2026-12-08 (revisión externa, hallazgos R18, R19)
+- Revisado: 2026-12-08 (revisión externa, hallazgos R18, R19); 2026-12-09 (reintentos, catálogo al empezar y regla de no quitar cartas)
 - Relacionados: ADR-0002, ADR-0005, ADR-0013, ADR-0015, ADR-0016, ADR-0018
 
 ## Contexto
@@ -35,8 +35,10 @@ La web se despliega en Vercel y el servidor en Railway (ADR-0002), cada uno por 
   - CORS permite la cabecera `X-Protocol-Version` (`Access-Control-Allow-Headers`).
 - La web, al recibir `version-unsupported`:
   - si su versión es vieja: "Hay una versión nueva, recarga la página" / "A new version is available, reload the page", con un botón para recargar;
-  - si su versión es más nueva que la del servidor (la web salió antes): "Estamos actualizando, intenta en un minuto" / "We're updating, try again in a minute", y reintenta sola.
-- **Catálogo de cartas:** en el *handshake*, el cliente declara los `pairId` para los que tiene imagen. Una partida reparte solo de la intersección de las caras declaradas por los dos jugadores, fijada al crear la partida. Así, una carta nueva nunca llega a una web que aún no tiene su imagen, sin necesidad de subir `PROTOCOL_VERSION`.
+  - si su versión es más nueva que la del servidor (la web salió antes): "Estamos actualizando, intenta en un minuto" / "We're updating, try again in a minute", y reintenta sola **cada 15 s durante máximo 5 minutos**. Si sigue fallando, muestra "No pudimos conectar. Intenta más tarde" con un botón para reintentar.
+- **Catálogo de cartas:** en el *handshake*, el cliente declara los `pairId` para los que tiene imagen. Una partida reparte solo de la intersección de las caras declaradas por los dos jugadores, fijada **al empezar la partida**, que es cuando se reparten las cartas. Así, una carta nueva nunca llega a una web que aún no tiene su imagen, sin necesidad de subir `PROTOCOL_VERSION`.
+  - **Las cartas solo se agregan, nunca se quitan.** Para retirar una, se oculta del reparto con un cambio incompatible del protocolo.
+  - Si las cartas comunes no alcanzan para la dificultad del reto, la partida no empieza y ambos ven "Actualiza la página para jugar este reto".
 - Reglas de cambio:
   - Preferir cambios aditivos (*expand/contract*): agregar campos o eventos opcionales sin quitar los viejos, y quitarlos en un cambio posterior.
   - Subir `PROTOCOL_VERSION` solo en cambios incompatibles.

@@ -19,5 +19,5 @@ Antes, cada imagen numerada en `apps/web/src/assets/cards/` se sumaba al mazo so
 
 ## Consecuencias
 
-- Agregar una carta requiere su imagen, su número en `CARD_FACE_IDS` y su nombre en es y en.
+- Agregar una carta requiere su imagen, su número en `CARD_FACE_IDS` y su nombre en es y en. Las cartas nunca se quitan de la lista (ADR-0014).
 - El servidor reparte sin depender de Vite.
