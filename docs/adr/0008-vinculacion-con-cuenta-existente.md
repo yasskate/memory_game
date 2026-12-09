@@ -2,7 +2,8 @@
 
 - Estado: Propuesto
 - Fecha: 2026-12-08
-- Relacionados: ADR-0007, ADR-0009, ADR-0012
+- Revisado: 2026-12-08 (revisión externa, hallazgos R1, R2, R3, R5, R20)
+- Relacionados: ADR-0007, ADR-0009, ADR-0011, ADR-0012, ADR-0017, ADR-0019
 
 ## Contexto
 
@@ -24,14 +25,37 @@ El problema es cuando la cuenta **ya existe** (por ejemplo, la persona ya tenía
 
 ## Decisión
 
-Opción 3.
+Opción 3, con estas reglas:
 
-- **Enlace mágico**: el correo se conoce antes de enviarlo, así que se revisa si ya existe antes de mandarlo.
-- **Google**: el correo solo se conoce en el *callback* de OAuth. Ahí el servidor detecta el conflicto, conserva la sesión anónima y redirige a la web con un estado de "cuenta existente" para mostrar la elección.
-- Si elige iniciar sesión, se borra el usuario anónimo y sus partidas; sus rivales verán "Invitado eliminado" (ADR-0017).
+**Requisito previo: prueba de concepto.** Antes de implementar este ADR se hace una prueba contra la versión fijada de Better Auth que cubra: cuenta nueva, cuenta existente, cancelar la elección, apodo ocupado (ADR-0009) y fallos a mitad del proceso. Debe demostrar que la sesión anónima se conserva hasta que el jugador elige. Si la prueba falla, este ADR se revisa antes de seguir.
+
+**Enlace mágico**
+
+- La solicitud del enlace responde siempre igual, exista o no el correo, para que nadie pueda averiguar quién tiene cuenta.
+- La elección de "cuenta existente" solo se muestra **después** de verificar el correo (al abrir el enlace). Queda ligada a la sesión anónima original, es de un solo uso y vence a los 15 minutos.
+- Si el enlace se abre en otro navegador, ahí solo se inicia sesión; no se infiere ninguna vinculación con el invitado del navegador original.
+
+**Google**
+
+- El correo solo se conoce en el *callback* de OAuth. Ahí el servidor detecta el conflicto, conserva la sesión anónima y redirige a la web con un estado de "cuenta existente" (mismas reglas: ligado a la sesión, un solo uso, 15 minutos).
+
+**Durante una partida**
+
+- No se puede vincular ni cambiar de cuenta mientras el jugador tiene una partida activa; la web muestra un mensaje traducido ("Termina tu partida para vincular tu cuenta").
+
+**Qué pasa con los datos del invitado**
+
+| | Vincula una cuenta **nueva** | Inicia sesión con una cuenta **existente** |
+|---|---|---|
+| Partidas guardadas | Se reasignan a la cuenta nueva | Las partidas versus compartidas se **conservan anonimizadas** (ADR-0017); sus partidas en solitario se borran |
+| Retos abiertos en espera | Se conservan y se reasignan | Se cancelan |
+| Cola local de partidas en solitario | El servidor reasigna las ya enviadas; las pendientes se envían con la cuenta nueva | Se descarta |
+| Usuario anónimo | Pasa a ser la cuenta (sin borrado) | Se borra según ADR-0017 |
 
 ## Consecuencias
 
-- Se cumple la spec ("al vincular una cuenta conservo mi historial") para cuentas nuevas. La spec se actualiza para decir que con una cuenta existente no se transfiere.
-- Hay que confirmar en la implementación cómo Better Auth permite interceptar ese caso: el plugin anónimo borra al usuario anónimo por defecto al vincular; existe la opción `disableDeleteAnonymousUser`.
+- Se cumple la spec ("al vincular una cuenta conservo mi historial") para cuentas nuevas. La spec dice que con una cuenta existente no se transfiere.
+- Las partidas del invitado no desaparecen del historial de sus rivales: quedan como "Invitado eliminado".
+- Bloquear la vinculación durante una partida evita que la sala quede con una identidad que ya no existe.
+- Dependencia de Better Auth: el plugin anónimo borra al usuario anónimo por defecto al vincular; la opción `disableDeleteAnonymousUser` y la conservación de la sesión se validan en la prueba de concepto.
 - Los textos nuevos van en es y en.
