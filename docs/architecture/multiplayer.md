@@ -146,7 +146,7 @@ El detalle está en **ADR-0012**: tablas `matches`, `match_players` y `server_in
 
 `docker-compose.yml` en la raíz:
 
-- `db`: `postgres:17-alpine` con un volumen persistente.
+- `db`: Postgres (imagen alpine, misma versión mayor que el de Railway; ADR-0006) con un volumen persistente.
 - `server`: se construye con `apps/server/Dockerfile` y depende de `db`.
 - El frontend corre en el host con `pnpm dev`, para conservar el HMR de Vite sin complicaciones de volúmenes.
 

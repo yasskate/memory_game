@@ -1,8 +1,8 @@
 # ADR-0006: Stack del servidor
 
-- Estado: Propuesto
+- Estado: Aceptado
 - Fecha: 2026-12-08
-- Revisado: 2026-12-08 (revisión externa, hallazgos R26, R27)
+- Revisado: 2026-12-08 (revisión externa, hallazgos R26, R27); 2026-12-09 (imagen base, versión de Postgres y tiempos límite confirmados)
 - Relacionados: ADR-0003, ADR-0005, ADR-0012, ADR-0018
 
 ## Contexto
@@ -28,6 +28,9 @@ El servidor expone una API HTTP pequeña, las conexiones Socket.IO y el acceso a
 - **Una sola ejecución por deploy**, en el *pre-deploy*; el servidor nunca migra al arrancar.
 - **Tiempos límite:** `lock_timeout` (5 s) y `statement_timeout` (60 s) en la sesión de migración, para que una migración bloqueada falle en lugar de congelar la base.
 - **Si un deploy falla, se corrige hacia adelante** con una migración nueva; no se revierte el esquema.
+- **Imagen base**: `node:24.11-alpine`, más liviana. Es viable porque no hay dependencias nativas: todo va en el bundle y `pg` es JavaScript puro. Si algún día entra una dependencia nativa, se cambia a `node:24.11-slim`.
+- **Versión de Postgres**: la versión mayor que Railway asigne al crear la base de producción se fija también en docker-compose y en la CI (ADR-0015), para que local, CI y producción coincidan.
+- **Versiones**: Drizzle sigue en 0.x y puede cambiar su API entre versiones menores. El lockfile fija las versiones exactas, y la revisión mensual (ADR-0003) las actualiza leyendo sus notas de cambios.
 - **Desarrollo:** `tsx watch`; **tests:** Vitest.
 - La configuración sale de variables de entorno, validadas al arrancar, y el proceso falla rápido si falta algo.
 

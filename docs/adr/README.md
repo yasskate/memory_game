@@ -13,7 +13,7 @@ Fuente de requisitos: [especificación del multijugador](../specs/multiplayer.md
 | [0003](0003-node-24.md) | Node 24.11 | Aceptado |
 | [0004](0004-servidor-autoritativo.md) | Servidor autoritativo y tablero oculto | Aceptado |
 | [0005](0005-tiempo-real.md) | Tiempo real con Socket.IO y estado completo | Aceptado |
-| [0006](0006-stack-del-servidor.md) | Stack del servidor | Propuesto |
+| [0006](0006-stack-del-servidor.md) | Stack del servidor | Aceptado |
 | [0007](0007-identidad.md) | Identidad: invitado primero, cuenta opcional | Aceptado |
 | [0008](0008-vinculacion-con-cuenta-existente.md) | Vincular un invitado con una cuenta que ya existe | Propuesto |
 | [0009](0009-apodos.md) | Apodos | Propuesto |
