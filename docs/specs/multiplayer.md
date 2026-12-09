@@ -24,25 +24,28 @@ Como jugador quiero:
 | 6 | Dificultad | La elige quien crea la partida; el invitado no la cambia. |
 | 7 | Primer turno | Se sortea al azar. |
 | 8 | Tiempo por turno | Sin límite. |
-| 9 | Identidad | Primero se juega como invitado, con un apodo y la identidad guardada en el dispositivo. Después se puede vincular una cuenta (Google o enlace mágico por correo), conservando el historial previo si la cuenta es nueva (ver 21). Apodos: únicos para registrados, libres para invitados (ADR-0009). |
+| 9 | Identidad | Primero se juega como invitado, con un apodo y la identidad guardada en el dispositivo. Después se puede vincular una cuenta (Google o enlace mágico por correo), conservando el historial previo si la cuenta es nueva (ver 21). Apodos: únicos para registrados, libres para invitados; 3–20 caracteres, sin espacios (ADR-0009). La sesión dura 6 meses y se renueva con el uso; si la sesión de un invitado vence, esa identidad se pierde (ADR-0019). |
 | 10 | Reconocer al rival | Por su identidad (de invitado o de cuenta), no por el apodo. Dos apodos iguales son jugadores distintos. |
 | 11 | Invitar = retar | Es la misma acción: crear una partida y compartir su link. |
 | 12 | Compartir | Menú nativo de compartir, botones directos de WhatsApp y Telegram, y "copiar link". |
 | 13 | Uso del link | Una partida y un solo invitado. A cualquier otra persona le aparece "partida llena / no disponible". |
 | 14 | Vencimiento | Si nadie acepta, el link vence a las 24 h. |
 | 15 | Inicio | La partida empieza sola cuando ambos jugadores están conectados. |
-| 16 | Desconexión | 60 s de gracia para volver; después, se pierde por abandono. |
+| 16 | Desconexión | La partida se pausa y el ausente tiene 60 s de gracia para volver; después, pierde por abandono. Si ambos están ausentes al vencer el plazo, la partida se cancela sin resultado (ADR-0011). |
 | 17 | Abandono | Cuenta como derrota para quien se fue y como victoria para el rival, en el historial y en la racha. |
-| 18 | Revancha | Se puede pedir al terminar, con el mismo rival y sin link nuevo. |
-| 19 | Alcance del historial | Incluye partidas en solitario y multijugador. Las partidas en solitario solo se registran si el jugador ya tiene identidad; las de quien nunca creó una no se guardan. |
+| 18 | Revancha | Se puede pedir al terminar, con el mismo rival, la misma dificultad y sin link nuevo. La oferta vence a los 30 s o si alguien sale; si ambos la piden, se acepta sola (ADR-0011). |
+| 19 | Alcance del historial | Incluye partidas en solitario y multijugador. De las partidas en solitario solo se registran las victorias, y solo si el jugador ya tiene identidad al terminar; no cuentan en las estadísticas por rival (ADR-0012). |
 | 20 | Datos por partida | Fecha, modo, dificultad, rival, movimientos y pares de cada jugador, movimientos totales, resultado (ganador/perdedor/empate) y si hubo abandono. |
-| 21 | Acceso al historial | Como invitado, solo en ese dispositivo. Con cuenta vinculada, en cualquier dispositivo. Si el invitado intenta vincular una cuenta que ya existe, se le avisa que sus partidas de invitado no se transferirán y elige entre iniciar sesión con esa cuenta o seguir como invitado (ADR-0008). |
-| 22 | Estadísticas por rival | Victorias, derrotas, empates y racha actual (por ejemplo, "3 victorias seguidas"). |
+| 21 | Acceso al historial | Como invitado, solo en ese dispositivo. Con cuenta vinculada, en cualquier dispositivo. Si el invitado intenta vincular una cuenta que ya existe, después de verificar el correo se le avisa que sus partidas de invitado no se transferirán y elige entre iniciar sesión con esa cuenta o seguir como invitado. No se puede vincular ni cambiar de cuenta durante una partida activa (ADR-0008). |
+| 22 | Estadísticas por rival | Victorias, derrotas, empates y racha actual (por ejemplo, "3 victorias seguidas"). Un empate corta la racha. Los rivales que borraron su cuenta siguen en el historial, pero no en las estadísticas (ADR-0012, ADR-0017). |
 | 23 | Modo solitario | Sin cambios; conserva los mejores resultados por dificultad. |
 | 24 | Exclusiones | Sin chat, espectadores, emparejamiento con desconocidos, lista de amigos ni notificaciones push. |
 | 25 | Idioma | Cada jugador ve la interfaz en su propio idioma (es/en), sin importar el del rival. |
 | 26 | Retador ausente | Si el invitado llega y el retador no está en la sala, ve "El retador salió de la sala. Esperemos 1 minuto a ver si tiene el valor de enfrentarte" con una cuenta regresiva. Si el retador no vuelve, puede seguir esperando (el reto vence a las 24 h) o crear su propio reto. No se registra resultado (ADR-0011). |
-| 27 | Dispositivos | Cada dispositivo sin cuenta es un jugador distinto. Con cuenta, el mismo usuario retoma su asiento desde otro dispositivo (ADR-0007, ADR-0011). |
+| 27 | Dispositivos | Cada dispositivo sin cuenta es un jugador distinto. Con cuenta, el mismo usuario retoma su asiento desde otro dispositivo; la pestaña o dispositivo anterior muestra que la partida continúa en otro lado (ADR-0007, ADR-0011). |
+| 28 | Límites | Máximo 3 retos abiertos y 1 partida activa por jugador, y límites de frecuencia contra abuso; al superarlos se muestra un mensaje claro (ADR-0018). |
+| 29 | Actualizaciones del servidor | Si el servidor se actualiza durante una partida, la partida se cancela sin resultado y se avisa a ambos jugadores. Los retos en espera no se pierden (ADR-0011). |
+| 30 | Borrado de datos | Cualquier jugador puede borrar su cuenta desde la app. Los invitados inactivos 6 meses se borran. En ambos casos, sus partidas siguen en el historial de sus rivales, anonimizadas (ADR-0017). |
 
 ## Alcance
 
@@ -75,6 +78,9 @@ Como jugador quiero:
 
 ### Partida
 
+- [ ] Si mi rival se desconecta, la partida se pausa y veo una cuenta regresiva de 60 s; si no vuelve, gano por abandono.
+- [ ] Si abro la partida en otra pestaña, la anterior me avisa que la partida continúa en otro lado.
+
 - [ ] La partida arranca sola cuando ambos están conectados, y el primer turno se sortea.
 - [ ] Solo puede voltear cartas el jugador en turno; el otro ve cada volteo en tiempo real.
 - [ ] Si hay acierto, el jugador repite turno; si falla, las cartas se voltean de nuevo y el turno pasa al rival.
@@ -86,7 +92,8 @@ Como jugador quiero:
 
 - [ ] Cada partida multijugador terminada, y cada partida en solitario de un jugador con identidad, queda guardada con todos los datos del supuesto 20.
 - [ ] Puedo ver mi historial ordenado por fecha.
-- [ ] Puedo ver, contra cada rival, mis victorias, derrotas, empates y racha actual.
+- [ ] Puedo ver, contra cada rival, mis victorias, derrotas, empates y racha actual; un empate corta la racha.
+- [ ] Puedo borrar mi cuenta, y mis partidas quedan anonimizadas en el historial de mis rivales.
 - [ ] Al vincular una cuenta nueva conservo el historial que tenía como invitado y lo veo desde otro dispositivo.
 - [ ] Al intentar vincular una cuenta que ya existe, veo cuántas partidas de invitado no se transferirán y elijo entre iniciar sesión o seguir como invitado.
 - [ ] No puedo registrarme con un apodo que ya usa otro jugador registrado.
@@ -96,6 +103,8 @@ Como jugador quiero:
 - [ ] El modo solitario funciona igual que hoy, sin necesidad de identidad ni conexión.
 - [ ] Todos los textos nuevos existen en es y en.
 - [ ] Los controles nuevos se pueden usar con teclado y tienen foco visible.
+- [ ] Un lector de pantalla anuncia los cambios de turno, los volteos del rival, la pausa y el resultado, sin revelar cartas ocultas; las cuentas regresivas solo se anuncian en hitos (ADR-0011).
+- [ ] Una partida completa se puede jugar solo con teclado, en es y en.
 
 ## Implicaciones técnicas
 
