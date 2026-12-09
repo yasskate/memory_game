@@ -85,7 +85,9 @@ Como jugador quiero:
 - [ ] La partida arranca sola cuando ambos están conectados, y el primer turno se sortea.
 - [ ] Solo puede voltear cartas el jugador en turno; el otro ve cada volteo en tiempo real.
 - [ ] Si hay acierto, el jugador repite turno; si falla, las cartas se voltean de nuevo y el turno pasa al rival.
+- [ ] Durante la partida veo un marcador en vivo con los pares y movimientos de cada jugador, con el turno actual resaltado.
 - [ ] Gana quien tenga más pares al completar el tablero; con los mismos pares, se declara empate.
+- [ ] Al terminar veo el resultado (ganador o empate), los pares y movimientos de cada jugador, los movimientos totales y la duración.
 - [ ] Si un jugador se desconecta más de 60 s, el rival gana por abandono.
 - [ ] Al terminar, cualquiera puede pedir la revancha, y si el otro acepta empieza una partida nueva con el mismo rival.
 
