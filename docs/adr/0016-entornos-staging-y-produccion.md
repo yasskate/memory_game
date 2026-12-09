@@ -28,8 +28,8 @@ Hoy solo existe producción: Vercel publica `main` en el dominio principal. Con 
 | | staging | production |
 |---|---|---|
 | Rama | `main` (deploy automático) | `production` |
-| API | `api.staging.memorama.eyasser-batas.dev` | `api.memorama.eyasser-batas.dev` |
-| Web (Vercel) | `staging.memorama.eyasser-batas.dev`, asignado a `main` | `memorama.eyasser-batas.dev` |
+| API | `api.staging.memo-clash.eyasser-batas.dev` | `api.memo-clash.eyasser-batas.dev` |
+| Web (Vercel) | `staging.memo-clash.eyasser-batas.dev`, asignado a `main` | `memo-clash.eyasser-batas.dev` |
 
 - **Promoción a producción por commit explícito:** el workflow manual `promote.yml` (`workflow_dispatch`) recibe un `sha` y, antes de publicar, verifica que:
   1. el commit está en `main`;
@@ -42,7 +42,7 @@ Hoy solo existe producción: Vercel publica `main` en el dominio principal. Con 
 - **Cookies:** cada par web/API comparte el dominio registrable `eyasser-batas.dev`, así que la cookie sigue siendo *same-site* en ambos entornos (ADR-0010).
 - **Vercel:**
   - La *Production Branch* pasa de `main` a `production` (*Project Settings → Environments → Production → Branch Tracking*).
-  - `staging.memorama.eyasser-batas.dev` se asigna a la rama `main` como dominio de Preview.
+  - `staging.memo-clash.eyasser-batas.dev` se asigna a la rama `main` como dominio de Preview.
   - Los previews de PR siguen funcionando, pero solo para el modo solitario.
   - **Este cambio altera el comportamiento actual (hoy `main` es producción) y requiere la aprobación del usuario.**
 - **Configuración como código:** en `.railway/railway.ts` (Infrastructure as Code de Railway), un solo archivo para el proyecto, que usa `ctx.environment` para variar rama, dominios y variables por entorno.
@@ -54,17 +54,17 @@ Hoy solo existe producción: Vercel publica `main` en el dominio principal. Con 
 - **Variables por entorno:** `DATABASE_URL` (referencia al Postgres del entorno), `BETTER_AUTH_SECRET` (distinto en cada entorno, con `preserve()`), `BETTER_AUTH_URL`, `WEB_ORIGIN`, y más adelante `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `RESEND_API_KEY` y `EMAIL_FROM`.
 - **Autenticación aislada por entorno**, para que staging nunca mande a producción:
   - `BETTER_AUTH_URL` y los orígenes de confianza (`WEB_ORIGIN`) propios de cada entorno.
-  - URIs de redirección de Google registradas por entorno (`https://api.staging.memorama…/api/auth/callback/google` y la de producción).
+  - URIs de redirección de Google registradas por entorno (`https://api.staging.memo-clash…/api/auth/callback/google` y la de producción).
   - La URL base de los enlaces mágicos sale de `WEB_ORIGIN` del entorno.
   - Desarrollo local por `http://localhost`: la cookie de sesión sin `Secure` solo cuando `NODE_ENV=development`.
-- **Acceso a staging para quien prueba:** la *Deployment Protection* de Vercel puede pedir iniciar sesión en Vercel en los deploys que no son de producción. Para staging se desactiva la protección del dominio `staging.memorama…`, o se configura una excepción para ese dominio. **A confirmar** qué permite el plan de Vercel del usuario (las excepciones por dominio pueden requerir un plan de pago).
+- **Acceso a staging para quien prueba:** la *Deployment Protection* de Vercel puede pedir iniciar sesión en Vercel en los deploys que no son de producción. Para staging se desactiva la protección del dominio `staging.memo-clash…`, o se configura una excepción para ese dominio. **A confirmar** qué permite el plan de Vercel del usuario (las excepciones por dominio pueden requerir un plan de pago).
 - **"Wait for CI"** activado en ambos entornos (ADR-0015). Respaldos solo en producción (ADR-0017).
 
 ### Pasos manuales del usuario
 
 1. Instalar o autorizar la app de GitHub de Railway en `yasskate/memory_game` y aceptar los permisos actualizados que requiere "Wait for CI".
-2. En el proveedor DNS de `eyasser-batas.dev`, crear los CNAME de `memorama`, `staging.memorama`, `api.memorama` y `api.staging.memorama`, con los valores que muestren Vercel y Railway al agregar cada dominio.
-3. En Vercel: cambiar la *Production Branch* a `production`, agregar `staging.memorama.eyasser-batas.dev` asignado a `main` y definir `VITE_API_URL` para Production y para la rama `main`.
+2. En el proveedor DNS de `eyasser-batas.dev`, crear los CNAME de `memo-clash`, `staging.memo-clash`, `api.memo-clash` y `api.staging.memo-clash`, con los valores que muestren Vercel y Railway al agregar cada dominio.
+3. En Vercel: cambiar la *Production Branch* a `production`, agregar `staging.memo-clash.eyasser-batas.dev` asignado a `main` y definir `VITE_API_URL` para Production y para la rama `main`.
 4. Aprobar la protección de rama en `main` y en `production` (la aplica el asistente con `gh api`).
 5. Más adelante (fase de cuentas): las credenciales de Google OAuth y Resend, que se crean en las consolas de cada proveedor.
 

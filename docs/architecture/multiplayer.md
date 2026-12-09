@@ -126,7 +126,7 @@ expired               cancelled (server-update, both-absent, owner-lost, persist
 
 Todas las rutas de la API, salvo `/health` y `/api/auth/*`, exigen la cabecera `X-Protocol-Version` (ADR-0014) y aplican los límites de ADR-0018.
 
-El código de invitación es aleatorio de 10 caracteres base62, y el link es `https://memorama.eyasser-batas.dev/r/<code>`.
+El código de invitación es aleatorio de 10 caracteres base62, y el link es `https://memo-clash.eyasser-batas.dev/r/<code>`.
 
 ### Modelo de datos
 
@@ -188,14 +188,14 @@ Hay dos entornos, `staging` y `production`, cada uno con su Postgres y su servid
 ## Riesgos y temas abiertos
 
 1. **Cookies entre dominios (resuelto).** `*.vercel.app` y `*.up.railway.app` son sitios distintos, y Safari bloquearía la cookie de sesión. Se usan subdominios de `eyasser-batas.dev`:
-   - Frontend (Vercel): `memorama.eyasser-batas.dev`.
-   - Servidor (Railway): `api.memorama.eyasser-batas.dev`.
+   - Frontend (Vercel): `memo-clash.eyasser-batas.dev`.
+   - Servidor (Railway): `api.memo-clash.eyasser-batas.dev`.
 
    Al compartir el dominio registrable, las peticiones entre ambos son *same-site* y la cookie de sesión (`SameSite=Lax`, `Secure`, `HttpOnly`) viaja sin problema. La cookie se emite sin atributo `Domain`, así que queda limitada al host del API y no se comparte con otros sitios del dominio. El frontend llama con `credentials: 'include'` y el servidor responde CORS con credenciales solo para `WEB_ORIGIN`. Como `.dev` exige HTTPS, ambos subdominios usan los certificados automáticos de Vercel y Railway. Los previews de Vercel (`*.vercel.app`) no comparten sitio con el API, así que el multijugador solo funciona completo en el dominio propio o en local.
 2. **Una sola instancia.** El estado de las salas vive en memoria, así que no se puede escalar horizontalmente sin agregar Redis. Para esta escala no hace falta todavía (ADR-0011).
 3. **Deploys a mitad de partida.** Cancelan las partidas en curso de la instancia vieja, con aviso a los jugadores (ADR-0011).
 4. **Abuso.** Cuotas y límites de frecuencia desde la fase 5 (ADR-0018).
-5. **Credenciales pendientes.** Proyecto de Google OAuth (redirect a `https://api.memorama.eyasser-batas.dev/api/auth/callback/google`), cuenta de Resend con `eyasser-batas.dev` verificado para enviar el correo, y los registros DNS (CNAME) de ambos subdominios.
+5. **Credenciales pendientes.** Proyecto de Google OAuth (redirect a `https://api.memo-clash.eyasser-batas.dev/api/auth/callback/google`), cuenta de Resend con `eyasser-batas.dev` verificado para enviar el correo, y los registros DNS (CNAME) de ambos subdominios.
 
 ## Plan de implementación
 
