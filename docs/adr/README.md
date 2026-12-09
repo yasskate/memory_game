@@ -16,7 +16,7 @@ Fuente de requisitos: [especificación del multijugador](../specs/multiplayer.md
 | [0006](0006-stack-del-servidor.md) | Stack del servidor | Aceptado |
 | [0007](0007-identidad.md) | Identidad: invitado primero, cuenta opcional | Aceptado |
 | [0008](0008-vinculacion-con-cuenta-existente.md) | Vincular un invitado con una cuenta que ya existe | Aceptado |
-| [0009](0009-apodos.md) | Apodos | Propuesto |
+| [0009](0009-apodos.md) | Apodos | Aceptado |
 | [0010](0010-sesion-y-subdominios.md) | Sesión con cookies en subdominios del mismo sitio | Aceptado |
 | [0011](0011-salas-y-presencia.md) | Salas: estado, admisión, presencia y revancha | Propuesto |
 | [0012](0012-modelo-de-datos.md) | Modelo de datos de partidas e historial | Propuesto |
