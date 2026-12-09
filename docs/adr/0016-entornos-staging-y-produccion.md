@@ -49,7 +49,7 @@ Hoy solo existe producción: Vercel publica `main` en el dominio principal. Con 
   - Su documentación muestra fuente `github(repo, { branch, rootDirectory })`, `healthcheck: "/health"`, `domains`, `env` con referencias a la base de datos (`db.env.DATABASE_URL`) y `preserve()` para secretos gestionados fuera del archivo.
   - Se aplica con `railway config apply`, después de previsualizar el plan.
   - **No se usa `railway.json`:** Config as Code está obsoleto, los servicios nuevos ya no pueden adoptarlo y deja de funcionar el 2027-01-01.
-  - *Watch paths* del servidor: `apps/server/**`, `packages/game/**`, `package.json`, `yarn.lock`, `tsconfig.base.json`, `.tool-versions`, `.dockerignore` y `.railway/**`. Son todos los archivos que cambian el build de la imagen.
+  - *Watch paths* del servidor: `apps/server/**`, `packages/game/**`, `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `tsconfig.base.json`, `.tool-versions`, `.dockerignore` y `.railway/**`. Son todos los archivos que cambian el build de la imagen.
   - **A confirmar en la referencia de IaC:** cómo se declaran la ruta del Dockerfile (`apps/server/Dockerfile`), el comando *pre-deploy* de migraciones y los *watch paths*. Si alguno no existe en el DSL, se configura en el dashboard y se documenta aquí.
 - **Variables por entorno:** `DATABASE_URL` (referencia al Postgres del entorno), `BETTER_AUTH_SECRET` (distinto en cada entorno, con `preserve()`), `BETTER_AUTH_URL`, `WEB_ORIGIN`, y más adelante `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `RESEND_API_KEY` y `EMAIL_FROM`.
 - **Autenticación aislada por entorno**, para que staging nunca mande a producción:

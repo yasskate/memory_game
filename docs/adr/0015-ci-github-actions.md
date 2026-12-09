@@ -14,7 +14,7 @@ Hoy la única verificación automática es el build de Vercel, que solo compila 
 1. **GitHub Actions (elegida).**
    - A favor: integrado al repo y sin servicios nuevos; los *service containers* dan un Postgres real; Railway puede esperar sus resultados antes de desplegar.
    - En contra: los minutos son limitados en repos privados (en los públicos es gratis).
-2. **Solo `yarn verify` local.**
+2. **Solo `pnpm verify` local.**
    - A favor: no cuesta nada.
    - En contra: depende de la memoria de cada quien, y no protege a `main` ni al deploy.
 3. **Tests dentro del build de Railway.**
@@ -27,8 +27,8 @@ Un workflow `.github/workflows/ci.yml` que corre en `pull_request` y en `push` a
 
 1. **`verify`**
    - `actions/checkout`.
-   - `actions/setup-node` con `node-version-file: .tool-versions` y caché de yarn.
-   - `corepack enable`, `yarn install --frozen-lockfile` y `yarn verify` (tests y builds de todos los workspaces).
+   - `actions/setup-node` con `node-version-file: .tool-versions` y caché de pnpm.
+   - `corepack enable`, `pnpm install --frozen-lockfile` y `pnpm verify` (tests y builds de todos los workspaces).
 2. **`server-integration`**
    - Service container `postgres:17-alpine` con `DATABASE_URL` apuntando a él.
    - **Prueba de actualización de migraciones:** aplica las migraciones de `main` y después las de la rama, sobre la misma base, para comprobar que se pueden aplicar en orden sobre datos existentes.

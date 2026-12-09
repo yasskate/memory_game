@@ -8,7 +8,7 @@ Fuente de requisitos: [especificación del multijugador](../specs/multiplayer.md
 
 | ADR | Decisión | Estado |
 |---|---|---|
-| [0001](0001-monorepo.md) | Monorepo con Yarn workspaces | Aceptado |
+| [0001](0001-monorepo.md) | Monorepo con pnpm workspaces | Aceptado |
 | [0002](0002-hosting.md) | Frontend en Vercel; servidor y Postgres en Railway | Aceptado |
 | [0003](0003-node-24.md) | Node 24.11 | Aceptado |
 | [0004](0004-servidor-autoritativo.md) | Servidor autoritativo y tablero oculto | Propuesto |

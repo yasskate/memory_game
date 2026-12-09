@@ -8,7 +8,7 @@ Resumen; el detalle y las opciones descartadas están en los ADR 0001–0019.
 
 | Tema | Decisión | Por qué |
 |---|---|---|
-| Repositorio | Monorepo con yarn workspaces dentro del repo actual (`memory_game`). | Frontend y servidor comparten las reglas del juego y los tipos del protocolo; se conserva el historial git y el remoto. |
+| Repositorio | Monorepo con pnpm workspaces dentro del repo actual (`memory_game`). | Frontend y servidor comparten las reglas del juego y los tipos del protocolo; se conserva el historial git y el remoto. |
 | Frontend | Sigue en Vercel, con *Root Directory* `apps/web`. | Sin cambios de plataforma; se conservan los previews. |
 | Servidor | Node 24 + TypeScript, Fastify (HTTP) + Socket.IO (tiempo real), en Railway con Docker. | Socket.IO trae salas, reconexión y *acks*; Fastify es ligero y tipado. |
 | Base de datos | Postgres en Railway, con Drizzle ORM y migraciones de `drizzle-kit`. | SQL tipado, migraciones versionadas en el repo. |
@@ -36,7 +36,7 @@ memory_game/                   (repo git actual, github.com/yasskate/memory_game
 
 - `design/cards/` se mueve a `apps/web/design/cards/`.
 - `packages/game` se consume como fuente TypeScript (`"exports": "./src/index.ts"`): Vite y Vitest la compilan directamente y el servidor se empaqueta con `tsup`, que la incluye en el bundle. No hay paso de build intermedio.
-- Scripts raíz: `yarn dev` (web), `yarn dev:server`, `yarn test` (todos los workspaces), `yarn verify` (tests + builds de todo).
+- Scripts raíz: `pnpm dev` (web), `pnpm dev:server`, `pnpm test` (todos los workspaces), `pnpm verify` (tests + builds de todo).
 
 ## `packages/game`: reglas compartidas
 
@@ -148,15 +148,15 @@ El detalle está en **ADR-0012**: tablas `matches`, `match_players` y `server_in
 
 - `db`: `postgres:17-alpine` con un volumen persistente.
 - `server`: se construye con `apps/server/Dockerfile` y depende de `db`.
-- El frontend corre en el host con `yarn dev`, para conservar el HMR de Vite sin complicaciones de volúmenes.
+- El frontend corre en el host con `pnpm dev`, para conservar el HMR de Vite sin complicaciones de volúmenes.
 
 `apps/server/Dockerfile` (contexto de build: la raíz del repo), multi-stage:
 
-1. **deps**: `node:24.11-alpine`; copia `package.json` de la raíz, de `apps/server` y de `packages/game`, más `yarn.lock`; ejecuta `yarn install --frozen-lockfile`.
+1. **deps**: `node:24.11-alpine`; copia `pnpm-lock.yaml`, `pnpm-workspace.yaml` y los `package.json` de la raíz, de `apps/server` y de `packages/game`; ejecuta `pnpm install --frozen-lockfile --filter @memory-game/server...`.
 2. **build**: copia el código y ejecuta `tsup`, que empaqueta el servidor e incluye `packages/game`.
 3. **runtime**: `node:24.11-alpine` solo con el bundle (que ya incluye todas las dependencias, ADR-0006) y las migraciones; usuario sin privilegios; `CMD ["node", "dist/index.js"]`.
 
-Un `.dockerignore` excluye `node_modules`, `apps/web` (salvo su `package.json`, que yarn necesita para resolver el workspace), `coverage` y `dist`.
+Un `.dockerignore` excluye `node_modules`, `apps/web`, `coverage` y `dist`.
 
 ## Deploy
 
@@ -165,7 +165,7 @@ Un `.dockerignore` excluye `node_modules`, `apps/web` (salvo su `package.json`, 
 Hay dos entornos, `staging` y `production`, cada uno con su Postgres y su servidor; el detalle de ramas, dominios y pasos manuales está en ADR-0016. Lo siguiente aplica a ambos.
 
 - **Servicio Postgres**: el Postgres administrado de Railway, uno por entorno.
-- **Servicio `server`**: desde el repo de GitHub, construido con `apps/server/Dockerfile`, con *healthcheck* en `/health`, migraciones de Drizzle antes de cada deploy, redeploy solo cuando cambian `apps/server/**`, `packages/game/**` o `yarn.lock`, y una sola réplica (ver Riesgos).
+- **Servicio `server`**: desde el repo de GitHub, construido con `apps/server/Dockerfile`, con *healthcheck* en `/health`, migraciones de Drizzle antes de cada deploy, redeploy solo cuando cambian `apps/server/**`, `packages/game/**`, `pnpm-lock.yaml` u otros archivos de build (ADR-0016), y una sola réplica (ver Riesgos).
 - **Configuración como código** en `.railway/railway.ts` (Infrastructure as Code de Railway). No se usa `railway.json`, que está obsoleto (ADR-0016).
 - Variables de entorno:
 
@@ -199,9 +199,9 @@ Hay dos entornos, `staging` y `production`, cada uno con su Postgres y su servid
 
 ## Plan de implementación
 
-Cada fase es un PR que deja todo funcionando y pasa `yarn verify` (y CI desde la fase 3).
+Cada fase es un PR que deja todo funcionando y pasa `pnpm verify` (y CI desde la fase 3).
 
-1. ✅ **Monorepo** (PR #14, ADR-0001).
+1. ✅ **Monorepo** (PR #14, ADR-0001). Pendiente: migrar de Yarn 1 a pnpm en un PR propio, antes de retomar la fase 3.
 2. ✅ **`packages/game`**: reglas compartidas, `versusReducer`, protocolo y catálogo de cartas (PR #15, ADR-0004, ADR-0013).
 3. **Servidor base e infraestructura** (retoma el borrador del PR #16; Node 24 en el PR #17).
    - Fastify con `/health`, Drizzle con la primera migración (`matches`, `match_players`), Dockerfile y docker-compose.
