@@ -22,7 +22,7 @@ Fuente de requisitos: [especificación del multijugador](../specs/multiplayer.md
 | [0012](0012-modelo-de-datos.md) | Modelo de datos de partidas e historial | Aceptado |
 | [0013](0013-catalogo-de-cartas.md) | Catálogo de cartas como constante compartida | Aceptado |
 | [0014](0014-compatibilidad-del-protocolo.md) | Compatibilidad de versiones entre web y servidor | Aceptado |
-| [0015](0015-ci-github-actions.md) | Integración continua con GitHub Actions | Propuesto |
+| [0015](0015-ci-github-actions.md) | Integración continua con GitHub Actions | Aceptado |
 | [0016](0016-entornos-staging-y-produccion.md) | Entornos: staging y producción | Propuesto |
 | [0017](0017-retencion-y-borrado-de-datos.md) | Retención, borrado de datos y respaldos | Propuesto |
 | [0018](0018-validacion-y-logs.md) | Validación de entradas y logs del servidor | Propuesto |
