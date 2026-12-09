@@ -2,7 +2,8 @@
 
 - Estado: Aceptado
 - Fecha: 2026-12-07
-- Relacionados: ADR-0008, ADR-0009, ADR-0010
+- Revisado: 2026-12-09 (Better Auth, formas de inicio de sesión y proveedor de correo confirmados)
+- Relacionados: ADR-0008, ADR-0009, ADR-0010, ADR-0019
 
 ## Contexto
 
@@ -23,6 +24,10 @@ Opción 1, con **Better Auth** en el servidor:
 - **Google** y **enlace mágico por correo** (enviado con Resend) para vincular una cuenta.
 - **Cada dispositivo sin cuenta es un jugador distinto.** No se intenta reconocer al mismo humano en dos dispositivos; solo una cuenta vinculada une dispositivos.
 - El modo solitario no exige identidad.
+- **Better Auth** es gratuito, de código abierto, corre en el servidor y guarda los datos en el Postgres propio. El caso de cuenta existente se valida con la prueba de concepto de ADR-0008; si falla, se reevalúa ese ADR, no esta decisión.
+- **Formas de iniciar sesión**: solo Google y enlace mágico por correo. Apple (requiere una cuenta de Apple Developer de pago) y GitHub o Discord quedan fuera por ahora.
+- **Correo**: Resend, con el dominio `eyasser-batas.dev` verificado, enviando desde una dirección como `no-reply@eyasser-batas.dev`. Su plan gratuito alcanza con los límites de ADR-0018; el límite exacto se confirma al crear la cuenta.
+- La duración y la revocación de sesiones están en ADR-0019.
 
 ## Consecuencias
 
