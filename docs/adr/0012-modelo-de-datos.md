@@ -25,7 +25,8 @@ La spec pide guardar, por partida: modo, dificultad, rival, movimientos y pares 
 | `difficulty` | `easy` \| `medium` \| `hard` |
 | `status` | `waiting` \| `playing` \| `finished` \| `expired` \| `cancelled` |
 | `end_reason` | `completed` \| `forfeit` (solo en `finished`) |
-| `cancel_reason` | `server-update` \| `both-absent` \| `owner-lost` \| `persistence-failure` \| `user-deleted` (solo en `cancelled`) |
+| `forfeit_cause` | `disconnect` \| `leave` \| `inactivity` (solo si `end_reason = 'forfeit'`) |
+| `cancel_reason` | `server-update` \| `both-absent` \| `owner-lost` \| `persistence-failure` \| `user-deleted` \| `creator-cancelled` (solo en `cancelled`) |
 | `created_by` | id de usuario, admite nulo (FK `on delete set null`, ADR-0017) |
 | `owner_instance` | `server_instances.id`, admite nulo |
 | `created_at`, `expires_at`, `started_at`, `finished_at` | `timestamptz` (se guardan en UTC) |

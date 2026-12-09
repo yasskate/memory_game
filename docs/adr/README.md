@@ -18,7 +18,7 @@ Fuente de requisitos: [especificación del multijugador](../specs/multiplayer.md
 | [0008](0008-vinculacion-con-cuenta-existente.md) | Vincular un invitado con una cuenta que ya existe | Aceptado |
 | [0009](0009-apodos.md) | Apodos | Aceptado |
 | [0010](0010-sesion-y-subdominios.md) | Sesión con cookies en subdominios del mismo sitio | Aceptado |
-| [0011](0011-salas-y-presencia.md) | Salas: estado, admisión, presencia y revancha | Propuesto |
+| [0011](0011-salas-y-presencia.md) | Salas: estado, admisión, presencia y revancha | Aceptado |
 | [0012](0012-modelo-de-datos.md) | Modelo de datos de partidas e historial | Propuesto |
 | [0013](0013-catalogo-de-cartas.md) | Catálogo de cartas como constante compartida | Aceptado |
 | [0014](0014-compatibilidad-del-protocolo.md) | Compatibilidad de versiones entre web y servidor | Propuesto |

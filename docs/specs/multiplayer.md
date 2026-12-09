@@ -23,13 +23,13 @@ Como jugador quiero:
 | 5 | Movimientos | Un movimiento es voltear 2 cartas en tu turno. El total es la suma de los movimientos de ambos. |
 | 6 | Dificultad | La elige quien crea la partida; el invitado no la cambia. |
 | 7 | Primer turno | Se sortea al azar. |
-| 8 | Tiempo por turno | Sin límite. |
+| 8 | Tiempo por turno | Sin límite por turno. Pero si el jugador en turno no hace nada en 2 minutos, ambos ven un aviso; a los 3 minutos pierde por abandono (ADR-0011). |
 | 9 | Identidad | Primero se juega como invitado, con un apodo y la identidad guardada en el dispositivo. Después se puede vincular una cuenta (Google o enlace mágico por correo), conservando el historial previo si la cuenta es nueva (ver 21). Apodos: únicos para registrados, libres para invitados; 3–20 caracteres, sin espacios (ADR-0009). La sesión dura 6 meses y se renueva con el uso; si la sesión de un invitado vence, esa identidad se pierde (ADR-0019). |
 | 10 | Reconocer al rival | Por su identidad (de invitado o de cuenta), no por el apodo. Dos apodos iguales son jugadores distintos. |
 | 11 | Invitar = retar | Es la misma acción: crear una partida y compartir su link. |
 | 12 | Compartir | Menú nativo de compartir, botones directos de WhatsApp y Telegram, y "copiar link". |
 | 13 | Uso del link | Una partida y un solo invitado. A cualquier otra persona le aparece "partida llena / no disponible". |
-| 14 | Vencimiento | Si nadie acepta, el link vence a las 24 h. |
+| 14 | Vencimiento | Si la partida no empieza en 24 h, el link vence. El retador puede cancelar su reto antes de que empiece (ADR-0011). |
 | 15 | Inicio | La partida empieza sola cuando ambos jugadores están conectados. |
 | 16 | Desconexión | La partida se pausa y el ausente tiene 60 s de gracia para volver; después, pierde por abandono. Si ambos están ausentes al vencer el plazo, la partida se cancela sin resultado (ADR-0011). |
 | 17 | Abandono | Cuenta como derrota para quien se fue y como victoria para el rival, en el historial y en la racha. |
