@@ -2,7 +2,8 @@
 
 - Estado: Propuesto
 - Fecha: 2026-12-08
-- Relacionados: ADR-0004, ADR-0005, ADR-0006, ADR-0014
+- Revisado: 2026-12-08 (revisión externa, hallazgos R23, R24, R25, R31)
+- Relacionados: ADR-0004, ADR-0005, ADR-0006, ADR-0009, ADR-0011, ADR-0014, ADR-0017
 
 ## Contexto
 
@@ -37,25 +38,53 @@
 
 | Entrada | Límite |
 |---|---|
-| Apodo | 3 a 20 caracteres; letras (incluidos acentos y ñ), números, espacio, `_` y `-`; sin espacios al inicio ni al final |
+| Apodo | Reglas de ADR-0009: NFC, 3 a 20 *code points*, letras (incluidos acentos y ñ), números, `_` y `-`; sin espacios |
 | Código de invitación | Exactamente 10 caracteres base62 |
 | `cardIndex` | Entero entre 0 y el tamaño del mazo menos uno (además del chequeo del reducer) |
 | `difficulty` | `easy`, `medium` o `hard` |
 | Cuerpo HTTP | Máximo 16 KB (`bodyLimit` de Fastify) |
 | Mensaje de Socket.IO | Máximo 16 KB (`maxHttpBufferSize`) |
+| Lote de partidas en solitario | Máximo 50 por petición |
+
+**Cuotas y límites de frecuencia** (activos desde la fase 5, cuando las salas se abren al público; valores iniciales, ajustables con el uso real):
+
+| Qué | Límite |
+|---|---|
+| Retos abiertos a la vez | 3 por identidad |
+| Partidas activas a la vez | 1 por identidad |
+| Crear retos | 10 por hora por identidad |
+| Crear sesiones de invitado | 20 por hora por IP |
+| Enlaces mágicos | 5 por hora por correo y 5 por hora por IP |
+| Entrar a salas (`room:join`) | 30 por minuto por IP |
+| Volteos (`card:flip`) | 10 por segundo por conexión |
+| Pedir revancha | 5 por minuto por conexión |
+| Envíos de partidas en solitario | 10 peticiones por minuto por identidad |
+
+- Al pasarse de un límite, el servidor responde con un error tipado (`quota-exceeded` o `rate-limited`, con el límite que aplicó) y la web lo traduce ("Ya tienes 3 retos abiertos", "Espera un momento").
+- Los volteos que exceden el límite se descartan y se registran **agregados** (un evento por conexión y minuto con el conteo), no una línea por volteo.
+- Los códigos de invitación se generan con aleatoriedad criptográfica (`crypto.randomInt`), 10 caracteres base62.
 
 **Logs**
 
 - **Formato y destino:** el pino integrado de Fastify escribe JSON a stdout, y Railway lo recoge.
 - **Identificador por petición o conexión:** `reqId` de Fastify, y un id propio por conexión de Socket.IO.
-- **Eventos de partida:** se registran `created`, `joined`, `started`, `finished`, `forfeit` y `cancelled`, con `matchId`, `code` y los ids de usuario.
-- **Lo que nunca se registra:** correos, cookies, tokens ni la cabecera `authorization`. Se garantiza con `redact` de pino (`req.headers.cookie`, `req.headers.authorization` y los campos `email` y `token`).
+- **Eventos de partida:** se registran `created`, `joined`, `started`, `finished`, `forfeit` y `cancelled`, con `matchId` y los ids de usuario. El código de invitación **no** se registra, porque sirve para entrar a la sala: se usa el `matchId`.
+- **Rutas sin query:** se registra el patrón de la ruta (por ejemplo, `/api/auth/magic-link/verify`), nunca la URL completa ni la *query string*, porque los tokens del enlace mágico viajan en la query. Esto requiere un serializador de petición propio; `redact` de pino solo oculta campos con nombre y no basta.
+- **Lo que nunca se registra:** correos, cookies, tokens, la cabecera `authorization` ni códigos de invitación. Además de las rutas sin query, `redact` cubre `req.headers.cookie`, `req.headers.authorization` y los campos `email`, `token` y `code`, y los mensajes de error se sanean antes de registrarse. Un test con los *callbacks* reales de autenticación verifica que no aparezcan.
+- **Ids de usuario:** son datos personales seudónimos; siguen la retención de logs del plan de Railway.
 - **Niveles:** `info` en producción y staging, `debug` en local (variable `LOG_LEVEL`).
 - **Retención de logs:** depende del plan de Railway. Su documentación lo dice pero no da cifras para cada plan; a confirmar con el plan del usuario.
 - **Fuera de alcance por ahora:** el rastreo de errores (por ejemplo, Sentry).
+
+**Monitoreo mínimo** (sin herramientas de métricas aparte por ahora):
+
+- **Conteos a partir de eventos estructurados en los logs:** salas creadas, iniciadas, terminadas y canceladas; fallos al guardar resultados; reconexiones; partidas canceladas por deploy; última limpieza exitosa (`cleanup.finished`).
+- **Embudo de producto**, también como eventos: reto creado → aceptado → iniciado → terminado, y revanchas.
+- **Alertas de Railway:** de uso y un límite de gasto (monto a definir por el usuario).
+- **Responsable de las alertas:** el usuario.
 
 ## Consecuencias
 
 - Positivas: una entrada inválida nunca llega al reducer ni a la base; los tipos y la validación no se desincronizan; los logs permiten seguir una partida sin exponer datos personales.
 - Negativas: zod se suma al bundle de la web si esta importa los esquemas; cada evento nuevo requiere su esquema.
-- Pendiente: convertir los tipos de `protocol.ts` a esquemas zod; configurar `bodyLimit`, `maxHttpBufferSize` y `redact` en el servidor (PR #16 y fase de retos y sala); confirmar las *peer dependencies* del *type provider*.
+- Pendiente: convertir los tipos de `protocol.ts` a esquemas zod; configurar `bodyLimit`, `maxHttpBufferSize`, el serializador de rutas y `redact` en el servidor (PR #16); implementar cuotas y límites en la fase 5; confirmar las *peer dependencies* del *type provider*.

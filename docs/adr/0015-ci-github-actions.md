@@ -2,6 +2,7 @@
 
 - Estado: Propuesto
 - Fecha: 2026-12-08
+- Revisado: 2026-12-08 (revisión externa, hallazgos R18, R26, R27)
 - Relacionados: ADR-0001, ADR-0002, ADR-0014, ADR-0016
 
 ## Contexto
@@ -30,9 +31,11 @@ Un workflow `.github/workflows/ci.yml` que corre en `pull_request` y en `push` a
    - `corepack enable`, `yarn install --frozen-lockfile` y `yarn verify` (tests y builds de todos los workspaces).
 2. **`server-integration`**
    - Service container `postgres:17-alpine` con `DATABASE_URL` apuntando a él.
-   - Aplica las migraciones (`yarn workspace @memory-game/server db:migrate`) y corre los tests de integración del servidor (Socket.IO y Postgres reales, incluidos los de compatibilidad de ADR-0014).
+   - **Prueba de actualización de migraciones:** aplica las migraciones de `main` y después las de la rama, sobre la misma base, para comprobar que se pueden aplicar en orden sobre datos existentes.
+   - Corre los tests de integración del servidor (Socket.IO y Postgres reales), incluidos los *fixtures* de la versión N-1 del protocolo (ADR-0014).
 3. **`docker`**
-   - `docker build -f apps/server/Dockerfile .` sin publicar la imagen, para detectar un Dockerfile roto antes de que llegue a Railway.
+   - `docker build -f apps/server/Dockerfile .` sin publicar la imagen.
+   - **Ejecuta la imagen final** contra un Postgres efímero: corre `migrate` y comprueba que termina bien; arranca el servidor y espera `200` en `/health`; corre `cleanup` y comprueba que sale con código 0 y cierra sus conexiones. Así se detectan dependencias que el bundle no empaquetó bien (ADR-0006).
 
 Además:
 

@@ -2,7 +2,8 @@
 
 - Estado: Propuesto
 - Fecha: 2026-12-08
-- Relacionados: ADR-0002, ADR-0005, ADR-0015, ADR-0018
+- Revisado: 2026-12-08 (revisión externa, hallazgos R18, R19)
+- Relacionados: ADR-0002, ADR-0005, ADR-0013, ADR-0015, ADR-0016, ADR-0018
 
 ## Contexto
 
@@ -27,18 +28,26 @@ La web se despliega en Vercel y el servidor en Railway (ADR-0002), cada uno por 
 - `packages/game/src/protocol.ts` exporta `PROTOCOL_VERSION`, un entero que empieza en `1`.
 - La web la envía en el `auth` del *handshake* de Socket.IO (`{ protocolVersion }`) y en la cabecera HTTP `X-Protocol-Version` de cada petición a la API.
 - El servidor acepta `PROTOCOL_VERSION` y `PROTOCOL_VERSION - 1` (N-1).
-  - Socket con otra versión: rechaza la conexión con el error tipado `version-unsupported`.
-  - Petición HTTP con otra versión: responde `426` con `{ error: 'version-unsupported' }`.
-  - Sin cabecera: se trata como incompatible, salvo `/health` y `/api/auth/*`.
-- Al recibir `version-unsupported`, la web muestra un aviso traducido ("Hay una versión nueva, recarga la página" / "A new version is available, reload the page") con un botón para recargar.
+  - **Compatibilidad real, no solo el número:** mientras soporta N-1, el servidor conserva los esquemas de esa versión y un adaptador que traduce sus mensajes de entrada y de salida. Aceptar el número sin entender los mensajes no cuenta como soporte.
+  - Socket con otra versión (más vieja que N-1 **o más nueva que N**): rechaza la conexión con el error tipado `version-unsupported`, indicando si el cliente es viejo o nuevo.
+  - Petición HTTP con otra versión: responde `426` con `{ error: 'version-unsupported', client: 'old' | 'new' }`.
+  - Sin cabecera: se trata como incompatible, salvo `/health`, `/api/auth/*` y las peticiones `OPTIONS` (verificación previa de CORS), que nunca llevan la cabecera.
+  - CORS permite la cabecera `X-Protocol-Version` (`Access-Control-Allow-Headers`).
+- La web, al recibir `version-unsupported`:
+  - si su versión es vieja: "Hay una versión nueva, recarga la página" / "A new version is available, reload the page", con un botón para recargar;
+  - si su versión es más nueva que la del servidor (la web salió antes): "Estamos actualizando, intenta en un minuto" / "We're updating, try again in a minute", y reintenta sola.
+- **Catálogo de cartas:** en el *handshake*, el cliente declara los `pairId` para los que tiene imagen. Una partida reparte solo de la intersección de las caras declaradas por los dos jugadores, fijada al crear la partida. Así, una carta nueva nunca llega a una web que aún no tiene su imagen, sin necesidad de subir `PROTOCOL_VERSION`.
 - Reglas de cambio:
   - Preferir cambios aditivos (*expand/contract*): agregar campos o eventos opcionales sin quitar los viejos, y quitarlos en un cambio posterior.
   - Subir `PROTOCOL_VERSION` solo en cambios incompatibles.
   - Orden de deploy en cambios de protocolo: primero el servidor (que acepta N y N-1), después la web.
-- La CI (ADR-0015) incluye un test que conecta un cliente que declara `PROTOCOL_VERSION - 1` y verifica que el servidor lo acepta, y otro con `PROTOCOL_VERSION - 2`, que debe ser rechazado.
+- **Tests (CI, ADR-0015):**
+  - *Fixtures* grabados de la versión N-1: una partida completa por Socket.IO y las llamadas HTTP, reproducidos contra el servidor actual.
+  - Un cliente con `PROTOCOL_VERSION - 2` y otro con `PROTOCOL_VERSION + 1` deben ser rechazados.
+  - Un cliente con un catálogo de cartas más viejo recibe solo cartas que conoce.
 
 ## Consecuencias
 
 - Positivas: un desfase se ve como un aviso claro y no como una partida rota; los cambios del protocolo tienen un proceso explícito.
 - Negativas: el servidor carga temporalmente con la compatibilidad de la versión anterior, y la regla N-1 hay que revisarla en cada PR que toque `protocol.ts`.
-- Pendiente: agregar `version-unsupported` a los tipos de error de `protocol.ts`, el texto a `translations.ts` (es/en) y los tests de compatibilidad al implementar la sala (fase de retos y sala).
+- Pendiente: agregar `version-unsupported` y la declaración del catálogo a `protocol.ts`, los textos a `translations.ts` (es/en), y los *fixtures* de N-1 cuando exista la primera versión incompatible (con `PROTOCOL_VERSION = 1` no hay N-1).

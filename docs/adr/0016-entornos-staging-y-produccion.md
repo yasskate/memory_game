@@ -2,7 +2,8 @@
 
 - Estado: Propuesto
 - Fecha: 2026-12-08
-- Relacionados: ADR-0002, ADR-0010, ADR-0015, ADR-0017
+- Revisado: 2026-12-08 (revisión externa, hallazgos R28, R29)
+- Relacionados: ADR-0002, ADR-0010, ADR-0014, ADR-0015, ADR-0017, ADR-0019
 
 ## Contexto
 
@@ -30,7 +31,14 @@ Hoy solo existe producción: Vercel publica `main` en el dominio principal. Con 
 | API | `api.staging.memorama.eyasser-batas.dev` | `api.memorama.eyasser-batas.dev` |
 | Web (Vercel) | `staging.memorama.eyasser-batas.dev`, asignado a `main` | `memorama.eyasser-batas.dev` |
 
-- **Promoción a producción:** solo con *fast-forward* de `production` desde `main`, ya sea con un workflow manual `promote.yml` (`workflow_dispatch`) o con `git push origin main:production`. Nunca hay commits directos en `production`.
+- **Promoción a producción por commit explícito:** el workflow manual `promote.yml` (`workflow_dispatch`) recibe un `sha` y, antes de publicar, verifica que:
+  1. el commit está en `main`;
+  2. su CI pasó;
+  3. staging está corriendo **ese mismo** commit y responde sano en `/health`.
+
+  Si todo se cumple, empuja ese `sha` a `production` (*fast-forward*). Nunca hay commits directos en `production`, y no se usa `git push origin main:production`, porque `main` puede haber avanzado después de probar staging.
+- **Cambios incompatibles del protocolo en dos releases** (ADR-0014): primero se promueve un servidor que acepta N y N-1; cuando está sano en producción, se promueve la web con N. En releases sin cambio incompatible, el orden entre Vercel y Railway no importa.
+- **Verificación antes de promover:** una partida completa entre dos navegadores limpios (sin sesión previa) en staging.
 - **Cookies:** cada par web/API comparte el dominio registrable `eyasser-batas.dev`, así que la cookie sigue siendo *same-site* en ambos entornos (ADR-0010).
 - **Vercel:**
   - La *Production Branch* pasa de `main` a `production` (*Project Settings → Environments → Production → Branch Tracking*).
@@ -41,8 +49,15 @@ Hoy solo existe producción: Vercel publica `main` en el dominio principal. Con 
   - Su documentación muestra fuente `github(repo, { branch, rootDirectory })`, `healthcheck: "/health"`, `domains`, `env` con referencias a la base de datos (`db.env.DATABASE_URL`) y `preserve()` para secretos gestionados fuera del archivo.
   - Se aplica con `railway config apply`, después de previsualizar el plan.
   - **No se usa `railway.json`:** Config as Code está obsoleto, los servicios nuevos ya no pueden adoptarlo y deja de funcionar el 2027-01-01.
-  - **A confirmar en la referencia de IaC:** cómo se declaran la ruta del Dockerfile (`apps/server/Dockerfile`), el comando *pre-deploy* de migraciones y los *watch paths* (`apps/server/**`, `packages/game/**`, `yarn.lock`). Si alguno no existe en el DSL, se configura en el dashboard y se documenta aquí.
+  - *Watch paths* del servidor: `apps/server/**`, `packages/game/**`, `package.json`, `yarn.lock`, `tsconfig.base.json`, `.tool-versions`, `.dockerignore` y `.railway/**`. Son todos los archivos que cambian el build de la imagen.
+  - **A confirmar en la referencia de IaC:** cómo se declaran la ruta del Dockerfile (`apps/server/Dockerfile`), el comando *pre-deploy* de migraciones y los *watch paths*. Si alguno no existe en el DSL, se configura en el dashboard y se documenta aquí.
 - **Variables por entorno:** `DATABASE_URL` (referencia al Postgres del entorno), `BETTER_AUTH_SECRET` (distinto en cada entorno, con `preserve()`), `BETTER_AUTH_URL`, `WEB_ORIGIN`, y más adelante `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `RESEND_API_KEY` y `EMAIL_FROM`.
+- **Autenticación aislada por entorno**, para que staging nunca mande a producción:
+  - `BETTER_AUTH_URL` y los orígenes de confianza (`WEB_ORIGIN`) propios de cada entorno.
+  - URIs de redirección de Google registradas por entorno (`https://api.staging.memorama…/api/auth/callback/google` y la de producción).
+  - La URL base de los enlaces mágicos sale de `WEB_ORIGIN` del entorno.
+  - Desarrollo local por `http://localhost`: la cookie de sesión sin `Secure` solo cuando `NODE_ENV=development`.
+- **Acceso a staging para quien prueba:** la *Deployment Protection* de Vercel puede pedir iniciar sesión en Vercel en los deploys que no son de producción. Para staging se desactiva la protección del dominio `staging.memorama…`, o se configura una excepción para ese dominio. **A confirmar** qué permite el plan de Vercel del usuario (las excepciones por dominio pueden requerir un plan de pago).
 - **"Wait for CI"** activado en ambos entornos (ADR-0015). Respaldos solo en producción (ADR-0017).
 
 ### Pasos manuales del usuario
