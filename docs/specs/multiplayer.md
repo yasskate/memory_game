@@ -1,6 +1,6 @@
 # Especificación: partidas 1 vs 1 por invitación, historial y rachas
 
-Estado: aprobada (2026-12-07), actualizada el 2026-12-08 con lo decidido en los ADR. Las decisiones técnicas están en [`docs/adr/`](../adr/README.md) y la vista general en [la arquitectura](../architecture/multiplayer.md).
+Estado: aprobada (2026-12-07), actualizada el 2026-12-10 con lo decidido en los ADR. Las decisiones técnicas están en [`docs/adr/`](../adr/README.md) y la vista general en [la arquitectura](../architecture/multiplayer.md).
 
 ## Historia de usuario
 

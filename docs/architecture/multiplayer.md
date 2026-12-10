@@ -1,6 +1,6 @@
 # Arquitectura: multijugador, historial y cuentas
 
-Estado: propuesta (2026-12-07), revisada el 2026-12-08. Implementa [la especificación de multijugador](../specs/multiplayer.md). Cada decisión está detallada en un [ADR](../adr/README.md); si este documento y un ADR difieren, manda el ADR.
+Estado: aprobada (2026-12-10), tras revisar y aceptar los 19 ADR uno por uno. Implementa [la especificación de multijugador](../specs/multiplayer.md). Cada decisión está detallada en un [ADR](../adr/README.md); si este documento y un ADR difieren, manda el ADR.
 
 ## Decisiones
 
@@ -177,6 +177,8 @@ Hay dos entornos, `staging` y `production`, cada uno con su Postgres y su servid
 | `WEB_ORIGIN` | URL del frontend (CORS y destino de los redirects) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | credenciales OAuth |
 | `RESEND_API_KEY`, `EMAIL_FROM` | envío del enlace mágico |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | solo en el servicio de respaldos de producción (ADR-0017) |
+| `HEALTHCHECK_URL` | aviso de Healthchecks.io, uno por tarea programada (ADR-0018) |
 
 ### Vercel (frontend)
 
