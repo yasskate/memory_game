@@ -33,7 +33,7 @@ const englishMoves = (moves: number) => `${moves} ${moves === 1 ? 'move' : 'move
 export const translations: Record<Language, TranslationStrings> = {
   es: {
     eyebrow: 'Juego de memoria',
-    title: 'Memorama',
+    title: 'Memo Clash',
     intro: 'Encuentra todas las parejas con el menor número de movimientos.',
     languageLabel: 'Idioma',
     movesLabel: 'Movimientos',
@@ -52,12 +52,12 @@ export const translations: Record<Language, TranslationStrings> = {
     newRecord: '¡Nuevo récord!',
     playAgain: 'Jugar de nuevo',
     viewBoard: 'Ver tablero',
-    documentTitle: 'Memorama',
-    description: 'Un juego de memoria con tres niveles de dificultad.',
+    documentTitle: 'Memo Clash',
+    description: 'Memo Clash: un juego de memoria con tres niveles de dificultad.',
   },
   en: {
     eyebrow: 'Memory game',
-    title: 'Memory Match',
+    title: 'Memo Clash',
     intro: 'Find every pair using as few moves as you can.',
     languageLabel: 'Language',
     movesLabel: 'Moves',
@@ -76,7 +76,7 @@ export const translations: Record<Language, TranslationStrings> = {
     newRecord: 'New best!',
     playAgain: 'Play again',
     viewBoard: 'View board',
-    documentTitle: 'Memory Match',
-    description: 'A memory game with three difficulty levels.',
+    documentTitle: 'Memo Clash',
+    description: 'Memo Clash: a memory game with three difficulty levels.',
   },
 }

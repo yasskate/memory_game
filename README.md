@@ -1,6 +1,6 @@
-# Memorama
+# Memo Clash
 
-Un juego de memoria hecho con React, TypeScript y Vite. Encuentra todas las parejas con el menor número de movimientos.
+Un juego de memoria (memorama) hecho con React, TypeScript y Vite. Encuentra todas las parejas con el menor número de movimientos.
 
 Hay tres niveles: fácil (8 parejas), medio (12) y difícil (16). Cada partida elige animales al azar entre las 16 cartas disponibles. El juego recuerda en el navegador el último nivel elegido y tu mejor partida de cada nivel, y al ganar muestra tus movimientos junto a tu récord.
 
