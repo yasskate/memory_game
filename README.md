@@ -16,7 +16,8 @@ La interfaz está disponible en español e inglés; usa el selector de idioma en
 Monorepo con pnpm workspaces:
 
 - `apps/web/`: el juego (Vite + React), desplegado en Vercel.
-- `packages/game/`: reglas puras del juego (solitario y dos jugadores), compartidas por la web y el futuro servidor.
+- `packages/game/`: reglas puras del juego (solitario y dos jugadores), compartidas por la web y el servidor.
+- `apps/server/`: servidor multijugador (Fastify, Postgres con Drizzle), en construcción. `docker compose up -d server` lo levanta en local con Postgres.
 - `docs/`: especificación, arquitectura y decisiones (`docs/adr/`) del modo multijugador, en desarrollo.
 
 ## Desarrollo

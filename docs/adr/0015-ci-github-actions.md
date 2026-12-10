@@ -27,8 +27,8 @@ Un workflow `.github/workflows/ci.yml` que corre en `pull_request` y en `push` a
 
 1. **`verify`**
    - `actions/checkout`.
-   - `actions/setup-node` con `node-version-file: .tool-versions` y caché de pnpm.
-   - `corepack enable`, `pnpm install --frozen-lockfile` y `pnpm verify` (tests y builds de todos los workspaces).
+   - `pnpm/action-setup` (lee la versión de `packageManager`) y `actions/setup-node` con `node-version-file: .tool-versions` y caché de pnpm.
+   - `pnpm install --frozen-lockfile` y `pnpm verify` (tests y builds de todos los workspaces).
 2. **`server-integration`**
    - Service container de Postgres, con la misma versión mayor que el de Railway (ADR-0006), y `DATABASE_URL` apuntando a él.
    - **Prueba de actualización de migraciones:** aplica las migraciones de `main` y después las de la rama, sobre la misma base, para comprobar que se pueden aplicar en orden sobre datos existentes.
