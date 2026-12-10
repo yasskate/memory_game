@@ -29,7 +29,7 @@ Todo lo que afecta a una sala (comandos de los jugadores, entradas, desconexione
 
 ### 2. Propiedad de las partidas y deploys
 
-- Cada proceso genera un `instanceId` al arrancar y lo registra en Postgres con un latido cada 30 s (ADR-0012).
+- Cada proceso genera un `instanceId` al arrancar y lo registra en Postgres. Envía un latido cada 30 s **solo mientras tiene partidas activas**, para que el servidor de staging pueda dormir cuando nadie juega (ADR-0016). Un dueño se da por muerto si tiene partidas activas y lleva 2 minutos sin latido.
 - La instancia donde empieza una partida es su **dueña** (`matches.owner_instance`).
 - Al recibir `SIGTERM`, la instancia deja de aceptar entradas, cancela **solo sus** partidas en curso (`cancel_reason = 'server-update'`), envía el estado final y cierra sus sockets. Los clientes se reconectan solos a la instancia nueva.
 - Una instancia nueva **nunca** cancela partidas al arrancar, porque durante un deploy Railway mantiene ambas a la vez.
