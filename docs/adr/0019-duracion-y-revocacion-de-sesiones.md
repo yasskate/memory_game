@@ -1,8 +1,8 @@
 # ADR-0019: Duración y revocación de sesiones
 
-- Estado: Propuesto (la duración de 6 meses la decidió el usuario)
+- Estado: Aceptado
 - Fecha: 2026-12-08
-- Revisado: 2026-12-08 (revisión externa, hallazgo R4)
+- Revisado: 2026-12-08 (revisión externa, hallazgo R4); 2026-12-10 (duración para ambos tipos de sesión, alcance y aviso al invitado)
 - Relacionados: ADR-0007, ADR-0010, ADR-0011, ADR-0017
 
 ## Contexto
@@ -20,7 +20,8 @@ Además, Socket.IO autentica una sola vez, al conectarse. Si después se cierra 
 ## Decisión
 
 - **Duración:** las sesiones, de invitados y de registrados, duran 6 meses y se renuevan con el uso (vencimiento deslizante), con las opciones de sesión de Better Auth (`session.expiresIn` y `session.updateAge`; a confirmar los nombres con la versión fijada).
-- **Invitado con la sesión vencida:** su identidad se pierde para siempre; al volver, es un jugador nuevo. Sus datos se borran a los 6 meses de inactividad (ADR-0017). La interfaz puede sugerir vincular una cuenta para no perder el historial; el texto se define al implementar.
+- **Invitado con la sesión vencida:** su identidad se pierde para siempre; al volver, es un jugador nuevo. Sus datos se borran a los 6 meses de inactividad (ADR-0017). Para que no le tome por sorpresa, al terminar su **tercera partida versus** el invitado ve un banner discreto, no un modal: "Crea una cuenta para no perder tu historial", con un botón para vincular y la opción de cerrarlo. Si lo cierra, no reaparece en 30 días. El estado del banner se guarda en el navegador, a través de `progressStorage`.
+- **Fuera del alcance**: "cerrar sesión en todos los dispositivos". Mientras tanto, borrar la cuenta revoca todas sus sesiones, y Better Auth permite agregarlo después sin cambiar el diseño.
 - **Sockets:**
   - Se autentican en el *handshake* con la sesión.
   - Cuando una sesión se revoca o el usuario cierra sesión, el servidor desconecta los sockets de esa sesión.
@@ -32,5 +33,5 @@ Además, Socket.IO autentica una sola vez, al conectarse. Si después se cierra 
 
 - Un invitado activo no pierde su identidad; uno que no vuelve en 6 meses la pierde, y su limpieza coincide con ese plazo.
 - La revalidación periódica añade una consulta por conexión cada 10 minutos; es despreciable a esta escala.
-- Cerrar sesión en un dispositivo saca a ese dispositivo de la partida en curso, que sigue las reglas de desconexión.
+- Cerrar sesión no puede sacar a nadie de una partida, porque está bloqueado durante una partida activa (ADR-0008). Una sesión solo se revoca a mitad de partida por causas externas, como el borrado de la cuenta, y entonces aplican las reglas de desconexión.
 - Pendiente: configurar la duración en Better Auth (fase 4) y la revalidación de sockets (fase 5).

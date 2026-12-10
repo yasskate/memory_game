@@ -97,6 +97,7 @@ Como jugador quiero:
 - [ ] Puedo ver mi historial ordenado por fecha.
 - [ ] Puedo ver, contra cada rival, mis victorias, derrotas, empates y racha actual; un empate corta la racha.
 - [ ] Puedo borrar mi cuenta, y mis partidas quedan anonimizadas en el historial de mis rivales.
+- [ ] Como invitado, al terminar mi tercera partida versus veo un aviso discreto que me sugiere crear una cuenta para no perder mi historial; si lo cierro, no reaparece en 30 días.
 - [ ] Al vincular una cuenta nueva conservo el historial que tenía como invitado y lo veo desde otro dispositivo.
 - [ ] Al intentar vincular una cuenta que ya existe, veo cuántas partidas de invitado no se transferirán y elijo entre iniciar sesión o seguir como invitado.
 - [ ] No puedo registrarme con un apodo que ya usa otro jugador registrado.
