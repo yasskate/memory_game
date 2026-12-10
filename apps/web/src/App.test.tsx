@@ -31,7 +31,7 @@ describe('App', () => {
   it('renders a complete, playable board at the default medium difficulty', () => {
     render(<App />)
 
-    expect(screen.getByRole('heading', { name: 'Memorama' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Memo Clash' })).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'Carta oculta' })).toHaveLength(24)
     expect(screen.getByRole('button', { name: 'Medio' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByTestId('moves')).toHaveTextContent('0')
@@ -145,7 +145,8 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: 'English' }))
 
-    expect(screen.getByRole('heading', { name: 'Memory Match' })).toBeInTheDocument()
+    // The brand name is not translated.
+    expect(screen.getByRole('heading', { name: 'Memo Clash' })).toBeInTheDocument()
     expect(screen.getByText('Find every pair using as few moves as you can.')).toBeInTheDocument()
     expect(screen.getByText('Moves:')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'New game' })).toBeInTheDocument()
@@ -154,11 +155,11 @@ describe('App', () => {
     expect(screen.getAllByRole('button', { name: 'Hidden card' })).toHaveLength(24)
     expect(screen.getByLabelText('Memory game board')).toBeInTheDocument()
     expect(document.documentElement.lang).toBe('en')
-    expect(document.title).toBe('Memory Match')
+    expect(document.title).toBe('Memo Clash')
 
     await user.click(screen.getByRole('button', { name: 'Español' }))
 
-    expect(screen.getByRole('heading', { name: 'Memorama' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Memo Clash' })).toBeInTheDocument()
     expect(document.documentElement.lang).toBe('es')
   })
 })

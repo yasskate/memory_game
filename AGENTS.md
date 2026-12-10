@@ -1,4 +1,4 @@
-# Memory Game
+# Memo Clash
 
 ## Working agreement
 
