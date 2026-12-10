@@ -1,7 +1,7 @@
 import { Writable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import { buildApp } from './app'
-import { loggerOptions, sanitizeError, scrubSecrets } from './logging'
+import { isDiagnosticCode, loggerOptions, sanitizeError, scrubSecrets } from './logging'
 
 const captureLogs = () => {
   const lines: string[] = []
@@ -105,5 +105,47 @@ describe('sanitizeError', () => {
     expect(output).not.toContain('ana@example.com')
     expect(output).toContain('ECONNREFUSED')
     expect(output).toContain('28P01')
+  })
+})
+
+describe('scrubSecrets key/value pairs', () => {
+  it('scrubs sensitive pairs and bearer tokens anywhere in the text', () => {
+    const text = scrubSecrets(
+      'bad config password=secret123, api_key: "abc123" Authorization: Bearer eyJhbGci.xyz and {"token":"t0k3n"}',
+    )
+    for (const leaked of ['secret123', 'abc123', 'eyJhbGci', 't0k3n']) expect(text).not.toContain(leaked)
+    expect(text).toContain('password=[redacted]')
+    expect(text).toContain('Bearer [redacted]')
+  })
+
+  it('leaves ordinary sentences alone', () => {
+    const sentence = 'key concepts: the code path failed while reading the connection pool'
+    expect(scrubSecrets(sentence.replace('concepts:', 'concepts'))).toBe(sentence.replace('concepts:', 'concepts'))
+    expect(scrubSecrets('relation "users" does not exist at position 15')).toBe('relation "users" does not exist at position 15')
+  })
+})
+
+describe('diagnostic error codes', () => {
+  it('accepts SQLSTATE, network, ERR_ and FST_ codes only', () => {
+    for (const code of ['28P01', '57P01', '23505', 'ECONNREFUSED', 'ERR_INVALID_URL', 'FST_ERR_CTP_BODY_TOO_LARGE']) {
+      expect(isDiagnosticCode(code)).toBe(true)
+    }
+    for (const code of ['private-code-123', 'Ab3dEf9hIj', 'abcde', 'ENOENTX']) expect(isDiagnosticCode(code)).toBe(false)
+  })
+
+  it('keeps diagnostic codes in /health logs and drops anything else', async () => {
+    const run = async (code: string) => {
+      const { lines, stream } = captureLogs()
+      const app = buildApp(
+        { checkDatabase: async () => { throw Object.assign(new Error('boom'), { code }) } },
+        { logger: loggerOptions('info', stream) },
+      )
+      await app.inject({ method: 'GET', url: '/health' })
+      return lines.join('\n')
+    }
+    for (const code of ['private-code-123', 'Ab3dEf9hIj']) expect(await run(code)).not.toContain(code)
+    for (const code of ['ECONNREFUSED', '28P01', 'ERR_INVALID_URL', 'FST_ERR_CTP_BODY_TOO_LARGE']) {
+      expect(await run(code)).toContain(code)
+    }
   })
 })

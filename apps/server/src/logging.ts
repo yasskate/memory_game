@@ -22,12 +22,27 @@ export const serializeRequest = (request: FastifyRequest) => ({
 
 const MAX_CAUSE_DEPTH = 3
 
-/** Removes credentials, emails and sensitive query values from free text; the rest stays debuggable. */
+const SENSITIVE_KEYS = 'token|code|email|password|passwd|pwd|secret|key|apikey|api_key|authorization'
+const SENSITIVE_PAIR = new RegExp(
+  `(\\b(?:${SENSITIVE_KEYS})["']?\\s*[=:]\\s*["']?)(?!\\[redacted\\]|Bearer\\s)[^\\s&,;#"']+`,
+  'gi',
+)
+
+/** Removes credentials, emails, bearer tokens and sensitive key/value pairs from free text; the rest stays debuggable. */
 export const scrubSecrets = (text: string) =>
   text
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
-    .replace(/([?&;](?:token|code|email|password|secret|key)=)[^&\s#]*/gi, '$1[redacted]')
+    .replace(/\bBearer\s+[^\s,;"']+/gi, 'Bearer [redacted]')
+    .replace(SENSITIVE_PAIR, '$1[redacted]')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, '[email]')
+
+const NETWORK_CODES = new Set([
+  'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNABORTED',
+])
+
+/** Only known diagnostic codes are logged: an arbitrary `code` may be an invitation code (ADR-0018). */
+export const isDiagnosticCode = (code: string) =>
+  /^[0-9A-Z]{5}$/.test(code) || NETWORK_CODES.has(code) || /^(ERR|FST)_[A-Z0-9_]+$/.test(code)
 
 export interface SanitizedError {
   type: string
@@ -44,7 +59,7 @@ export const sanitizeError = (error: unknown, depth = 0): SanitizedError => {
   const { name, message, code, cause } = error as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown }
   const type = error.constructor?.name || (typeof name === 'string' ? name : 'Object')
   const sanitized: SanitizedError = { type, message: scrubSecrets(typeof message === 'string' ? message : '') }
-  if (typeof code === 'string') sanitized.code = code
+  if (typeof code === 'string' && isDiagnosticCode(code)) sanitized.code = code
   if (cause !== undefined && cause !== null && depth < MAX_CAUSE_DEPTH) sanitized.cause = sanitizeError(cause, depth + 1)
   return sanitized
 }

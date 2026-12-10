@@ -118,7 +118,8 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin +refs/heads/main:refs/ci/main
-          if [ -n "$(git ls-tree refs/ci/main -- apps/server/drizzle/meta/_journal.json)" ]; then
+          journal="$(git ls-tree refs/ci/main -- apps/server/drizzle/meta/_journal.json)"
+          if [ -n "$journal" ]; then
             mkdir -p "$RUNNER_TEMP/main"
             git archive refs/ci/main apps/server/drizzle | tar -x -C "$RUNNER_TEMP/main"
             MIGRATIONS_DIR="$RUNNER_TEMP/main/apps/server/drizzle" pnpm --filter @memory-game/server db:migrate
