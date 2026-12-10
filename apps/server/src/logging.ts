@@ -23,26 +23,31 @@ export const serializeRequest = (request: FastifyRequest) => ({
 const MAX_CAUSE_DEPTH = 3
 
 const SENSITIVE_KEYS = 'token|code|email|password|passwd|pwd|secret|key|apikey|api_key|authorization'
+// Group 1: key and separator. Then a complete quoted value (2 quote, 3 body, honoring \" escapes),
+// an unterminated quoted value (4), or an unquoted one that ends at whitespace, & , ; # or a quote.
 const SENSITIVE_PAIR = new RegExp(
-  `(\\b(?:${SENSITIVE_KEYS})["']?\\s*[=:]\\s*["']?)(?!\\[redacted\\]|Bearer\\s)[^\\s&,;#"']+`,
+  `(\\b(?:${SENSITIVE_KEYS})["']?\\s*[=:]\\s*)(?:(["'])((?:\\\\.|(?!\\2)[^\\\\])*)\\2|(["'])[^]*|(?!\\[redacted\\]|Bearer\\s)[^\\s&,;#"']+)`,
   'gi',
 )
+
+const redactPair = (_match: string, prefix: string, quote?: string, _body?: string, openQuote?: string) =>
+  quote ? `${prefix}${quote}[redacted]${quote}` : openQuote ? `${prefix}${openQuote}[redacted]` : `${prefix}[redacted]`
 
 /** Removes credentials, emails, bearer tokens and sensitive key/value pairs from free text; the rest stays debuggable. */
 export const scrubSecrets = (text: string) =>
   text
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
     .replace(/\bBearer\s+[^\s,;"']+/gi, 'Bearer [redacted]')
-    .replace(SENSITIVE_PAIR, '$1[redacted]')
+    .replace(SENSITIVE_PAIR, redactPair)
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, '[email]')
 
 const NETWORK_CODES = new Set([
   'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNABORTED',
 ])
 
-/** Only known diagnostic codes are logged: an arbitrary `code` may be an invitation code (ADR-0018). */
+/** Only known diagnostic codes (Postgres SQLSTATE classes the server expects, network and framework codes) are logged: an arbitrary `code` may be an invitation code (ADR-0018). */
 export const isDiagnosticCode = (code: string) =>
-  /^[0-9A-Z]{5}$/.test(code) || NETWORK_CODES.has(code) || /^(ERR|FST)_[A-Z0-9_]+$/.test(code)
+  /^(08|22|23|25|28|40|42|53|54|55|57|58|XX)[0-9A-Z]{3}$/.test(code) || NETWORK_CODES.has(code) || /^(ERR|FST)_[A-Z0-9_]+$/.test(code)
 
 export interface SanitizedError {
   type: string
