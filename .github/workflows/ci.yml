@@ -1,4 +1,5 @@
-# ADR-0015. Jobs skip when nothing relevant changed; a skipped job still satisfies branch protection.
+# ADR-0015. Required jobs always run; when nothing relevant changed they end green without the heavy steps,
+# and they fail if change detection itself failed.
 name: CI
 
 on:
@@ -50,21 +51,34 @@ jobs:
 
   verify:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: always()
     runs-on: ubuntu-latest
     steps:
+      - name: Fail if change detection failed
+        if: needs.changes.result != 'success'
+        run: |
+          echo "change detection did not succeed (result: ${{ needs.changes.result }}); refusing to skip checks"
+          exit 1
       - uses: actions/checkout@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
       - uses: pnpm/action-setup@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
       - uses: actions/setup-node@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
         with:
           node-version-file: .tool-versions
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
       - run: pnpm verify
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
+      - name: Nothing relevant changed
+        if: needs.changes.result == 'success' && needs.changes.outputs.code != 'true'
+        run: echo "no relevant changes, skipping"
 
   server-integration:
     needs: changes
-    if: needs.changes.outputs.server == 'true'
+    if: always()
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -82,31 +96,47 @@ jobs:
     env:
       DATABASE_URL: postgres://memory:memory@localhost:5432/memory_game
     steps:
+      - name: Fail if change detection failed
+        if: needs.changes.result != 'success'
+        run: |
+          echo "change detection did not succeed (result: ${{ needs.changes.result }}); refusing to skip checks"
+          exit 1
       - uses: actions/checkout@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
       - uses: pnpm/action-setup@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
       - uses: actions/setup-node@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
         with:
           node-version-file: .tool-versions
           cache: pnpm
       - run: pnpm install --frozen-lockfile --filter @memory-game/server...
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
       # Migration upgrade test: main's migrations first, then the branch's, on the same database.
       - name: Apply main's migrations
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
         run: |
-          git fetch --depth=1 origin main
-          if git cat-file -e origin/main:apps/server/drizzle/meta/_journal.json 2>/dev/null; then
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin +refs/heads/main:refs/ci/main
+          if [ -n "$(git ls-tree refs/ci/main -- apps/server/drizzle/meta/_journal.json)" ]; then
             mkdir -p "$RUNNER_TEMP/main"
-            git archive origin/main apps/server/drizzle | tar -x -C "$RUNNER_TEMP/main"
+            git archive refs/ci/main apps/server/drizzle | tar -x -C "$RUNNER_TEMP/main"
             MIGRATIONS_DIR="$RUNNER_TEMP/main/apps/server/drizzle" pnpm --filter @memory-game/server db:migrate
           else
             echo "main has no migrations yet"
           fi
       - name: Apply the branch's migrations
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
         run: pnpm --filter @memory-game/server db:migrate
       - run: pnpm --filter @memory-game/server test:integration
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+      - name: Nothing relevant changed
+        if: needs.changes.result == 'success' && needs.changes.outputs.server != 'true'
+        run: echo "no relevant changes, skipping"
 
   docker:
     needs: changes
-    if: needs.changes.outputs.server == 'true'
+    if: always()
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -123,12 +153,21 @@ jobs:
     env:
       DATABASE_URL: postgres://memory:memory@localhost:5432/memory_game
     steps:
+      - name: Fail if change detection failed
+        if: needs.changes.result != 'success'
+        run: |
+          echo "change detection did not succeed (result: ${{ needs.changes.result }}); refusing to skip checks"
+          exit 1
       - uses: actions/checkout@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
       - run: docker build -f apps/server/Dockerfile -t memo-clash-server .
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
       # Run the final image's three entry points, to catch dependencies the bundle missed (ADR-0006).
       - name: Migrations
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
         run: docker run --rm --network host -e DATABASE_URL memo-clash-server node dist/migrate.js
       - name: Server answers /health
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
         run: |
           docker run -d --name server --network host -e DATABASE_URL -e PORT=3000 memo-clash-server
           for attempt in $(seq 1 30); do
@@ -138,4 +177,8 @@ jobs:
           docker logs server
           exit 1
       - name: Cleanup exits cleanly
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
         run: docker run --rm --network host -e DATABASE_URL memo-clash-server node dist/cleanup.js
+      - name: Nothing relevant changed
+        if: needs.changes.result == 'success' && needs.changes.outputs.server != 'true'
+        run: echo "no relevant changes, skipping"

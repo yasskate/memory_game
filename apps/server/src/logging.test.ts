@@ -1,7 +1,7 @@
 import { Writable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import { buildApp } from './app'
-import { loggerOptions } from './logging'
+import { loggerOptions, sanitizeError, scrubSecrets } from './logging'
 
 const captureLogs = () => {
   const lines: string[] = []
@@ -41,5 +41,69 @@ describe('request logging', () => {
     expect(output).not.toContain('Ab3dEf9hIj')
     expect(output).not.toContain('session=1')
     expect(output).toContain('[redacted]')
+  })
+})
+
+describe('scrubSecrets', () => {
+  it('removes URL credentials, emails, and sensitive query values', () => {
+    const text = scrubSecrets(
+      'connect postgres://memory:s3cret@db:5432/x failed for ana@example.com at /v?token=abc&page=2&Email=b@c.io',
+    )
+    expect(text).not.toContain('s3cret')
+    expect(text).not.toContain('ana@example.com')
+    expect(text).not.toContain('abc')
+    expect(text).toContain('postgres://[redacted]@db:5432/x')
+    expect(text).toContain('token=[redacted]')
+    expect(text).toContain('page=2')
+  })
+})
+
+describe('sanitizeError', () => {
+  it('keeps type and code, scrubs messages, recurses into causes, and drops the stack', () => {
+    const cause = Object.assign(new Error('auth failed for postgres://memory:s3cret@db/x'), { code: '28P01' })
+    const error = Object.assign(new TypeError('cannot reach ana@example.com', { cause }), { code: 'ECONNREFUSED', password: 'hunter2' })
+
+    const result = sanitizeError(error)
+
+    expect(result).toEqual({
+      type: 'TypeError',
+      code: 'ECONNREFUSED',
+      message: 'cannot reach [email]',
+      cause: { type: 'Error', code: '28P01', message: 'auth failed for postgres://[redacted]@db/x' },
+    })
+    expect(JSON.stringify(result)).not.toContain('hunter2')
+    expect(result).not.toHaveProperty('stack')
+  })
+
+  it('stops recursing after three causes', () => {
+    let error: Error = new Error('root')
+    for (let i = 0; i < 6; i++) error = new Error(`level ${i}`, { cause: error })
+    let depth = 0
+    for (let node = sanitizeError(error).cause; node; node = node.cause) depth++
+    expect(depth).toBe(3)
+  })
+
+  it('never leaks secrets from a failing /health check into the logs', async () => {
+    const { lines, stream } = captureLogs()
+    const cause = Object.assign(new Error('password authentication failed for postgres://memory:s3cret@db/x'), { code: '28P01' })
+    const app = buildApp(
+      {
+        checkDatabase: async () => {
+          throw Object.assign(new Error('cannot connect postgres://memory:s3cret@db/x as ana@example.com', { cause }), {
+            code: 'ECONNREFUSED',
+          })
+        },
+      },
+      { logger: loggerOptions('info', stream) },
+    )
+
+    const response = await app.inject({ method: 'GET', url: '/health' })
+
+    expect(response.statusCode).toBe(503)
+    const output = lines.join('\n')
+    expect(output).not.toContain('s3cret')
+    expect(output).not.toContain('ana@example.com')
+    expect(output).toContain('ECONNREFUSED')
+    expect(output).toContain('28P01')
   })
 })

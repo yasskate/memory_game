@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { loadConfig } from './config'
 import { createDatabase } from './db/client'
+import { sanitizeError } from './logging'
 
 // Runs once per deploy, in Railway's pre-deploy step (ADR-0006). Migrations live in ../drizzle next to
 // both src/ (tsx) and dist/ (the image). MIGRATIONS_DIR overrides it; CI uses that to apply main's
@@ -17,7 +18,7 @@ try {
   await migrate(database.db, { migrationsFolder })
   console.log(JSON.stringify({ level: 'info', msg: 'migrations applied', migrationsFolder }))
 } catch (error) {
-  console.error(JSON.stringify({ level: 'error', msg: 'migrations failed', error: String(error) }))
+  console.error(JSON.stringify({ level: 'error', msg: 'migrations failed', error: sanitizeError(error) }))
   process.exitCode = 1
 } finally {
   await database.close()
