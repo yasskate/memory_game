@@ -1,8 +1,8 @@
 # ADR-0018: Validación de entradas y logs del servidor
 
-- Estado: Propuesto
+- Estado: Aceptado
 - Fecha: 2026-12-08
-- Revisado: 2026-12-08 (revisión externa, hallazgos R23, R24, R25, R31)
+- Revisado: 2026-12-08 (revisión externa, hallazgos R23, R24, R25, R31); 2026-12-10 (embudo por SQL, aviso de tareas programadas, límite de gasto y retención de logs)
 - Relacionados: ADR-0004, ADR-0005, ADR-0006, ADR-0009, ADR-0011, ADR-0014, ADR-0017
 
 ## Contexto
@@ -38,7 +38,7 @@
 
 | Entrada | Límite |
 |---|---|
-| Apodo | Reglas de ADR-0009: NFC, 3 a 20 *code points*, letras (incluidos acentos y ñ), números, `_` y `-`; sin espacios |
+| Apodo | Reglas de ADR-0009: NFC, 3 a 20 *code points*, solo letras latinas (incluidas á, é, í, ó, ú, ü y ñ), números, `_` y `-`; sin espacios |
 | Código de invitación | Exactamente 10 caracteres base62 |
 | `cardIndex` | Entero entre 0 y el tamaño del mazo menos uno (además del chequeo del reducer) |
 | `difficulty` | `easy`, `medium` o `hard` |
@@ -73,14 +73,15 @@
 - **Lo que nunca se registra:** correos, cookies, tokens, la cabecera `authorization` ni códigos de invitación. Además de las rutas sin query, `redact` cubre `req.headers.cookie`, `req.headers.authorization` y los campos `email`, `token` y `code`, y los mensajes de error se sanean antes de registrarse. Un test con los *callbacks* reales de autenticación verifica que no aparezcan.
 - **Ids de usuario:** son datos personales seudónimos; siguen la retención de logs del plan de Railway.
 - **Niveles:** `info` en producción y staging, `debug` en local (variable `LOG_LEVEL`).
-- **Retención de logs:** depende del plan de Railway. Su documentación lo dice pero no da cifras para cada plan; a confirmar con el plan del usuario.
+- **Retención de logs:** en el plan Hobby de Railway solo se pueden consultar los últimos **7 días**. Según el equipo de Railway, los guarda 90 días y no se pueden borrar antes. Los logs sirven para depurar problemas recientes, no para análisis históricos.
 - **Fuera de alcance por ahora:** el rastreo de errores (por ejemplo, Sentry).
 
 **Monitoreo mínimo** (sin herramientas de métricas aparte por ahora):
 
-- **Conteos a partir de eventos estructurados en los logs:** salas creadas, iniciadas, terminadas y canceladas; fallos al guardar resultados; reconexiones; partidas canceladas por deploy; última limpieza exitosa (`cleanup.finished`).
-- **Embudo de producto**, también como eventos: reto creado → aceptado → iniciado → terminado, y revanchas.
-- **Alertas de Railway:** de uso y un límite de gasto (monto a definir por el usuario).
+- **Embudo de producto con consultas SQL**, no con logs: reto creado → aceptado → iniciado → terminado, y revanchas, a partir de `matches` (estados, fechas y `rematch_of`). Así no hay límite de 7 días.
+- **Eventos operativos en los logs**, para depurar: fallos al guardar resultados, reconexiones, partidas canceladas por deploy y límites excedidos.
+- **Aviso si una tarea programada deja de correr**: la limpieza diaria y el respaldo semanal llaman a **Healthchecks.io** (nivel gratuito) al terminar bien. Si la limpieza no avisa en un día, o el respaldo en una semana, llega un correo al usuario. La URL de cada aviso es una variable de entorno de su servicio.
+- **Gasto en Railway**: alerta al llegar a **8 USD** en el mes y **límite duro en 10 USD**. Si se alcanza el límite, Railway detiene los servicios hasta el mes siguiente o hasta que el usuario lo suba.
 - **Responsable de las alertas:** el usuario.
 
 ## Consecuencias

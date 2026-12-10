@@ -82,7 +82,8 @@ Hoy solo existe producción: Vercel publica `main` en el dominio principal. Con 
    - definir `VITE_API_URL` para Production y para la rama `main`.
 4. Aprobar las reglas de protección de `main`, `production` y los tags `v*` (las aplica el asistente con `gh api`).
 5. Crear una cuenta de Cloudflare R2 (nivel gratuito), un *bucket* para los respaldos y sus credenciales de acceso (ADR-0017).
-6. Más adelante (fase de cuentas): las credenciales de Google OAuth y Resend, que se crean en las consolas de cada proveedor.
+6. Crear una cuenta de Healthchecks.io (nivel gratuito) con dos avisos, limpieza diaria y respaldo semanal, y configurar en Railway la alerta de 8 USD y el límite de 10 USD (ADR-0018).
+7. Más adelante (fase de cuentas): las credenciales de Google OAuth y Resend, que se crean en las consolas de cada proveedor.
 
 ### Lo que el asistente puede hacer con aprobación
 

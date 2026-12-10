@@ -51,13 +51,14 @@ Después del borrado, ninguna escritura puede usar esa identidad: el servidor re
 - Usa la misma imagen del servidor con otro comando (`node dist/cleanup.js`, ADR-0006).
 - Corre todos los días a las 3:00 a. m. de Ciudad de México (09:00 UTC), cuando casi nadie juega.
 - Se prefiere a un intervalo dentro del servidor porque los deploys reinician el proceso y reprogramarían el intervalo. Además, si un día hay varias réplicas, cada una correría la limpieza.
-- Registra al terminar un evento `cleanup.finished` (ADR-0018), para alertar si deja de correr.
+- Al terminar bien, llama a su aviso de Healthchecks.io (ADR-0018); si deja de correr, llega un correo.
 
 **Respaldos de Postgres**
 
 - El plan Hobby de Railway **no incluye respaldos de volúmenes**; requieren el plan Pro. Por eso los respaldos son propios:
   - un servicio *cron* de Railway hace **un volcado semanal** de la base de producción (`pg_dump`, comprimido) y lo sube a **Cloudflare R2**, que tiene un nivel gratuito;
   - se conservan las últimas 4 copias (un mes);
+  - al terminar bien, llama a su aviso de Healthchecks.io (ADR-0018);
   - las credenciales de R2 son variables de entorno solo del servicio de respaldos, en producción.
 - Corre a las 3:00 a. m. de Ciudad de México (09:00 UTC), igual que la limpieza diaria.
 - **Staging:** sin respaldos; sus datos son desechables.
