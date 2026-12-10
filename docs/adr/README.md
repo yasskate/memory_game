@@ -24,7 +24,7 @@ Fuente de requisitos: [especificación del multijugador](../specs/multiplayer.md
 | [0014](0014-compatibilidad-del-protocolo.md) | Compatibilidad de versiones entre web y servidor | Aceptado |
 | [0015](0015-ci-github-actions.md) | Integración continua con GitHub Actions | Aceptado |
 | [0016](0016-entornos-staging-y-produccion.md) | Entornos: staging y producción | Aceptado |
-| [0017](0017-retencion-y-borrado-de-datos.md) | Retención, borrado de datos y respaldos | Propuesto |
+| [0017](0017-retencion-y-borrado-de-datos.md) | Retención, borrado de datos y respaldos | Aceptado |
 | [0018](0018-validacion-y-logs.md) | Validación de entradas y logs del servidor | Propuesto |
 | [0019](0019-duracion-y-revocacion-de-sesiones.md) | Duración y revocación de sesiones | Propuesto |
 

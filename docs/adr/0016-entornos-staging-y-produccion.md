@@ -69,7 +69,7 @@ Hoy solo existe producción: Vercel publica `main` en el dominio principal. Con 
 - **Protecciones** (además de `main`, ADR-0015):
   - **Rama `production`:** nadie puede hacer push directo, ni el administrador; solo el workflow de releases puede moverla (excepción de la regla para GitHub Actions).
   - **Tags `v*`:** solo el administrador puede crearlos, para que nadie más pueda disparar un despliegue a producción.
-- **"Wait for CI"** activado en ambos entornos (ADR-0015). Respaldos solo en producción (ADR-0017).
+- **"Wait for CI"** activado en ambos entornos (ADR-0015). Respaldos propios a Cloudflare R2, solo en producción (ADR-0017).
 
 ### Pasos manuales del usuario
 
@@ -81,7 +81,8 @@ Hoy solo existe producción: Vercel publica `main` en el dominio principal. Con 
    - desactivar *Vercel Authentication* en *Settings → Deployment Protection*;
    - definir `VITE_API_URL` para Production y para la rama `main`.
 4. Aprobar las reglas de protección de `main`, `production` y los tags `v*` (las aplica el asistente con `gh api`).
-5. Más adelante (fase de cuentas): las credenciales de Google OAuth y Resend, que se crean en las consolas de cada proveedor.
+5. Crear una cuenta de Cloudflare R2 (nivel gratuito), un *bucket* para los respaldos y sus credenciales de acceso (ADR-0017).
+6. Más adelante (fase de cuentas): las credenciales de Google OAuth y Resend, que se crean en las consolas de cada proveedor.
 
 ### Lo que el asistente puede hacer con aprobación
 
