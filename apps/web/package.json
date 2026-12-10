@@ -13,10 +13,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "verify": "yarn test && yarn build"
+    "verify": "pnpm test && pnpm build"
   },
   "dependencies": {
-    "@memory-game/game": "0.0.0",
+    "@memory-game/game": "workspace:*",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "styled-components": "^6.6.0"

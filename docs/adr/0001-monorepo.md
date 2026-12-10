@@ -37,7 +37,7 @@ La reestructura en monorepo se implementó con Yarn 1 workspaces (PR #14). Yarn 
   - Las dependencias internas usan `workspace:*` (por ejemplo, `"@memory-game/game": "workspace:*"`).
   - La versión se fija en `packageManager` del `package.json` raíz y se activa con Corepack.
   - Se usa la versión estable más reciente que soporten Vercel y Railway; se confirma en el PR de migración.
-  - `pnpm-lock.yaml` reemplaza a `yarn.lock`, y las instalaciones en CI y Docker usan `--frozen-lockfile`.
+  - `pnpm-lock.yaml` reemplaza a `yarn.lock`, y las instalaciones en CI y Docker usan `--frozen-lockfile`. Versión elegida en la migración: **pnpm 10** (la última 10.x), porque Vercel solo documenta soporte automático hasta pnpm 10; se sube a 11 o 12 cuando Vercel lo soporte oficialmente.
 - **Migración**: un PR propio, sin cambios de comportamiento, **antes de retomar la fase 3** (PR #16). Incluye:
   - scripts raíz con `pnpm -r`;
   - actualizar `CLAUDE.md`, `AGENTS.md` y el README;
