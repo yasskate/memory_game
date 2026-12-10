@@ -23,10 +23,10 @@ export const serializeRequest = (request: FastifyRequest) => ({
 const MAX_CAUSE_DEPTH = 3
 
 const SENSITIVE_KEYS = 'token|code|email|password|passwd|pwd|secret|key|apikey|api_key|authorization'
-// Group 1: key and separator. Then a complete quoted value (2 quote, 3 body, honoring \" escapes),
+// Group 1: key and separator. Then a complete quoted value (2 quote, 3 body, honoring \" and doubled-quote escapes),
 // an unterminated quoted value (4), or an unquoted one that ends at whitespace, & , ; # or a quote.
 const SENSITIVE_PAIR = new RegExp(
-  `(\\b(?:${SENSITIVE_KEYS})["']?\\s*[=:]\\s*)(?:(["'])((?:\\\\.|(?!\\2)[^\\\\])*)\\2|(["'])[^]*|(?!\\[redacted\\]|Bearer\\s)[^\\s&,;#"']+)`,
+  `(\\b(?:${SENSITIVE_KEYS})["']?\\s*[=:]\\s*)(?:(["'])((?:\\\\.|\\2\\2|(?!\\2)[^\\\\])*)\\2|(["'])[^]*|(?!\\[redacted\\]|Bearer\\s)[^\\s&,;#"']+)`,
   'gi',
 )
 
@@ -41,13 +41,20 @@ export const scrubSecrets = (text: string) =>
     .replace(SENSITIVE_PAIR, redactPair)
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, '[email]')
 
+// Postgres SQLSTATE codes this server can realistically see (connection, data, integrity, auth, locks, ...).
+const SQLSTATE_CODES = new Set([
+  '08000', '08001', '08003', '08004', '08006', '08P01', '22001', '22P02', '23502', '23503', '23505', '23514',
+  '25P02', '28000', '28P01', '40001', '40P01', '42501', '42601', '42703', '42P01', '53100', '53200', '53300',
+  '55P03', '57014', '57P01', '57P02', '57P03', '58000', '58030', 'XX000',
+])
+
 const NETWORK_CODES = new Set([
   'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNABORTED',
 ])
 
 /** Only known diagnostic codes (Postgres SQLSTATE classes the server expects, network and framework codes) are logged: an arbitrary `code` may be an invitation code (ADR-0018). */
 export const isDiagnosticCode = (code: string) =>
-  /^(08|22|23|25|28|40|42|53|54|55|57|58|XX)[0-9A-Z]{3}$/.test(code) || NETWORK_CODES.has(code) || /^(ERR|FST)_[A-Z0-9_]+$/.test(code)
+  SQLSTATE_CODES.has(code) || NETWORK_CODES.has(code) || /^(ERR|FST)_[A-Z0-9_]+$/.test(code)
 
 export interface SanitizedError {
   type: string

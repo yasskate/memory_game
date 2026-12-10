@@ -89,3 +89,4 @@
 - Positivas: una entrada inválida nunca llega al reducer ni a la base; los tipos y la validación no se desincronizan; los logs permiten seguir una partida sin exponer datos personales.
 - Negativas: zod se suma al bundle de la web si esta importa los esquemas; cada evento nuevo requiere su esquema.
 - Pendiente: convertir los tipos de `protocol.ts` a esquemas zod; configurar `bodyLimit`, `maxHttpBufferSize`, el serializador de rutas y `redact` en el servidor (PR #16); implementar cuotas y límites en la fase 5; confirmar las *peer dependencies* del *type provider*.
+- Residual aceptado (revisión del PR #16, ronda 4): los códigos de error con prefijo `ERR_` o `FST_` se registran sin lista explícita, porque Node y Fastify tienen cientos y ningún código propio usa esos prefijos para datos sensibles.

@@ -132,6 +132,8 @@ describe('scrubSecrets quoted values', () => {
       ['password="correct horse battery staple" next', 'password="[redacted]" next', ['horse', 'staple']],
       ["secret='single quoted; value' next", "secret='[redacted]' next", ['quoted', 'value']],
       ['password="pa\\"ss word" next', 'password="[redacted]" next', ['ss word']],
+      ["password='correct''horse battery' next", "password='[redacted]' next", ['horse', 'battery']],
+      ['password="say ""hi"" there" next', 'password="[redacted]" next', ['hi', 'there']],
       ['{"token":"a b,c"}', '{"token":"[redacted]"}', ['a b']],
     ]
     for (const [input, expected, leaks] of cases) {
@@ -153,6 +155,19 @@ describe('scrubSecrets quoted values', () => {
     expect(output).not.toContain('staple')
     expect(output).toContain('host=db')
   })
+
+  it('treats doubled quotes as escapes in /health logs', async () => {
+    const { lines, stream } = captureLogs()
+    const app = buildApp(
+      { checkDatabase: async () => { throw new Error("bad dsn password='correct''horse battery' host=db") } },
+      { logger: loggerOptions('info', stream) },
+    )
+    await app.inject({ method: 'GET', url: '/health' })
+    const output = lines.join('\n')
+    expect(output).not.toContain('horse')
+    expect(output).not.toContain('battery')
+    expect(output).toContain('host=db')
+  })
 })
 
 describe('diagnostic error codes', () => {
@@ -160,7 +175,7 @@ describe('diagnostic error codes', () => {
     for (const code of ['28P01', '57P01', '23505', '08006', 'XX000', 'ECONNREFUSED', 'ERR_INVALID_URL', 'FST_ERR_CTP_BODY_TOO_LARGE']) {
       expect(isDiagnosticCode(code)).toBe(true)
     }
-    for (const code of ['private-code-123', 'Ab3dEf9hIj', 'abcde', 'ENOENTX', 'AB123', 'ZORRO']) expect(isDiagnosticCode(code)).toBe(false)
+    for (const code of ['private-code-123', 'Ab3dEf9hIj', 'abcde', 'ENOENTX', 'AB123', 'ZORRO', '28ZZZ']) expect(isDiagnosticCode(code)).toBe(false)
   })
 
   it('keeps diagnostic codes in /health logs and drops anything else', async () => {
