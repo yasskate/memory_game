@@ -2,9 +2,10 @@
 
 ## Working agreement
 
-- Use Node 24.11.1 through asdf (`.tool-versions`) and Yarn 1.22.22.
-- This is a Yarn workspaces monorepo: `apps/web` is the game frontend and `packages/game` the pure game rules shared with the future server. Install from the repo root.
-- Run `yarn verify` from the root before handing off a change; it runs every workspace's tests and build. `yarn test` is non-interactive; use `yarn workspace @memory-game/web test:watch` while developing.
+- Use Node 24.11.1 through asdf (`.tool-versions`) and pnpm 10 through Corepack (`corepack enable` once; the version is pinned in `packageManager`).
+- This is a pnpm workspaces monorepo (`pnpm-workspace.yaml`): `apps/web` is the game frontend and `packages/game` the pure game rules shared with the future server. Install from the repo root with `pnpm install`. Internal dependencies use `workspace:*`; pnpm is strict, so every import must be declared in that package's `package.json`.
+- Run `pnpm verify` from the root before handing off a change; it runs every workspace's tests and build. `pnpm test` is non-interactive; use `pnpm --filter @memory-game/web test:watch` while developing.
+- Architecture decisions live in `docs/adr/`; follow them, and record a new ADR when a decision changes.
 - Vercel deploys the static Vite output from `apps/web/dist` (project Root Directory: `apps/web`). Keep `engines.node` in both the root and `apps/web` `package.json` aligned with `.tool-versions`.
 - Multiplayer work follows `docs/specs/multiplayer.md` and `docs/architecture/multiplayer.md`.
 

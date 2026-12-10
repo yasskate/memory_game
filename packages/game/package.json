@@ -11,7 +11,7 @@
     "build": "tsc",
     "test": "vitest run",
     "test:watch": "vitest",
-    "verify": "yarn test && yarn build"
+    "verify": "pnpm test && pnpm build"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

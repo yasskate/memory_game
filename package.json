@@ -1,21 +1,19 @@
 {
   "name": "memory-game",
   "private": true,
-  "packageManager": "yarn@1.22.22",
+  "packageManager": "pnpm@10.34.9",
   "engines": {
     "node": ">=24.11.0 <25"
   },
-  "workspaces": [
-    "apps/*",
-    "packages/*"
-  ],
-  "resolutions": {
-    "@babel/runtime": "^7.29.10"
-  },
   "scripts": {
-    "dev": "yarn workspace @memory-game/web dev",
-    "build": "yarn workspaces run build",
-    "test": "yarn workspaces run test",
-    "verify": "yarn workspaces run verify"
+    "dev": "pnpm --filter @memory-game/web dev",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "verify": "pnpm -r verify"
+  },
+  "pnpm": {
+    "overrides": {
+      "@babel/runtime": "^7.29.10"
+    }
   }
 }

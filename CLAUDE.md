@@ -6,8 +6,8 @@ AGENTS.md holds the project's working agreement; the essentials are repeated her
 
 ## Environment
 
-- Node 24.11.1 via asdf (`.tool-versions`), Yarn 1.22.22 (via Corepack, e.g. `corepack yarn install`).
-- Yarn workspaces monorepo: `apps/web` is the game frontend (`@memory-game/web`) and `packages/game` holds the pure game rules (`@memory-game/game`), consumed as TypeScript source. Shared compiler options live in `tsconfig.base.json`. Install and run `verify` from the repo root. The server (`apps/server`) arrives in a later phase of `docs/architecture/multiplayer.md`; multiplayer behavior is specified in `docs/specs/multiplayer.md`.
+- Node 24.11.1 via asdf (`.tool-versions`), pnpm 10 via Corepack: run `corepack enable` once (with asdf, then `asdf reshim nodejs`). The exact version is pinned in the root `packageManager`.
+- pnpm workspaces monorepo (`pnpm-workspace.yaml`; internal dependencies use `workspace:*`, and pnpm is strict, so every import must be declared in its package): `apps/web` is the game frontend (`@memory-game/web`) and `packages/game` holds the pure game rules (`@memory-game/game`), consumed as TypeScript source. Shared compiler options live in `tsconfig.base.json`. Install and run `verify` from the repo root. The server (`apps/server`) arrives in a later phase of `docs/architecture/multiplayer.md`; multiplayer behavior is specified in `docs/specs/multiplayer.md`, and every architecture decision is recorded in `docs/adr/` (follow them; a changed decision gets a new ADR).
 - Keep `engines.node` in the root and `apps/web` `package.json` aligned with `.tool-versions`; Vercel uses it to pick the Node version.
 - Vercel deploys the static Vite output from `apps/web/dist`; the Vercel project's Root Directory is `apps/web`.
 
@@ -16,24 +16,24 @@ AGENTS.md holds the project's working agreement; the essentials are repeated her
 From the repo root:
 
 ```bash
-yarn dev                 # Vite dev server for apps/web
-yarn test                # every workspace's tests (non-interactive)
-yarn build               # every workspace's build
-yarn verify              # test + build in every workspace; run before handing off any change
+pnpm dev                 # Vite dev server for apps/web
+pnpm test                # every workspace's tests (non-interactive)
+pnpm build               # every workspace's build
+pnpm verify              # test + build in every workspace; run before handing off any change
 ```
 
-Frontend-only commands (`yarn workspace @memory-game/web <script>`, or run from `apps/web`):
+Frontend-only commands (`pnpm --filter @memory-game/web <script>`, or run from `apps/web`):
 
 ```bash
-yarn workspace @memory-game/web test:watch     # vitest watch mode
-yarn workspace @memory-game/web test:coverage  # coverage via @vitest/coverage-v8
+pnpm --filter @memory-game/web test:watch     # vitest watch mode
+pnpm --filter @memory-game/web test:coverage  # coverage via @vitest/coverage-v8
 ```
 
 Run a single test file or test by name (from the workspace that owns it):
 
 ```bash
-yarn vitest run src/gameReducer.test.ts     # from packages/game
-yarn vitest run -t "mismatch"
+pnpm vitest run src/gameReducer.test.ts     # from packages/game
+pnpm vitest run -t "mismatch"
 ```
 
 There is no lint script; `tsc` (in `build`) is the static check. Tests run in jsdom with Testing Library; `apps/web/src/test/setup.ts` registers jest-dom matchers, cleanup, and the dialog polyfill.

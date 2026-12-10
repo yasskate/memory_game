@@ -9,33 +9,33 @@ La interfaz está disponible en español e inglés; usa el selector de idioma en
 ## Requisitos
 
 - Node `24.11.1` (gestionado por asdf en `.tool-versions`)
-- Yarn `1.22.22` mediante Corepack
+- pnpm 10 mediante Corepack (ejecuta `corepack enable` una vez; la versión exacta está en `packageManager`)
 
 ## Estructura
 
-Monorepo con Yarn workspaces:
+Monorepo con pnpm workspaces:
 
 - `apps/web/`: el juego (Vite + React), desplegado en Vercel.
 - `packages/game/`: reglas puras del juego (solitario y dos jugadores), compartidas por la web y el futuro servidor.
-- `docs/`: especificación y arquitectura del modo multijugador, en desarrollo.
+- `docs/`: especificación, arquitectura y decisiones (`docs/adr/`) del modo multijugador, en desarrollo.
 
 ## Desarrollo
 
 Desde la raíz del repo:
 
 ```bash
-corepack yarn install
-corepack yarn dev
+pnpm install
+pnpm dev
 ```
 
 ## Calidad
 
 ```bash
-corepack yarn test     # pruebas de todos los workspaces
-corepack yarn build    # compilación de todos los workspaces
-corepack yarn verify   # pruebas + compilación
-corepack yarn workspace @memory-game/web test:watch
-corepack yarn workspace @memory-game/web test:coverage
+pnpm test     # pruebas de todos los workspaces
+pnpm build    # compilación de todos los workspaces
+pnpm verify   # pruebas + compilación
+pnpm --filter @memory-game/web test:watch
+pnpm --filter @memory-game/web test:coverage
 ```
 
 ## Arquitectura del juego (`apps/web`)
@@ -49,4 +49,4 @@ corepack yarn workspace @memory-game/web test:coverage
 
 ## Deploy en Vercel
 
-El proyecto de Vercel usa `apps/web` como *Root Directory*. Vercel detecta Vite y el workspace de Yarn, instala desde la raíz y sirve `apps/web/dist`. El proyecto fija Node 24 mediante `engines` para que el entorno remoto coincida con el local.
+El proyecto de Vercel usa `apps/web` como *Root Directory*. Vercel detecta Vite y pnpm (por `pnpm-lock.yaml`), instala desde la raíz y sirve `apps/web/dist`. El proyecto fija Node 24 mediante `engines` para que el entorno remoto coincida con el local.
