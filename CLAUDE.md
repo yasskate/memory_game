@@ -7,7 +7,7 @@ AGENTS.md holds the project's working agreement; the essentials are repeated her
 ## Environment
 
 - Node 24.11.1 via asdf (`.tool-versions`), pnpm 10 via Corepack: run `corepack enable` once (with asdf, then `asdf reshim nodejs`). The exact version is pinned in the root `packageManager`.
-- pnpm workspaces monorepo (`pnpm-workspace.yaml`; internal dependencies use `workspace:*`, and pnpm is strict, so every import must be declared in its package): `apps/web` is the game frontend (`@memory-game/web`) and `packages/game` holds the pure game rules (`@memory-game/game`), consumed as TypeScript source. Shared compiler options live in `tsconfig.base.json`. Install and run `verify` from the repo root. The server (`apps/server`) arrives in a later phase of `docs/architecture/multiplayer.md`; multiplayer behavior is specified in `docs/specs/multiplayer.md`, and every architecture decision is recorded in `docs/adr/` (follow them; a changed decision gets a new ADR).
+- pnpm workspaces monorepo (`pnpm-workspace.yaml`; internal dependencies use `workspace:*`, and pnpm is strict, so every import must be declared in its package): `apps/web` is the game frontend (`@memory-game/web`) and `packages/game` holds the pure game rules (`@memory-game/game`), consumed as TypeScript source. Shared compiler options live in `tsconfig.base.json`. Install and run `verify` from the repo root. `apps/server` (`@memory-game/server`) is the multiplayer server (Fastify, Drizzle + Postgres, bundled with tsup into a Docker image), being built in phases per `docs/architecture/multiplayer.md`; multiplayer behavior is specified in `docs/specs/multiplayer.md`, and every architecture decision is recorded in `docs/adr/` (follow them; a changed decision gets a new ADR).
 - Keep `engines.node` in the root and `apps/web` `package.json` aligned with `.tool-versions`; Vercel uses it to pick the Node version.
 - Vercel deploys the static Vite output from `apps/web/dist`; the Vercel project's Root Directory is `apps/web`.
 
@@ -35,6 +35,18 @@ Run a single test file or test by name (from the workspace that owns it):
 pnpm vitest run src/gameReducer.test.ts     # from packages/game
 pnpm vitest run -t "mismatch"
 ```
+
+Server commands (`pnpm --filter @memory-game/server <script>`):
+
+```bash
+docker compose up -d server   # Postgres + migrations + server on :3000 (POSTGRES_PORT=5433 if 5432 is taken)
+pnpm --filter @memory-game/server dev               # tsx watch; reads apps/server/.env (see .env.example)
+pnpm --filter @memory-game/server db:generate       # new migration from src/db/schema.ts (additive only: ADR-0006)
+pnpm --filter @memory-game/server db:migrate
+DATABASE_URL=postgres://memory:memory@localhost:5432/memory_game pnpm --filter @memory-game/server test:integration
+```
+
+`test` runs unit tests only; `*.integration.test.ts` need a migrated Postgres and run in CI (`.github/workflows/ci.yml`). The server image's three entry points are `dist/index.js` (server), `dist/migrate.js` and `dist/cleanup.js`. Never log raw URLs, emails, cookies, tokens or invite codes (`src/logging.ts`, ADR-0018).
 
 There is no lint script; `tsc` (in `build`) is the static check. Tests run in jsdom with Testing Library; `apps/web/src/test/setup.ts` registers jest-dom matchers, cleanup, and the dialog polyfill.
 

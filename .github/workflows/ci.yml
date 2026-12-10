@@ -1,0 +1,185 @@
+# ADR-0015. Required jobs always run; when nothing relevant changed they end green without the heavy steps,
+# and they fail if change detection itself failed.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, production]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.code.outputs.code }}
+      server: ${{ steps.server.outputs.server }}
+    steps:
+      - uses: actions/checkout@v4
+      # Anything but documentation.
+      - uses: dorny/paths-filter@v3
+        id: code
+        with:
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!docs/**'
+              - '!**/*.md'
+      # Everything that changes the server build or its behavior.
+      - uses: dorny/paths-filter@v3
+        id: server
+        with:
+          filters: |
+            server:
+              - 'apps/server/**'
+              - 'packages/game/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig.base.json'
+              - '.tool-versions'
+              - '.dockerignore'
+              - '.github/workflows/ci.yml'
+
+  verify:
+    needs: changes
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if change detection failed
+        if: needs.changes.result != 'success'
+        run: |
+          echo "change detection did not succeed (result: ${{ needs.changes.result }}); refusing to skip checks"
+          exit 1
+      - uses: actions/checkout@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
+      - uses: pnpm/action-setup@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
+      - uses: actions/setup-node@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
+        with:
+          node-version-file: .tool-versions
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
+      - run: pnpm verify
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
+      - name: Nothing relevant changed
+        if: needs.changes.result == 'success' && needs.changes.outputs.code != 'true'
+        run: echo "no relevant changes, skipping"
+
+  server-integration:
+    needs: changes
+    if: always()
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # Same major version as Railway's production database (ADR-0006).
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: memory
+          POSTGRES_PASSWORD: memory
+          POSTGRES_DB: memory_game
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U memory -d memory_game"
+          --health-interval 2s --health-timeout 3s --health-retries 15
+    env:
+      DATABASE_URL: postgres://memory:memory@localhost:5432/memory_game
+    steps:
+      - name: Fail if change detection failed
+        if: needs.changes.result != 'success'
+        run: |
+          echo "change detection did not succeed (result: ${{ needs.changes.result }}); refusing to skip checks"
+          exit 1
+      - uses: actions/checkout@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+      - uses: pnpm/action-setup@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+      - uses: actions/setup-node@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+        with:
+          node-version-file: .tool-versions
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter @memory-game/server...
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+      # Migration upgrade test: main's migrations first, then the branch's, on the same database.
+      - name: Apply main's migrations
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin +refs/heads/main:refs/ci/main
+          journal="$(git ls-tree refs/ci/main -- apps/server/drizzle/meta/_journal.json)"
+          if [ -n "$journal" ]; then
+            mkdir -p "$RUNNER_TEMP/main"
+            git archive refs/ci/main apps/server/drizzle | tar -x -C "$RUNNER_TEMP/main"
+            MIGRATIONS_DIR="$RUNNER_TEMP/main/apps/server/drizzle" pnpm --filter @memory-game/server db:migrate
+          else
+            echo "main has no migrations yet"
+          fi
+      - name: Apply the branch's migrations
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+        run: pnpm --filter @memory-game/server db:migrate
+      - run: pnpm --filter @memory-game/server test:integration
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+      - name: Nothing relevant changed
+        if: needs.changes.result == 'success' && needs.changes.outputs.server != 'true'
+        run: echo "no relevant changes, skipping"
+
+  docker:
+    needs: changes
+    if: always()
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: memory
+          POSTGRES_PASSWORD: memory
+          POSTGRES_DB: memory_game
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U memory -d memory_game"
+          --health-interval 2s --health-timeout 3s --health-retries 15
+    env:
+      DATABASE_URL: postgres://memory:memory@localhost:5432/memory_game
+    steps:
+      - name: Fail if change detection failed
+        if: needs.changes.result != 'success'
+        run: |
+          echo "change detection did not succeed (result: ${{ needs.changes.result }}); refusing to skip checks"
+          exit 1
+      - uses: actions/checkout@v4
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+      - run: docker build -f apps/server/Dockerfile -t memo-clash-server .
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+      # Run the final image's three entry points, to catch dependencies the bundle missed (ADR-0006).
+      - name: Migrations
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+        run: docker run --rm --network host -e DATABASE_URL memo-clash-server node dist/migrate.js
+      - name: Server answers /health
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+        run: |
+          docker run -d --name server --network host -e DATABASE_URL -e PORT=3000 memo-clash-server
+          for attempt in $(seq 1 30); do
+            if curl -fsS localhost:3000/health; then exit 0; fi
+            sleep 1
+          done
+          docker logs server
+          exit 1
+      - name: Cleanup exits cleanly
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+        run: docker run --rm --network host -e DATABASE_URL memo-clash-server node dist/cleanup.js
+      - name: Nothing relevant changed
+        if: needs.changes.result == 'success' && needs.changes.outputs.server != 'true'
+        run: echo "no relevant changes, skipping"

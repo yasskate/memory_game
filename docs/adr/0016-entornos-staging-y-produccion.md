@@ -74,7 +74,7 @@ Hoy solo existe producción: Vercel publica `main` en el dominio principal. Con 
 ### Pasos manuales del usuario
 
 1. Instalar o autorizar la app de GitHub de Railway en `yasskate/memory_game` y aceptar los permisos actualizados que requiere "Wait for CI".
-2. En el proveedor DNS de `eyasser-batas.dev`, crear los CNAME de `memo-clash`, `staging.memo-clash`, `api.memo-clash` y `api.staging.memo-clash`, con los valores que muestren Vercel y Railway al agregar cada dominio.
+2. En el DNS de `eyasser-batas.dev`, que administra **Vercel** (sus nameservers son `ns1/ns2.vercel-dns.com`): los subdominios de Vercel se crean solos al agregarlos al proyecto, y los de Railway se agregan como CNAME en *Vercel → Domains → eyasser-batas.dev → DNS Records*. En total son los CNAME de `memo-clash`, `staging.memo-clash`, `api.memo-clash` y `api.staging.memo-clash`, con los valores que muestren Vercel y Railway al agregar cada dominio.
 3. En Vercel:
    - cambiar la *Production Branch* a `production`, después de que exista esa rama;
    - agregar `staging.memo-clash.eyasser-batas.dev` asignado a `main`;
