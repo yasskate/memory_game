@@ -5,7 +5,7 @@ import { loggerOptions } from './logging'
 
 const config = loadConfig()
 const database = createDatabase(config.databaseUrl)
-const app = buildApp({ checkDatabase: database.ping }, { logger: loggerOptions(config.logLevel) })
+const app = buildApp({ checkDatabase: database.ping, version: config.version }, { logger: loggerOptions(config.logLevel) })
 
 // Railway sends SIGTERM before replacing an instance; finish in-flight requests, then close the pool.
 const shutdown = async (signal: NodeJS.Signals) => {

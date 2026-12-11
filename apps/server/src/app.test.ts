@@ -3,12 +3,12 @@ import { BODY_LIMIT_BYTES, buildApp } from './app'
 
 describe('GET /health', () => {
   it('answers 200 when the database is reachable', async () => {
-    const app = buildApp({ checkDatabase: async () => {} })
+    const app = buildApp({ checkDatabase: async () => {}, version: 'dev' })
 
     const response = await app.inject({ method: 'GET', url: '/health' })
 
     expect(response.statusCode).toBe(200)
-    expect(response.json()).toEqual({ status: 'ok' })
+    expect(response.json()).toEqual({ status: 'ok', version: 'dev' })
   })
 
   it('answers 503 when the database is unreachable', async () => {
@@ -16,18 +16,19 @@ describe('GET /health', () => {
       checkDatabase: async () => {
         throw new Error('connection refused')
       },
+      version: 'dev',
     })
 
     const response = await app.inject({ method: 'GET', url: '/health' })
 
     expect(response.statusCode).toBe(503)
-    expect(response.json()).toEqual({ status: 'unavailable' })
+    expect(response.json()).toEqual({ status: 'unavailable', version: 'dev' })
   })
 })
 
 describe('unknown routes and large bodies', () => {
   it('answers 404 without echoing the requested URL', async () => {
-    const app = buildApp({ checkDatabase: async () => {} })
+    const app = buildApp({ checkDatabase: async () => {}, version: 'dev' })
 
     const response = await app.inject({ method: 'GET', url: '/nope?token=secret' })
 
@@ -37,7 +38,7 @@ describe('unknown routes and large bodies', () => {
   })
 
   it('rejects request bodies over 16 KB', async () => {
-    const app = buildApp({ checkDatabase: async () => {} })
+    const app = buildApp({ checkDatabase: async () => {}, version: 'dev' })
     app.post('/echo', async request => request.body)
 
     const response = await app.inject({

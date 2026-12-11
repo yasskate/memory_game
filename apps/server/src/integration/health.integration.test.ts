@@ -8,11 +8,12 @@ afterAll(() => database.close())
 
 describe('GET /health against Postgres', () => {
   it('answers 200 when the real database is reachable', async () => {
-    const app = buildApp({ checkDatabase: database.ping })
+    const app = buildApp({ checkDatabase: database.ping, version: 'dev' })
 
     const response = await app.inject({ method: 'GET', url: '/health' })
 
     expect(response.statusCode).toBe(200)
+    expect(response.json()).toEqual({ status: 'ok', version: 'dev' })
   })
 
   it('has the migrated tables', async () => {
