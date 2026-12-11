@@ -7,7 +7,7 @@ Adaptado del proceso de Huitzillin (decisión del usuario, 2026-12-10), con Code
 - **Sesión principal (Claude Opus): orquesta.**
   - Define specs con el usuario, revisa planes, delega, verifica hallazgos, mergea y hace la verificación final.
   - No implementa cortes grandes en persona.
-- **Idioma:** el usuario escribe en español. Las respuestas, los textos de la interfaz y los documentos van en español. El código, los comentarios, los commits y los PRs van en inglés.
+- **Idioma:** el usuario escribe en español. Las respuestas y los documentos van en español. Los textos de la interfaz van en **español e inglés**, con el sistema de traducciones (`translations.ts`). El código, los comentarios, los commits y los PRs van en inglés.
 
 ## Flujo por feature
 
@@ -45,11 +45,14 @@ Adaptado del proceso de Huitzillin (decisión del usuario, 2026-12-10), con Code
    - Los P3 se pueden aceptar como residuales, anotados en el ADR o el plan que corresponda.
    - Cuando el orquestador descarta una sugerencia a propósito, se lo dice a Codex en la ronda siguiente para que no la repita.
 8. **Merge.**
+   - **Antes de mergear, el orquestador inspecciona el diff final** del commit que se va a fusionar, incluidas las correcciones posteriores a la última ronda y las resoluciones de conflictos de un rebase. Si hay cambios sustanciales o dudas, se detiene y los revisa (sin abrir una quinta ronda automática).
    - **Squash merge** (`gh pr merge --squash --delete-branch`), solo con la CI en verde.
    - **Autorización del usuario (2026-12-10):** el orquestador mergea los PRs cuando las revisiones se completaron, se cumplen las specs y los requisitos están bien implementados.
    - Después de cada merge, rebasar el siguiente PR sobre `origin/main`, resolver los conflictos, esperar la CI y seguir, sin que lo pidan.
 9. **Limpieza.** Borrar las ramas y los worktrees al terminar.
-10. **Verificación final (orquestador).** Recorrer la tabla de verificación manual del plan en staging y en producción, y revisar los residuales.
+10. **Verificación en staging (orquestador).** Recorrer la tabla de verificación manual del plan en staging, sobre el mismo contenido que se va a publicar, y revisar los residuales. Para el multijugador incluye una partida completa entre dos navegadores limpios (ADR-0016).
+11. **Publicación.** Con staging validado y la autorización del usuario, se publica con un tag `vX.Y.Z` (ver "Publicación").
+12. **Verificación en producción.** Repetir en producción las comprobaciones que apliquen.
 
 ## Asignación de modelos
 
@@ -70,13 +73,23 @@ Elegir siempre el modelo más barato que pueda con la tarea, y decir qué modelo
 - Las ramas usan prefijos `feat/`, `fix/`, `chore/` y `docs/`. Los commits y los PRs terminan con la línea de atribución de la herramienta.
 - **Nunca `git stash`** (se comparte entre worktrees). Nunca force-push sin `--force-with-lease`.
 - Los cortes en paralelo usan worktrees hermanos (`../memory_game-<feature>`): avisar al crearlos y borrarlos al terminar.
-- **Releases:** producción se publica con un tag `vX.Y.Z` y su workflow (ADR-0016); `main` despliega a staging.
+- **Publicación:**
+  - **Estado actual (hasta terminar la fase 3b):** no hay staging ni workflow de releases. En Vercel, la rama de producción sigue siendo `main`, así que **cada merge a `main` publica el juego en producción**. No hay que crear tags `v*`.
+  - **Diseño aceptado (ADR-0016), activo cuando la fase 3b esté implementada y el cambio de Vercel autorizado:** cada merge a `main` despliega a staging, y producción se publica con un tag `vX.Y.Z` y el workflow `release.yml`, que verifica la CI y staging antes de mover la rama `production`. Actualizar este documento cuando se active.
 
 ## Reglas de pruebas
 
 - `pnpm verify` en la raíz, con salida 0, antes de cada PR.
-- Los tests de integración del servidor necesitan Postgres: `POSTGRES_PORT=5433 docker compose up -d db`, después `db:migrate` y `test:integration` con `DATABASE_URL` apuntando al puerto 5433. En la máquina del usuario, el puerto 5432 lo usa otro proyecto: **no tocarlo**.
-- Apagar el stack al terminar (`docker compose down`, sin `-v`).
+- **Tests de integración del servidor:** **vacían tablas** (`TRUNCATE`), así que corren en un proyecto de docker-compose **aislado** (`-p memo-clash-test`), con su propio volumen, y nunca contra la base de desarrollo. En la máquina del usuario, el puerto 5432 lo usa otro proyecto: **no tocarlo**.
+
+  ```bash
+  POSTGRES_PORT=5433 docker compose -p memo-clash-test up -d db
+  DATABASE_URL=postgres://memory:memory@localhost:5433/memory_game pnpm --filter @memory-game/server db:migrate
+  DATABASE_URL=postgres://memory:memory@localhost:5433/memory_game pnpm --filter @memory-game/server test:integration
+  POSTGRES_PORT=5433 docker compose -p memo-clash-test down -v   # solo el proyecto de tests: su volumen es desechable
+  ```
+
+- No detener otros proyectos ni contenedores de Docker que ya estuvieran corriendo.
 - Cada cambio de reglas del juego lleva tests de reducer en `packages/game`.
 
 ## Operaciones en cuentas externas

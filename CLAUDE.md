@@ -43,7 +43,8 @@ docker compose up -d server   # Postgres + migrations + server on :3000 (POSTGRE
 pnpm --filter @memory-game/server dev               # tsx watch; reads apps/server/.env (see .env.example)
 pnpm --filter @memory-game/server db:generate       # new migration from src/db/schema.ts (additive only: ADR-0006)
 pnpm --filter @memory-game/server db:migrate
-DATABASE_URL=postgres://memory:memory@localhost:5432/memory_game pnpm --filter @memory-game/server test:integration
+# Integration tests empty tables: run them in the isolated compose project from docs/process/development-process.md
+DATABASE_URL=postgres://memory:memory@localhost:5433/memory_game pnpm --filter @memory-game/server test:integration
 ```
 
 `test` runs unit tests only; `*.integration.test.ts` need a migrated Postgres and run in CI (`.github/workflows/ci.yml`). The server image's three entry points are `dist/index.js` (server), `dist/migrate.js` and `dist/cleanup.js`. Never log raw URLs, emails, cookies, tokens or invite codes (`src/logging.ts`, ADR-0018).
