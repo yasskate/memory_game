@@ -75,6 +75,11 @@ jobs:
       - name: Web build publishes version.json
         if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
         run: test "$(cat apps/web/dist/version.json)" = '{"version":"dev"}'
+      - name: Web build publishes the commit SHA
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
+        run: |
+          VERCEL_GIT_COMMIT_SHA=${{ github.sha }} pnpm --filter @memory-game/web build
+          test "$(jq -r .version apps/web/dist/version.json)" = "${{ github.sha }}"
       - name: Nothing relevant changed
         if: needs.changes.result == 'success' && needs.changes.outputs.code != 'true'
         run: echo "no relevant changes, skipping"
@@ -202,13 +207,25 @@ jobs:
           done
           docker logs server-railway
           exit 1
-      - name: Image on Railway refuses to start without a commit SHA
+      # Every entry point must fail closed on Railway, and for the right reason: a free port and a stderr
+      # match rule out EADDRINUSE or a startup crash being mistaken for the validation.
+      - name: Image on Railway refuses to start without a valid commit SHA
         if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
         run: |
-          if docker run --rm --network host -e DATABASE_URL -e RAILWAY_ENVIRONMENT_NAME=ci memo-clash-server; then
-            echo "the server started on Railway without RAILWAY_GIT_COMMIT_SHA"
-            exit 1
-          fi
+          for entry in index migrate cleanup; do
+            for sha in "" "not-a-sha"; do
+              args=(-e DATABASE_URL -e PORT=3002 -e RAILWAY_ENVIRONMENT_NAME=ci)
+              if [ -n "$sha" ]; then args+=(-e "RAILWAY_GIT_COMMIT_SHA=$sha"); fi
+              status=0
+              stderr="$(timeout 30 docker run --rm --network host "${args[@]}" memo-clash-server node "dist/$entry.js" 2>&1 >/dev/null)" || status=$?
+              if [ "$status" -eq 0 ] || [ "$status" -eq 124 ] || ! grep -q RAILWAY_GIT_COMMIT_SHA <<<"$stderr"; then
+                echo "dist/$entry.js with sha='$sha': exit $status, expected a non-zero exit mentioning RAILWAY_GIT_COMMIT_SHA"
+                echo "$stderr"
+                exit 1
+              fi
+              echo "dist/$entry.js with sha='$sha' refused (exit $status): matched RAILWAY_GIT_COMMIT_SHA"
+            done
+          done
       - name: Nothing relevant changed
         if: needs.changes.result == 'success' && needs.changes.outputs.server != 'true'
         run: echo "no relevant changes, skipping"
