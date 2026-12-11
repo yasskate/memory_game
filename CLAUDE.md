@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-AGENTS.md holds the project's working agreement; the essentials are repeated here.
+AGENTS.md holds the project's working agreement; the essentials are repeated here. Before orchestrating work, read `docs/process/development-process.md` (roles, planning with Codex `gpt-6.1-terra`, review rounds, merge authorization).
 
 ## Environment
 
