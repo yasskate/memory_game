@@ -1,6 +1,6 @@
 # Plan de implementación: fase 3b
 
-- Estado: aprobado por el orquestador con los ajustes de la ronda 1 (2026-12-10); pendiente de las decisiones del usuario marcadas abajo.
+- Estado: aprobado (2026-12-11). Ajustes de la ronda 1 del orquestador y decisiones del usuario incorporados; solo queda pendiente el límite de gasto (ajuste 9).
 - Autor: Codex `gpt-6.1-terra` (planificador). Revisión: sesión orquestadora.
 - **La sección "Ajustes de la ronda 1 de revisión", al final, prevalece sobre el resto del plan.**
 
@@ -170,3 +170,10 @@ Los servicios cron ejecutan el comando de inicio y deben terminar; Railway usa U
    - La alerta de gasto (8 USD) y el límite (10 USD) se configuran al crear el proyecto (operación 2), no al final.
 7. **Primer release:** `v0.1.0`. El ensayo de rollback se hace después, con `v0.1.1` y volviendo a `v0.1.0`, sin tags de prueba.
 8. **Partida completa entre dos navegadores:** confirmado que no aplica en la 3b. Es requisito antes de publicar el multijugador (fase 5).
+
+## Decisiones del usuario y hechos de la operación 2 (2026-12-11)
+
+- **Confirmados:** respaldos en la fase 8 (ajuste 1), llave de despliegue para los releases (ajuste 3), primer release `v0.1.0` (ajuste 7), commits y PRs en inglés.
+- **Operación 2 hecha:** proyecto `memo-clash` en Railway, con los entornos `production` y `staging` (staging duplicado de producción, así que comparten el servicio `Postgres` pero cada uno tiene su volumen). Ambos Postgres están en US East (`us-east4-eqdc4a`). Railway asignó por defecto la región `sfo`, y el volumen se migró con un parche de configuración.
+- **Postgres 18** (`ghcr.io/railwayapp-templates/postgres-ssl:18`). El PR 2 sube compose y CI de 17 a 18; con las imágenes `postgres:18`, el volumen de compose se monta en `/var/lib/postgresql`.
+9. **Límite de gasto (pendiente del usuario):** en Railway, la alerta y el límite son **por workspace**, y el workspace también contiene "Huitzillin Server". Un límite duro de 10 USD podría detener también Huitzillin. Se decide entre: alerta de 8 USD con límite de 20 USD, solo la alerta, o el límite de 10 USD de ADR-0018 aceptando ese riesgo. Si cambia lo que decidió ADR-0018, se actualiza ese ADR.
