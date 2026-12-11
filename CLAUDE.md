@@ -39,11 +39,11 @@ pnpm vitest run -t "mismatch"
 Server commands (`pnpm --filter @memory-game/server <script>`):
 
 ```bash
-docker compose up -d server   # Postgres + migrations + server on :3000 (POSTGRES_PORT=5433 if 5432 is taken)
+docker compose up -d --build server   # Postgres + migrations + server on :3000 (POSTGRES_PORT=5433 if 5432 is taken)
 pnpm --filter @memory-game/server dev               # tsx watch; reads apps/server/.env (see .env.example)
 pnpm --filter @memory-game/server db:generate       # new migration from src/db/schema.ts (additive only: ADR-0006)
 pnpm --filter @memory-game/server db:migrate
-# Integration tests empty tables: run them only with the isolated, fail-fast recipe in docs/process/development-process.md ("Reglas de pruebas")
+pnpm test:integration   # from the root: throwaway Postgres in an isolated compose project (tests empty tables)
 ```
 
 `test` runs unit tests only; `*.integration.test.ts` need a migrated Postgres and run in CI (`.github/workflows/ci.yml`). The server image's three entry points are `dist/index.js` (server), `dist/migrate.js` and `dist/cleanup.js`. Never log raw URLs, emails, cookies, tokens or invite codes (`src/logging.ts`, ADR-0018).

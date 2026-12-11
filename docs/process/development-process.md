@@ -51,7 +51,7 @@ Adaptado del proceso de Huitzillin (decisión del usuario, 2026-12-10), con Code
    - Después de cada merge, rebasar el siguiente PR sobre `origin/main`, resolver los conflictos, esperar la CI y seguir, sin que lo pidan.
 9. **Limpieza.** Borrar las ramas y los worktrees al terminar.
 10. **Verificación y publicación.** Dependen del estado de la infraestructura (ver "Publicación" en las reglas de git):
-    - **Hoy (hasta terminar la fase 3b): el merge a `main` es la publicación.** Por eso la tabla de verificación manual del plan se recorre **antes del merge**. El preview de Vercel del PR sirve para el modo solitario y la interfaz. Lo que el preview no puede probar, porque no comparte sitio con el API (multijugador, sesiones; ADR-0016), se verifica en local: el servidor con `docker compose up -d server` y la web con `pnpm dev`. En la práctica, esas funciones llegan después de la fase 3b, cuando ya existe staging. Después del merge, se comprueba producción.
+    - **Hoy (hasta terminar la fase 3b): el merge a `main` es la publicación.** Por eso la tabla de verificación manual del plan se recorre **antes del merge**. El preview de Vercel del PR sirve para el modo solitario y la interfaz. Lo que el preview no puede probar, porque no comparte sitio con el API (multijugador, sesiones; ADR-0016), se verifica en local con el commit del PR: el servidor con `POSTGRES_PORT=5433 docker compose up -d --build server` (`--build` para no reutilizar una imagen vieja; 5433 porque el 5432 está ocupado en la máquina del usuario) y la web con `pnpm dev`. Al terminar, `POSTGRES_PORT=5433 docker compose down` (sin `-v`, para conservar los datos de desarrollo). En la práctica, esas funciones llegan después de la fase 3b, cuando ya existe staging. Después del merge, se comprueba producción.
     - **Con la fase 3b activa:** después del merge, recorrer la tabla en staging, sobre el mismo contenido que se va a publicar (para el multijugador incluye una partida completa entre dos navegadores limpios, ADR-0016). Con la autorización del usuario se publica con un tag `vX.Y.Z`, y después se comprueba producción.
 
 ## Asignación de modelos
@@ -82,21 +82,7 @@ Elegir siempre el modelo más barato que pueda con la tarea, y decir qué modelo
 - `pnpm verify` en la raíz, con salida 0, antes de cada PR.
 - **Tests de integración del servidor:** **vacían tablas** (`TRUNCATE`), así que corren en un proyecto de docker-compose **aislado** (`-p memo-clash-test`), con su propio volumen, y nunca contra la base de desarrollo. En la máquina del usuario, el puerto 5432 lo usa otro proyecto: **no tocarlo**.
 
-  Se corre como un solo bloque que se detiene ante cualquier fallo. El puerto lo asigna Docker (`POSTGRES_PORT=0`) y se lee del propio contenedor de pruebas, así que nunca apunta a otra base:
-
-  ```bash
-  (
-    set -euo pipefail
-    export POSTGRES_PORT=0
-    docker compose -p memo-clash-test up -d --wait db
-    port="$(docker compose -p memo-clash-test port db 5432 | cut -d: -f2)"
-    export DATABASE_URL="postgres://memory:memory@localhost:${port}/memory_game"
-    pnpm --filter @memory-game/server db:migrate
-    pnpm --filter @memory-game/server test:integration
-  ); status=$?
-  POSTGRES_PORT=0 docker compose -p memo-clash-test down -v   # solo el proyecto de tests: su volumen es desechable
-  test "$status" -eq 0   # el resultado final es el de los tests, no el de la limpieza
-  ```
+  Se corren con `pnpm test:integration` (`scripts/test-integration.sh`). Docker asigna el puerto, que se lee del propio contenedor de pruebas, así que nunca apunta a otra base. El script espera a Postgres, se detiene ante cualquier fallo, **siempre** elimina el proyecto de pruebas y su volumen, y termina con error si fallan los tests o la limpieza.
 
 - No detener otros proyectos ni contenedores de Docker que ya estuvieran corriendo.
 - Cada cambio de reglas del juego lleva tests de reducer en `packages/game`.
