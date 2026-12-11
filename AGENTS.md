@@ -6,6 +6,7 @@
 - This is a pnpm workspaces monorepo (`pnpm-workspace.yaml`): `apps/web` is the game frontend and `packages/game` the pure game rules shared with the future server. Install from the repo root with `pnpm install`. Internal dependencies use `workspace:*`; pnpm is strict, so every import must be declared in that package's `package.json`.
 - Run `pnpm verify` from the root before handing off a change; it runs every workspace's tests and build. `pnpm test` is non-interactive; use `pnpm --filter @memory-game/web test:watch` while developing.
 - Architecture decisions live in `docs/adr/`; follow them, and record a new ADR when a decision changes.
+- The development process (spec → plan by Codex `gpt-6.1-terra` → Sonnet engineers → Codex `$code-review` rounds → squash merge) is in `docs/process/development-process.md`; implementation plans live in `docs/plans/`.
 - Vercel deploys the static Vite output from `apps/web/dist` (project Root Directory: `apps/web`). Keep `engines.node` in both the root and `apps/web` `package.json` aligned with `.tool-versions`.
 - Multiplayer work follows `docs/specs/multiplayer.md` and `docs/architecture/multiplayer.md`.
 
@@ -13,7 +14,7 @@
 
 - `packages/game/src/` contains the deterministic solo and two-player state machines, the deck, the Socket.IO protocol types, and their unit tests. Keep it pure: no timers, mutable state, or browser APIs.
 
-- `apps/server/` is the multiplayer server: Fastify, Drizzle + Postgres (`src/db/schema.ts`, migrations in `drizzle/`, additive only), and a tsup bundle shipped as the Docker image in `apps/server/Dockerfile`. `docker compose up -d server` runs it locally with Postgres. Unit tests run in `pnpm verify`; `*.integration.test.ts` need `DATABASE_URL` and run in CI.
+- `apps/server/` is the multiplayer server: Fastify, Drizzle + Postgres (`src/db/schema.ts`, migrations in `drizzle/`, additive only), and a tsup bundle shipped as the Docker image in `apps/server/Dockerfile`. `docker compose up -d server` runs it locally with Postgres. Unit tests run in `pnpm verify`; `*.integration.test.ts` run in CI and locally with `pnpm test:integration` from the root (a throwaway Postgres; never point them at a database you care about, they empty tables).
 
 The rest is relative to `apps/web`:
 

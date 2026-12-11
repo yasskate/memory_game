@@ -9,7 +9,8 @@
     "dev": "pnpm --filter @memory-game/web dev",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
-    "verify": "pnpm -r verify"
+    "verify": "pnpm -r verify",
+    "test:integration": "bash scripts/test-integration.sh"
   },
   "pnpm": {
     "overrides": {
