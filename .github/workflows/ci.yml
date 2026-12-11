@@ -72,6 +72,9 @@ jobs:
         if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
       - run: pnpm verify
         if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
+      - name: Web build publishes version.json
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true'
+        run: test "$(cat apps/web/dist/version.json)" = '{"version":"dev"}'
       - name: Nothing relevant changed
         if: needs.changes.result == 'success' && needs.changes.outputs.code != 'true'
         run: echo "no relevant changes, skipping"
@@ -180,6 +183,32 @@ jobs:
       - name: Cleanup exits cleanly
         if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
         run: docker run --rm --network host -e DATABASE_URL memo-clash-server node dist/cleanup.js
+      - name: "Image on Railway: migrate, health and cleanup with a commit SHA"
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+        run: |
+          set -euo pipefail
+          railway=(-e DATABASE_URL -e RAILWAY_ENVIRONMENT_NAME=ci -e RAILWAY_GIT_COMMIT_SHA=${{ github.sha }})
+          trap 'docker rm -f server-railway >/dev/null 2>&1 || true' EXIT
+          docker run --rm --network host "${railway[@]}" memo-clash-server node dist/migrate.js
+          docker run --rm --network host "${railway[@]}" memo-clash-server node dist/cleanup.js
+          docker run -d --name server-railway --network host "${railway[@]}" -e PORT=3001 memo-clash-server
+          for attempt in $(seq 1 30); do
+            if body="$(curl -fsS localhost:3001/health)"; then
+              echo "$body"
+              test "$(echo "$body" | jq -r .version)" = "${{ github.sha }}"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs server-railway
+          exit 1
+      - name: Image on Railway refuses to start without a commit SHA
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+        run: |
+          if docker run --rm --network host -e DATABASE_URL -e RAILWAY_ENVIRONMENT_NAME=ci memo-clash-server; then
+            echo "the server started on Railway without RAILWAY_GIT_COMMIT_SHA"
+            exit 1
+          fi
       - name: Nothing relevant changed
         if: needs.changes.result == 'success' && needs.changes.outputs.server != 'true'
         run: echo "no relevant changes, skipping"
