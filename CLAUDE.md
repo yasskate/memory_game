@@ -46,7 +46,7 @@ pnpm --filter @memory-game/server db:migrate
 pnpm test:integration   # from the root: throwaway Postgres in an isolated compose project (tests empty tables)
 ```
 
-`test` runs unit tests only; `*.integration.test.ts` need a migrated Postgres and run in CI (`.github/workflows/ci.yml`). The server image's three entry points are `dist/index.js` (server), `dist/migrate.js` and `dist/cleanup.js`. Never log raw URLs, emails, cookies, tokens or invite codes (`src/logging.ts`, ADR-0018).
+`test` runs unit tests only; `*.integration.test.ts` need a migrated Postgres and run in CI (`.github/workflows/ci.yml`). The server image's three entry points are `dist/index.js` (server), `dist/migrate.js` and `dist/cleanup.js`. Never log raw URLs, emails, cookies, tokens or invite codes (`src/logging.ts`, ADR-0018). `GET /health` returns the deployed commit as `version` (from `RAILWAY_GIT_COMMIT_SHA`, required on Railway); the web build publishes `version.json` (from `VERCEL_GIT_COMMIT_SHA`).
 
 There is no lint script; `tsc` (in `build`) is the static check. Tests run in jsdom with Testing Library; `apps/web/src/test/setup.ts` registers jest-dom matchers, cleanup, and the dialog polyfill.
 
