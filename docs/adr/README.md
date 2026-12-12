@@ -27,6 +27,7 @@ Fuente de requisitos: [especificación del multijugador](../specs/multiplayer.md
 | [0017](0017-retencion-y-borrado-de-datos.md) | Retención, borrado de datos y respaldos | Aceptado |
 | [0018](0018-validacion-y-logs.md) | Validación de entradas y logs del servidor | Aceptado |
 | [0019](0019-duracion-y-revocacion-de-sesiones.md) | Duración y revocación de sesiones | Aceptado |
+| [0020](0020-alerta-de-gasto-por-workspace.md) | Alerta de gasto por workspace, sin límite duro | Aceptado (reemplaza la parte de gasto de ADR-0018) |
 
 ## Plantilla
 
