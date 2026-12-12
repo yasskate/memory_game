@@ -1,6 +1,6 @@
 # ADR-0018: Validación de entradas y logs del servidor
 
-- Estado: Aceptado
+- Estado: Aceptado. **La decisión de gasto en Railway fue reemplazada por ADR-0020** (2026-12-12); el resto sigue vigente.
 - Fecha: 2026-12-08
 - Revisado: 2026-12-08 (revisión externa, hallazgos R23, R24, R25, R31); 2026-12-10 (embudo por SQL, aviso de tareas programadas, límite de gasto y retención de logs)
 - Relacionados: ADR-0004, ADR-0005, ADR-0006, ADR-0009, ADR-0011, ADR-0014, ADR-0017

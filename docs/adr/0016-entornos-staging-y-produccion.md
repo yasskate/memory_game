@@ -1,6 +1,6 @@
 # ADR-0016: Entornos: staging y producción
 
-- Estado: Aceptado
+- Estado: Aceptado. **La instrucción de configurar el límite de gasto de 10 USD (pasos manuales) fue reemplazada por ADR-0020** (2026-12-12): solo alerta en 8 USD.
 - Fecha: 2026-12-08
 - Revisado: 2026-12-08 (revisión externa, hallazgos R28, R29); 2026-12-10 (releases por tag, acceso a staging, modo Serverless y protecciones)
 - Relacionados: ADR-0002, ADR-0010, ADR-0014, ADR-0015, ADR-0017, ADR-0019
