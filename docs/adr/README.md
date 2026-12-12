@@ -23,9 +23,9 @@ Fuente de requisitos: [especificación del multijugador](../specs/multiplayer.md
 | [0013](0013-catalogo-de-cartas.md) | Catálogo de cartas como constante compartida | Aceptado |
 | [0014](0014-compatibilidad-del-protocolo.md) | Compatibilidad de versiones entre web y servidor | Aceptado |
 | [0015](0015-ci-github-actions.md) | Integración continua con GitHub Actions | Aceptado |
-| [0016](0016-entornos-staging-y-produccion.md) | Entornos: staging y producción | Aceptado |
+| [0016](0016-entornos-staging-y-produccion.md) | Entornos: staging y producción | Aceptado (el límite de gasto, reemplazado por ADR-0020) |
 | [0017](0017-retencion-y-borrado-de-datos.md) | Retención, borrado de datos y respaldos | Aceptado |
-| [0018](0018-validacion-y-logs.md) | Validación de entradas y logs del servidor | Aceptado |
+| [0018](0018-validacion-y-logs.md) | Validación de entradas y logs del servidor | Aceptado (la decisión de gasto, reemplazada por ADR-0020) |
 | [0019](0019-duracion-y-revocacion-de-sesiones.md) | Duración y revocación de sesiones | Aceptado |
 | [0020](0020-alerta-de-gasto-por-workspace.md) | Alerta de gasto por workspace, sin límite duro | Aceptado (reemplaza la parte de gasto de ADR-0018) |
 

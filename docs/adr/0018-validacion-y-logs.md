@@ -1,6 +1,6 @@
 # ADR-0018: Validación de entradas y logs del servidor
 
-- Estado: Aceptado
+- Estado: Aceptado. **La decisión de gasto en Railway fue reemplazada por ADR-0020** (2026-12-12); el resto sigue vigente.
 - Fecha: 2026-12-08
 - Revisado: 2026-12-08 (revisión externa, hallazgos R23, R24, R25, R31); 2026-12-10 (embudo por SQL, aviso de tareas programadas, límite de gasto y retención de logs)
 - Relacionados: ADR-0004, ADR-0005, ADR-0006, ADR-0009, ADR-0011, ADR-0014, ADR-0017
@@ -81,7 +81,7 @@
 - **Embudo de producto con consultas SQL**, no con logs: reto creado → aceptado → iniciado → terminado, y revanchas, a partir de `matches` (estados, fechas y `rematch_of`). Así no hay límite de 7 días.
 - **Eventos operativos en los logs**, para depurar: fallos al guardar resultados, reconexiones, partidas canceladas por deploy y límites excedidos.
 - **Aviso si una tarea programada deja de correr**: la limpieza diaria y el respaldo semanal llaman a **Healthchecks.io** (nivel gratuito) al terminar bien. Si la limpieza no avisa en un día, o el respaldo en una semana, llega un correo al usuario. La URL de cada aviso es una variable de entorno de su servicio.
-- **Gasto en Railway**: ~~alerta al llegar a 8 USD en el mes y límite duro en 10 USD~~. **Reemplazado por ADR-0020:** solo alerta en 8 USD, sin límite duro, porque el límite es por workspace y detendría también otros proyectos.
+- **Gasto en Railway**: alerta al llegar a **8 USD** en el mes y **límite duro en 10 USD**. Si se alcanza el límite, Railway detiene los servicios hasta el mes siguiente o hasta que el usuario lo suba.
 - **Responsable de las alertas:** el usuario.
 
 ## Consecuencias

@@ -2,7 +2,7 @@
 
 - Estado: Aceptado
 - Fecha: 2026-12-12
-- Reemplaza: la parte de gasto de ADR-0018 ("alerta al llegar a 8 USD y límite duro en 10 USD")
+- Reemplaza: la decisión de gasto de ADR-0018 ("alerta al llegar a 8 USD y límite duro en 10 USD") y la instrucción equivalente en los pasos manuales de ADR-0016. Ambos ADR conservan su texto original como registro histórico.
 - Relacionados: ADR-0002, ADR-0016, ADR-0018
 
 ## Contexto

@@ -104,7 +104,7 @@ Cada PR apunta a un diff de **hasta unas 800 líneas**. Si una estimación se su
 | 5 | Orquestador, con aprobación | Revisar `railway config plan` por entorno; aplicar `railway config apply` solo tras aprobar el plan. Configurar en dashboard los ajustes no soportados por el DSL, incluidos cron o «Wait for CI» si corresponde. Verificar migraciones y `/health`. |
 | 6 | Usuario | En Vercel `yb-memory-game`, agregar el dominio de producción; cambiar Production Branch a `production`; asignar el dominio de staging a `main`; desactivar Vercel Authentication y definir `VITE_API_URL` por entorno. Verificar Root Directory `apps/web` y acceso a archivos fuera de él. |
 | 7 | Usuario y orquestador, con aprobación para Railway | Registrar dominios de API en Railway; el usuario agrega en DNS de Vercel los CNAME exactamente como los entregue Railway. Confirmar los registros web que Vercel cree o solicite y esperar certificados HTTPS. |
-| 8 | Usuario | Configurar alerta de gasto de **8 USD** y límite de **10 USD**; conectar los avisos de Healthchecks.io al correo. Configurar los secretos de R2 y URLs de aviso en los servicios correspondientes. |
+| 8 | Usuario | Alerta de gasto de **8 USD**, sin límite duro (ADR-0020; ya configurada); conectar los avisos de Healthchecks.io al correo. Configurar los secretos de R2 y URLs de aviso en los servicios correspondientes. |
 | 9 | Orquestador, con aprobación | Probar staging, modo Serverless y cron; verificar backup real y restauración aislada. Si Serverless no funciona con la red privada, dejarlo apagado. Finalizar PR 5. |
 | 10 | Usuario aprueba; orquestador aplica con aprobación | Aplicar reglas: `main` exige `verify`, `server-integration`, `docker`, PR sin revisión obligatoria y bypass de admin; `production` solo permite la App de release; `v*` solo admin. Probar permisos efectivos, incluidos push directo rechazado y rollback autorizado. |
 | 11 | Usuario y orquestador, con aprobación | Usuario crea un tag de release autorizado. Observar promoción, CI y despliegues; verificar producción. Ensayar rollback a un tag anterior en condiciones controladas y volver a promover mediante el procedimiento aprobado. |
@@ -126,7 +126,7 @@ Los servicios cron ejecutan el comando de inicio y deben terminar; Railway usa U
 | Limpieza | Ejecutar cron fuera de horario y revisar registros y aviso | Proceso termina, cierra conexiones y el aviso diario recibe éxito. |
 | Backup | Ejecutar cron de producción; inspeccionar R2 y Healthchecks | Dump nuevo válido, como máximo cuatro del prefijo, aviso semanal recibido; no hay backup de staging. |
 | Restauración | Restaurar un backup real en base desechable de staging; comprobar datos y medir | Restauración usable dentro del objetivo de 4 h; nunca se sobrescribe producción. El caso de borrados posteriores queda bloqueado hasta contar con su registro independiente. |
-| Alertas | Enviar prueba de Healthchecks y revisar ajustes de gasto | Correo recibido; umbral 8 USD y límite 10 USD visibles. |
+| Alertas | Enviar prueba de Healthchecks y revisar ajustes de gasto | Correo recibido; alerta de 8 USD visible y sin límite duro (ADR-0020). |
 | Protecciones | Intentar pushes y creación de tag con identidades autorizadas y no autorizadas | Reglas efectivas; App puede promover y hacer rollback, usuarios no autorizados no. |
 | Release y rollback | Tag válido y luego `workflow_dispatch` con tag anterior en ensayo controlado | Promoción solo con validaciones completas; rollback mueve al commit elegido; CI y ambos proveedores despliegan. |
 | Fallos de release | Ensayar SHA distinto, CI fallida y health fallido | Ninguno mueve `production` ni crea un release antes de validar. |
@@ -167,7 +167,7 @@ Los servicios cron ejecutan el comando de inicio y deben terminar; Railway usa U
    - **PR 4, manual de operaciones:** era el PR 5; consolida la configuración real y los pasos manuales.
 6. **Operaciones:**
    - Se quitan de la 3b las cuentas de R2 y el aviso de respaldo de Healthchecks.io (pasan a la fase 8). Healthchecks.io se usa solo para la limpieza diaria.
-   - La alerta de gasto (8 USD) y el límite (10 USD) se configuran al crear el proyecto (operación 2), no al final.
+   - La alerta de gasto se configura al crear el proyecto (operación 2), no al final. Desde ADR-0020 es solo una alerta de 8 USD, sin límite duro.
 7. **Primer release:** `v0.1.0`. El ensayo de rollback se hace después, con `v0.1.1` y volviendo a `v0.1.0`, sin tags de prueba.
 8. **Partida completa entre dos navegadores:** confirmado que no aplica en la 3b. Es requisito antes de publicar el multijugador (fase 5).
 
@@ -176,4 +176,4 @@ Los servicios cron ejecutan el comando de inicio y deben terminar; Railway usa U
 - **Confirmados:** respaldos en la fase 8 (ajuste 1), llave de despliegue para los releases (ajuste 3), primer release `v0.1.0` (ajuste 7), commits y PRs en inglés.
 - **Operación 2 hecha:** proyecto `memo-clash` en Railway, con los entornos `production` y `staging` (staging duplicado de producción, así que comparten el servicio `Postgres` pero cada uno tiene su volumen). Ambos Postgres están en US East (`us-east4-eqdc4a`). Railway asignó por defecto la región `sfo`, y el volumen se migró con un parche de configuración.
 - **Postgres 18** (`ghcr.io/railwayapp-templates/postgres-ssl:18`). El PR 2 sube compose y CI de 17 a 18; con las imágenes `postgres:18`, el volumen de compose se monta en `/var/lib/postgresql`.
-9. **Límite de gasto, resuelto en ADR-0020 (2026-12-12): solo alerta en 8 USD, sin límite duro, ya configurada.** Contexto original: en Railway, la alerta y el límite son **por workspace**, y el workspace también contiene "Huitzillin Server". Un límite duro de 10 USD podría detener también Huitzillin. Se decide entre: alerta de 8 USD con límite de 20 USD, solo la alerta, o el límite de 10 USD de ADR-0018 aceptando ese riesgo. Si cambia lo que decidió ADR-0018, se actualiza ese ADR.
+9. **Límite de gasto, resuelto en ADR-0020 (2026-12-12): solo alerta en 8 USD, sin límite duro, ya configurada.** Contexto original: en Railway, la alerta y el límite son **por workspace**, y el workspace también contiene "Huitzillin Server". Un límite duro de 10 USD podría detener también Huitzillin. Las opciones evaluadas fueron: alerta de 8 USD con límite de 20 USD, solo la alerta, o el límite de 10 USD de ADR-0018 aceptando ese riesgo (contexto histórico; la decisión está en ADR-0020).
