@@ -13,10 +13,12 @@ import { defineRailway, github, postgres, preserve, project, service } from "rai
 const REGION = "us-east4-eqdc4a"; // US East (Virginia), same as Postgres.
 const REPO = "yasskate/memory_game";
 
+// PR 3's release check must compare these same paths.
 // Rebuild only when something the server image depends on changes.
 const WATCH_PATHS = [
   "apps/server/**",
   "packages/game/**",
+  "apps/web/package.json", // the Dockerfile copies it before the frozen install
   "package.json",
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
@@ -62,6 +64,10 @@ export default defineRailway((ctx) => {
       DATABASE_URL: Postgres.env.DATABASE_URL,
       HOST: "0.0.0.0",
       LOG_LEVEL: "info",
+      BETTER_AUTH_URL: isProduction ? "https://api.memo-clash.eyasser-batas.dev" : "https://api.staging.memo-clash.eyasser-batas.dev",
+      // Set a distinct random secret per environment in the dashboard before phase 4;
+      // preserve() keeps an existing value and does not create one.
+      BETTER_AUTH_SECRET: preserve(),
       WEB_ORIGIN: isProduction ? "https://memo-clash.eyasser-batas.dev" : "https://staging.memo-clash.eyasser-batas.dev",
     },
   });
