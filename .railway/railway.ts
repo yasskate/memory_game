@@ -6,7 +6,6 @@
 // - Custom domains: the DSL rejects registering them. Add api.staging.memo-clash.eyasser-batas.dev
 //   (staging) and api.memo-clash.eyasser-batas.dev (production) on `server` in the dashboard
 //   (Service > Settings > Networking), then run `railway config pull` to check for drift.
-// - Spending alert (ADR-0020).
 // - Postgres: adopted as is (same name, region, volume); never change it from this file.
 // - HEALTHCHECK_URL on `cleanup` is a secret: preserve() keeps whatever is set in Railway.
 import { defineRailway, github, postgres, preserve, project, service } from "railway/iac";
