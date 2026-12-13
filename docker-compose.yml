@@ -1,8 +1,8 @@
 # Local development: Postgres plus the server image. The web app runs on the host with `pnpm dev`.
 # Postgres 18 matches Railway's major (ADR-0006). Its images keep PGDATA in a versioned subdirectory,
 # so the volume mounts at /var/lib/postgresql, not .../data. The volume is named db-data-pg18 so an old
-# Postgres 17 `db-data` volume is never opened by 18; its data is not migrated (dev data is disposable).
-# Remove the old one with: docker compose down && docker volume rm memory_game_db-data
+# Postgres 17 `db-data` volume is never opened by 18. To keep or discard the old data, see
+# "Upgrading the local Postgres volume" in CLAUDE.md.
 services:
   db:
     image: postgres:18-alpine

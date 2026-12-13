@@ -74,3 +74,11 @@ Game state stays local to `useGame`; don't introduce global state (context/store
 - Styles live in `src/styles/` as styled-components. Below 48rem the board is four columns at every difficulty; keep cards at least 44px wide on a 320px screen. Wider screens: easy and medium use six columns from 48rem, hard eight from 64rem.
 - New card faces go in `src/assets/cards/` as numbered 250 x 324 WebP files, and their number must be added to `CARD_FACE_IDS` in `packages/game/src/cards.ts` (the server deals from that list); `src/utils/images.test.ts` fails when the two disagree.
 - No visual redesigns unless explicitly requested; responsive and accessibility improvements are welcome.
+
+## Upgrading the local Postgres volume
+
+Compose now uses Postgres 18 with the named volume `db-data-pg18`, so an old Postgres 17 `db-data` volume is never opened by 18 and its data is not migrated. Dev data is disposable, but to keep or discard it:
+
+1. Find this checkout's old volume (Compose prefixes names with the project name, by default the directory name): `docker volume ls --filter label=com.docker.compose.project=<project> --filter label=com.docker.compose.volume=db-data`. Get `<project>` from `docker compose config --format json | jq -r .name`.
+2. To keep it: `docker run -d --name pg17-export -e POSTGRES_PASSWORD=memory -v <old-volume>:/var/lib/postgresql/data postgres:17-alpine`, then `docker exec pg17-export pg_dump -U memory -d memory_game > dump.sql`, `docker rm -f pg17-export`, `docker compose up -d --wait db` and `docker compose exec -T db psql -U memory -d memory_game < dump.sql`.
+3. To discard it: verify the name from step 1, then `docker volume rm <old-volume>`.
