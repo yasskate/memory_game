@@ -77,8 +77,7 @@ Game state stays local to `useGame`; don't introduce global state (context/store
 
 ## Upgrading the local Postgres volume
 
-Compose now uses Postgres 18 with the named volume `db-data-pg18`, so an old Postgres 17 `db-data` volume is never opened by 18 and its data is not migrated. Dev data is disposable, but to keep or discard it:
+Compose now uses Postgres 18 with the named volume `db-data-pg18`. Local data from an old Postgres 17 `db-data` volume is not migrated: dev data is disposable, so there is nothing to preserve. The old volume stays untouched until you remove it:
 
 1. Find this checkout's old volume (Compose prefixes names with the project name, by default the directory name): `docker volume ls --filter label=com.docker.compose.project=<project> --filter label=com.docker.compose.volume=db-data`. Get `<project>` from `docker compose config --format json | jq -r .name`.
-2. To keep it: `docker run -d --name pg17-export -e POSTGRES_PASSWORD=memory -v <old-volume>:/var/lib/postgresql/data postgres:17-alpine`, then `docker exec pg17-export pg_dump -U memory -d memory_game > dump.sql`, `docker rm -f pg17-export`, `docker compose up -d --wait db` and `docker compose exec -T db psql -U memory -d memory_game < dump.sql`.
-3. To discard it: verify the name from step 1, then `docker volume rm <old-volume>`.
+2. Verify that name, then `docker volume rm <old-volume>`.
