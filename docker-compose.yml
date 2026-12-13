@@ -1,8 +1,9 @@
 # Local development: Postgres plus the server image. The web app runs on the host with `pnpm dev`.
-# The Postgres major version must match Railway's (ADR-0006); align it when the production database exists.
+# Postgres 18 matches Railway's major (ADR-0006). Its images keep PGDATA in a versioned subdirectory,
+# so the volume mounts at /var/lib/postgresql, not .../data.
 services:
   db:
-    image: postgres:17-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_USER: memory
       POSTGRES_PASSWORD: memory
@@ -11,7 +12,7 @@ services:
       # Override with POSTGRES_PORT if 5432 is taken on your machine.
       - '${POSTGRES_PORT:-5432}:5432'
     volumes:
-      - db-data:/var/lib/postgresql/data
+      - db-data:/var/lib/postgresql
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U memory -d memory_game']
       interval: 2s
