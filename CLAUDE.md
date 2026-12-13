@@ -46,7 +46,7 @@ pnpm --filter @memory-game/server db:migrate
 pnpm test:integration   # from the root: throwaway Postgres in an isolated compose project (tests empty tables)
 ```
 
-`test` runs unit tests only; `*.integration.test.ts` need a migrated Postgres and run in CI (`.github/workflows/ci.yml`). The server image's three entry points are `dist/index.js` (server), `dist/migrate.js` and `dist/cleanup.js`. Never log raw URLs, emails, cookies, tokens or invite codes (`src/logging.ts`, ADR-0018). `GET /health` returns the deployed commit as `version` (from `RAILWAY_GIT_COMMIT_SHA`, required on Railway); the web build publishes `version.json` (from `VERCEL_GIT_COMMIT_SHA`).
+`test` runs unit tests only; `*.integration.test.ts` need a migrated Postgres and run in CI (`.github/workflows/ci.yml`). The server image's three entry points are `dist/index.js` (server), `dist/migrate.js` and `dist/cleanup.js`. Never log raw URLs, emails, cookies, tokens or invite codes (`src/logging.ts`, ADR-0018). `GET /health` returns the deployed commit as `version` (from `RAILWAY_GIT_COMMIT_SHA`, required on Railway); the web build publishes `version.json` (from `VERCEL_GIT_COMMIT_SHA`). `.railway/railway.ts` declares the Railway services (`server`, `cleanup`) for staging and production; Postgres is adopted as is. Preview with `railway config plan --environment <name>` (needs Railway CLI 5.42.1+). Never `railway config apply` without the owner's explicit approval of the exact plan; custom domains and the spending alert are dashboard-only.
 
 There is no lint script; `tsc` (in `build`) is the static check. Tests run in jsdom with Testing Library; `apps/web/src/test/setup.ts` registers jest-dom matchers, cleanup, and the dialog polyfill.
 
@@ -74,3 +74,10 @@ Game state stays local to `useGame`; don't introduce global state (context/store
 - Styles live in `src/styles/` as styled-components. Below 48rem the board is four columns at every difficulty; keep cards at least 44px wide on a 320px screen. Wider screens: easy and medium use six columns from 48rem, hard eight from 64rem.
 - New card faces go in `src/assets/cards/` as numbered 250 x 324 WebP files, and their number must be added to `CARD_FACE_IDS` in `packages/game/src/cards.ts` (the server deals from that list); `src/utils/images.test.ts` fails when the two disagree.
 - No visual redesigns unless explicitly requested; responsive and accessibility improvements are welcome.
+
+## Upgrading the local Postgres volume
+
+Compose now uses Postgres 18 with the named volume `db-data-pg18`. Local data from an old Postgres 17 `db-data` volume is not migrated: dev data is disposable, so there is nothing to preserve. The old volume stays untouched until you remove it:
+
+1. Find this checkout's old volume (Compose prefixes names with the project name, by default the directory name): `docker volume ls --filter label=com.docker.compose.project=<project> --filter label=com.docker.compose.volume=db-data`. Get `<project>` from `docker compose config --format json | jq -r .name`.
+2. Verify that name, then `docker volume rm <old-volume>`.

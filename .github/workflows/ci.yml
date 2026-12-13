@@ -91,7 +91,7 @@ jobs:
     services:
       postgres:
         # Same major version as Railway's production database (ADR-0006).
-        image: postgres:17-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_USER: memory
           POSTGRES_PASSWORD: memory
@@ -149,7 +149,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_USER: memory
           POSTGRES_PASSWORD: memory
