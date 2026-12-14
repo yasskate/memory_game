@@ -20,6 +20,7 @@ pnpm dev                 # Vite dev server for apps/web
 pnpm test                # every workspace's tests (non-interactive)
 pnpm build               # every workspace's build
 pnpm verify              # test + build in every workspace; run before handing off any change
+pnpm test:release        # unit tests of scripts/release (node:test, no dependencies; also run in CI)
 ```
 
 Frontend-only commands (`pnpm --filter @memory-game/web <script>`, or run from `apps/web`):
@@ -47,6 +48,8 @@ pnpm test:integration   # from the root: throwaway Postgres in an isolated compo
 ```
 
 `test` runs unit tests only; `*.integration.test.ts` need a migrated Postgres and run in CI (`.github/workflows/ci.yml`). The server image's three entry points are `dist/index.js` (server), `dist/migrate.js` and `dist/cleanup.js`. Never log raw URLs, emails, cookies, tokens or invite codes (`src/logging.ts`, ADR-0018). `GET /health` returns the deployed commit as `version` (from `RAILWAY_GIT_COMMIT_SHA`, required on Railway); the web build publishes `version.json` (from `VERCEL_GIT_COMMIT_SHA`). `.railway/railway.ts` declares the Railway services (`server`, `cleanup`) for staging and production; Postgres is adopted as is. Preview with `railway config plan --environment <name>` (needs Railway CLI 5.42.1+). Never `railway config apply` without the owner's explicit approval of the exact plan; custom domains and the spending alert are dashboard-only.
+
+`.github/workflows/release.yml` publishes by tag `vX.Y.Z` (and rolls back via manual dispatch with an earlier tag) by moving `production` with the `PRODUCTION_DEPLOY_KEY` deploy key; its checks live in `scripts/release/` and read the server watch paths from `.railway/railway.ts` (`WATCH_PATHS`, keep it a plain string array). Never move `production` by hand.
 
 There is no lint script; `tsc` (in `build`) is the static check. Tests run in jsdom with Testing Library; `apps/web/src/test/setup.ts` registers jest-dom matchers, cleanup, and the dialog polyfill.
 

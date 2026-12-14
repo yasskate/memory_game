@@ -1,0 +1,142 @@
+# Release by tag and rollback (ADR-0016). Pushing a tag vX.Y.Z promotes that commit to `production`;
+# running the workflow by hand with an earlier tag rolls `production` back to it.
+# `production` is moved with an SSH deploy key (secret PRODUCTION_DEPLOY_KEY), not GITHUB_TOKEN, and
+# only after every check passed. Checks live in scripts/release/ (tested by `pnpm test:release`).
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"] # the exact format is validated again in the first step
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Earlier tag to roll production back to (vX.Y.Z)"
+        required: true
+        type: string
+
+# One release or rollback at a time; a second one waits, it never cancels one in flight.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write # create the GitHub Release; the branch itself is pushed with the deploy key
+  checks: read
+
+jobs:
+  release:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Rollback' || 'Promote' }} ${{ inputs.tag || github.ref_name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Manual runs execute the trusted logic from main only.
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      MODE: ${{ github.event_name == 'workflow_dispatch' && 'rollback' || 'promote' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .tool-versions
+
+      # Nothing below moves production until "Move production" runs.
+      - name: Validate the tag
+        run: node scripts/release/release.mjs validate-tag "$TAG"
+
+      - name: Fetch tags and branches
+        run: |
+          set -euo pipefail
+          git fetch --force --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          git fetch --force --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"
+          # production may not exist yet (first release); that is not an error.
+          if git ls-remote --exit-code --heads origin production >/dev/null; then
+            git fetch --force --no-tags origin "+refs/heads/production:refs/remotes/origin/production"
+          fi
+
+      - name: Resolve the tag to a commit
+        id: tag
+        run: node scripts/release/release.mjs resolve "$TAG"
+
+      - name: The tag commit is in main
+        run: node scripts/release/release.mjs on-main "${{ steps.tag.outputs.sha }}"
+
+      - name: CI is green for the tag commit
+        run: node scripts/release/release.mjs check-ci "${{ steps.tag.outputs.sha }}"
+
+      - name: Plan the move of production
+        id: plan
+        run: node scripts/release/release.mjs plan "$MODE" "${{ steps.tag.outputs.sha }}"
+
+      # Staging must run equivalent content (same server and web paths) before a promotion.
+      # A rollback goes to a commit that was already live, and a re-run after the move needs no check.
+      - name: Staging serves equivalent content
+        if: env.MODE == 'promote' && steps.plan.outputs.action != 'noop'
+        run: node scripts/release/release.mjs check-staging "${{ steps.tag.outputs.sha }}"
+
+      - name: Move production
+        id: move
+        if: steps.plan.outputs.action != 'noop'
+        env:
+          DEPLOY_KEY: ${{ secrets.PRODUCTION_DEPLOY_KEY }}
+          SHA: ${{ steps.tag.outputs.sha }}
+          OLD: ${{ steps.plan.outputs.old }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEPLOY_KEY" ]; then echo "PRODUCTION_DEPLOY_KEY is not set" >&2; exit 1; fi
+          key="$RUNNER_TEMP/production_deploy_key"
+          known="$RUNNER_TEMP/known_hosts"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$DEPLOY_KEY" > "$key")
+          # GitHub's published ed25519 host key (SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU), pinned.
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$known"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$known -o StrictHostKeyChecking=yes"
+          # The lease pins the SHA that was checked: if production moved meanwhile, the push is rejected.
+          # An empty expected value means "the branch must not exist yet". Promotion was verified to be a
+          # fast-forward from that same SHA, so the lease makes it equivalent to a non-forced push.
+          git push --force-with-lease="refs/heads/production:$OLD" "git@github.com:${GITHUB_REPOSITORY}.git" "$SHA:refs/heads/production"
+          echo "moved=true" >> "$GITHUB_OUTPUT"
+
+      - name: Create the GitHub Release
+        id: release
+        if: env.MODE == 'promote'
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release already exists"
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+          fi
+          echo "created=true" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        if: always()
+        env:
+          SHA: ${{ steps.tag.outputs.sha }}
+          ACTION: ${{ steps.plan.outputs.action }}
+          OLD: ${{ steps.plan.outputs.old }}
+          MOVED: ${{ steps.move.outputs.moved }}
+          RELEASED: ${{ steps.release.outputs.created }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "## $MODE $TAG"
+            if [ "$JOB_STATUS" = "success" ]; then
+              if [ "$ACTION" = "noop" ]; then echo "production already at ${SHA:0:12}; nothing to move."
+              else echo "production moved ($ACTION) from ${OLD:0:12} to ${SHA:0:12}."; fi
+              if [ "$MODE" = "rollback" ]; then
+                echo
+                echo "Additive database migrations are not reverted by a rollback (ADR-0006): the older server must tolerate the current schema."
+              fi
+            elif [ "$MOVED" = "true" ]; then
+              echo "**Failed AFTER production moved** to ${SHA:0:12} (was ${OLD:0:12})."
+              [ "$RELEASED" = "true" ] || echo "The GitHub Release was not created."
+              echo
+              echo "Do not repeat the promotion. Re-run this workflow: it sees production already at the tag, skips the move and finishes the release."
+            else
+              echo "**Failed BEFORE moving production**; production is unchanged (still ${OLD:0:12})."
+              echo "Fix the cause shown in the failed step and re-run."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

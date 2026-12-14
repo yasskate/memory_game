@@ -51,3 +51,13 @@ pnpm --filter @memory-game/web test:coverage
 ## Deploy en Vercel
 
 El proyecto de Vercel usa `apps/web` como *Root Directory*. Vercel detecta Vite y pnpm (por `pnpm-lock.yaml`), instala desde la raíz y sirve `apps/web/dist`. El proyecto fija Node 24 mediante `engines` para que el entorno remoto coincida con el local.
+
+## Publicar y volver atrás (releases)
+
+Producción se publica con un tag semver estricto (`vX.Y.Z`) sobre un commit de `main` con la CI en verde:
+
+```bash
+git tag v0.1.0 <commit-de-main> && git push origin v0.1.0
+```
+
+`.github/workflows/release.yml` valida el tag, la CI de ese commit y que staging sirva contenido equivalente (mismas rutas vigiladas de servidor y web), y solo entonces mueve la rama `production` con una llave de despliegue (secreto `PRODUCTION_DEPLOY_KEY`) y crea el GitHub Release. Para volver atrás, ejecuta el workflow a mano (Actions, Release, Run workflow, rama `main`) con un tag anterior. Las migraciones aditivas no se revierten. Si el workflow falla después de mover la rama, el resumen del job lo indica: vuelve a ejecutarlo (no repite la promoción, solo termina el release). Las pruebas de los scripts: `pnpm test:release`.

@@ -1,0 +1,66 @@
+#!/usr/bin/env node
+// CLI used by .github/workflows/release.yml. Each command checks one thing and exits non-zero
+// with a one-line reason on failure. Decisions live in lib.mjs.
+import { appendFileSync } from "node:fs";
+import { REQUIRED_CHECKS, ReleaseError, assertTag, checkStaging, evaluateChecks, fetchCheckRuns, git, gitSucceeds, isFullSha, planMove } from "./lib.mjs";
+
+function output(name, value) {
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
+}
+
+const commands = {
+  // validate-tag <tag>
+  "validate-tag": ([tag]) => {
+    assertTag(tag);
+    console.log(`${tag} is a strict semver tag`);
+  },
+  // resolve <tag>: the commit the tag points to, written as output "sha"
+  resolve: ([tag]) => {
+    assertTag(tag);
+    const sha = git(["rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`], { allowFailure: true });
+    if (!isFullSha(sha)) throw new ReleaseError(`tag ${tag} does not exist`);
+    output("sha", sha);
+    console.log(`${tag} -> ${sha}`);
+  },
+  // on-main <sha>: the commit is part of origin/main's history
+  "on-main": ([sha]) => {
+    if (!isFullSha(sha)) throw new ReleaseError("not a full commit SHA");
+    if (!gitSucceeds(["merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"])) throw new ReleaseError(`${sha.slice(0, 12)} is not in main's history`);
+    console.log("the tag commit is in main");
+  },
+  // check-ci <sha>: GH_TOKEN and GITHUB_REPOSITORY from the environment
+  "check-ci": async ([sha]) => {
+    if (!isFullSha(sha)) throw new ReleaseError("not a full commit SHA");
+    const { GH_TOKEN: token, GITHUB_REPOSITORY: repo } = process.env;
+    if (!token || !repo) throw new ReleaseError("GH_TOKEN and GITHUB_REPOSITORY are required");
+    const problems = evaluateChecks(await fetchCheckRuns(sha, { repo, token }));
+    if (problems.length > 0) throw new ReleaseError(problems.join("; "));
+    console.log(`CI green for ${sha.slice(0, 12)}: ${REQUIRED_CHECKS.join(", ")}`);
+  },
+  // plan <promote|rollback> <sha>: outputs "action" (noop|create|fast-forward|rollback) and "old"
+  plan: ([mode, sha]) => {
+    const move = planMove({ mode, target: sha });
+    output("action", move.action);
+    output("old", move.old);
+    console.log(`${move.action} (production was ${move.old ? move.old.slice(0, 12) : "missing"})`);
+  },
+  // check-staging <sha>
+  "check-staging": async ([sha]) => {
+    if (!isFullSha(sha)) throw new ReleaseError("not a full commit SHA");
+    const deployed = await checkStaging({ target: sha });
+    console.log(`staging serves equivalent content: server ${deployed.server.slice(0, 12)}, web ${deployed.web.slice(0, 12)}`);
+  },
+};
+
+const [name, ...args] = process.argv.slice(2);
+if (!Object.hasOwn(commands, name)) {
+  console.error(`usage: release.mjs <${Object.keys(commands).join("|")}> ...`);
+  process.exit(2);
+}
+try {
+  await commands[name](args);
+} catch (error) {
+  console.error(`release check failed: ${error instanceof ReleaseError ? error.message : "unexpected error"}`);
+  if (!(error instanceof ReleaseError)) console.error(error.name);
+  process.exit(1);
+}

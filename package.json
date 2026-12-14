@@ -10,7 +10,8 @@
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "verify": "pnpm -r verify",
-    "test:integration": "bash scripts/test-integration.sh"
+    "test:integration": "bash scripts/test-integration.sh",
+    "test:release": "node --test scripts/release/lib.test.mjs"
   },
   "pnpm": {
     "overrides": {
