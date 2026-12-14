@@ -2,7 +2,7 @@
 // CLI used by .github/workflows/release.yml. Each command checks one thing and exits non-zero
 // with a one-line reason on failure. Decisions live in lib.mjs.
 import { appendFileSync } from "node:fs";
-import { REQUIRED_CHECKS, ReleaseError, assertTag, checkCi, checkStaging, classifyProduction, git, gitSucceeds, isFullSha, parseLsRemote, planMove, remoteTagCommit, summarize } from "./lib.mjs";
+import { REQUIRED_CHECKS, ReleaseError, assertTag, checkCi, checkStaging, classifyProduction, git, gitSucceeds, isFullSha, parseLsRemote, planMove, remoteTagCommit, stagingCheckNeeded, summarize } from "./lib.mjs";
 
 function output(name, value) {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
@@ -63,10 +63,16 @@ const commands = {
     if (current !== sha) throw new ReleaseError(`tag ${tag} no longer points to the promoted commit ${sha.slice(0, 12)}; production was moved and no release was created`);
     console.log("the remote tag still points to the promoted commit");
   },
+  // staging-needed: output "needed" from MODE, ACTION and RELEASE_EXISTS
+  "staging-needed": () => {
+    const needed = stagingCheckNeeded({ mode: process.env.MODE, action: process.env.ACTION, releaseExists: process.env.RELEASE_EXISTS === "true" });
+    output("needed", String(needed));
+    console.log(`staging check needed: ${needed}`);
+  },
   // summary: markdown for $GITHUB_STEP_SUMMARY from the environment set by the workflow
   summary: () => {
     const e = process.env;
-    console.log(summarize({ mode: e.MODE, tag: e.TAG, sha: e.SHA, old: e.OLD, action: e.ACTION, state: e.STATE, moveOutcome: e.MOVE_OUTCOME, releaseOutcome: e.RELEASE_OUTCOME, jobStatus: e.JOB_STATUS }));
+    console.log(summarize({ mode: e.MODE, tag: e.TAG, sha: e.SHA, old: e.OLD, action: e.ACTION, state: e.STATE, moveOutcome: e.MOVE_OUTCOME, releaseOutcome: e.RELEASE_OUTCOME, stagingOutcome: e.STAGING_OUTCOME, jobStatus: e.JOB_STATUS }));
   },
   // check-staging <sha>
   "check-staging": async ([sha]) => {

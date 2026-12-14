@@ -243,7 +243,17 @@ export async function checkStaging({ target, cwd, fetchImpl = fetch, attempts = 
  * The job summary (markdown) from what the steps reported. `state` is the real remote state of
  * production (moved | unchanged | unexpected | unknown | "" when it was not queried).
  */
-export function summarize({ mode, tag, sha, old = "", action = "", state = "", moveOutcome = "", releaseOutcome = "", jobStatus }) {
+/**
+ * Whether the staging equivalence check must run. Rollbacks go to a commit that was already live. A noop
+ * promotion still checks staging unless the Release already exists, because then nothing is left to do.
+ */
+export function stagingCheckNeeded({ mode, action, releaseExists }) {
+  if (mode !== "promote") return false;
+  if (action === "noop" && releaseExists) return false;
+  return true;
+}
+
+export function summarize({ mode, tag, sha, old = "", action = "", state = "", moveOutcome = "", releaseOutcome = "", stagingOutcome = "", jobStatus }) {
   const short = (value) => (value ? value.slice(0, 12) : "none");
   const lines = [`## ${mode} ${tag}`];
   const releaseFailed = mode === "promote" && (releaseOutcome === "failure" || releaseOutcome === "cancelled");
@@ -263,7 +273,11 @@ export function summarize({ mode, tag, sha, old = "", action = "", state = "", m
     unexpected: `production is at an unexpected SHA (neither ${short(old)} nor ${short(sha)}). Someone moved it; inspect it before any re-run.`,
   }[state] ?? "production state is UNKNOWN (the remote could not be read). Check the branch on GitHub before re-running.";
   lines.push(`**Failed after the checks.** ${action === "noop" ? "This run did not try to move production." : "This run tried to move production."}`, where);
-  if (state === "moved") {
+  if (state === "moved" && mode === "rollback") {
+    lines.push("A rollback creates no Release. Confirm that the branch reached the target and check the Railway and Vercel deploys of production.");
+  } else if (state === "moved" && action === "noop" && stagingOutcome === "failure") {
+    lines.push(`Staging no longer matches the tag, so the check failed closed. production is already at the tag; to finish, confirm the tag and run \`gh release create "${tag}" --verify-tag --generate-notes\` by hand.`);
+  } else if (state === "moved") {
     if (releaseFailed) lines.push("GitHub Release: UNKNOWN. Check GitHub Releases: the response may have been lost after GitHub created it.");
     else if (mode === "promote") lines.push("GitHub Release: was not reached by this run.");
     lines.push("Do not repeat the promotion. Re-run this workflow: the move is a no-op and the release step skips creation if the Release exists.");

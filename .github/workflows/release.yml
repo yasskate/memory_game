@@ -97,10 +97,25 @@ jobs:
         id: plan
         run: node scripts/release/release.mjs plan "$MODE" "${{ steps.tag.outputs.sha }}"
 
-      # Staging must run equivalent content (same server and web paths) before a promotion.
-      # A rollback goes to a commit that was already live, and a re-run after the move needs no check.
+      # Staging must run equivalent content before a promotion, also when production is already at the tag
+      # (noop) and the Release is still missing. Skipped only for a rollback, or a noop whose Release exists.
+      - name: Does the Release exist
+        id: existing
+        if: env.MODE == 'promote'
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "release_exists=true" >> "$GITHUB_OUTPUT"
+          else echo "release_exists=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Decide the staging check
+        id: staging_decision
+        env:
+          ACTION: ${{ steps.plan.outputs.action }}
+          RELEASE_EXISTS: ${{ steps.existing.outputs.release_exists }}
+        run: node scripts/release/release.mjs staging-needed
+
       - name: Staging serves equivalent content
-        if: env.MODE == 'promote' && steps.plan.outputs.action != 'noop'
+        id: staging
+        if: steps.staging_decision.outputs.needed == 'true'
         run: node scripts/release/release.mjs check-staging "${{ steps.tag.outputs.sha }}"
 
       - name: Move production
@@ -157,5 +172,6 @@ jobs:
           STATE: ${{ steps.state.outputs.state }}
           MOVE_OUTCOME: ${{ steps.move.outcome }}
           RELEASE_OUTCOME: ${{ steps.release.outcome }}
+          STAGING_OUTCOME: ${{ steps.staging.outcome }}
           JOB_STATUS: ${{ job.status }}
         run: node scripts/release/release.mjs summary >> "$GITHUB_STEP_SUMMARY"

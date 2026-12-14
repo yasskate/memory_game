@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { WEB_PATHS, assertTag, checkCi, checkStaging, classifyProduction, decideMove, evaluateCi, parseLsRemote, parseWatchPaths, planMove, remoteTagCommit, serverPaths, summarize, toPathspecs } from "./lib.mjs";
+import { WEB_PATHS, assertTag, checkCi, checkStaging, classifyProduction, decideMove, evaluateCi, parseLsRemote, parseWatchPaths, planMove, remoteTagCommit, serverPaths, stagingCheckNeeded, summarize, toPathspecs } from "./lib.mjs";
 
 const sh = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const A = "a".repeat(40);
@@ -234,4 +234,32 @@ test("summary: failed push is reported from the real remote state", () => {
   assert.match(f("unknown"), /UNKNOWN/);
   assert.match(f(""), /UNKNOWN/);
   assert.match(f("moved"), /not reached by this run/);
+});
+
+test("staging check decision", () => {
+  assert.equal(stagingCheckNeeded({ mode: "promote", action: "fast-forward", releaseExists: false }), true);
+  assert.equal(stagingCheckNeeded({ mode: "promote", action: "create", releaseExists: false }), true);
+  assert.equal(stagingCheckNeeded({ mode: "promote", action: "noop", releaseExists: false }), true); // Release still to create
+  assert.equal(stagingCheckNeeded({ mode: "promote", action: "noop", releaseExists: true }), false); // nothing left to do
+  assert.equal(stagingCheckNeeded({ mode: "rollback", action: "rollback", releaseExists: false }), false);
+});
+
+test("noop promotion without a Release fails on unhealthy or different staging", async () => {
+  const f = fixture();
+  assert.equal(stagingCheckNeeded({ mode: "promote", action: "noop", releaseExists: false }), true);
+  await assert.rejects(staging(f, f.docs, stagingReply(f.docs, f.docs, "unavailable")), /not healthy/);
+  await assert.rejects(staging(f, f.docs, stagingReply(f.c1, f.docs)), /differs/);
+});
+
+test("summary: noop recovery with drifted staging points to a manual release", () => {
+  const out = summarize({ mode: "promote", tag: "v1.0.0", sha: A, old: A, action: "noop", state: "moved", moveOutcome: "skipped", stagingOutcome: "failure", jobStatus: "failure" });
+  assert.match(out, /production IS at/);
+  assert.match(out, /gh release create "v1\.0\.0" --verify-tag --generate-notes/);
+  assert.doesNotMatch(out, /Re-run this workflow/);
+});
+
+test("summary: rollback recovery never mentions a Release step", () => {
+  const out = summarize({ mode: "rollback", tag: "v1.0.0", sha: A, old: B, action: "rollback", state: "moved", moveOutcome: "failure", jobStatus: "failure" });
+  assert.match(out, /Railway and Vercel/);
+  assert.doesNotMatch(out, /finish|Release step|release is/i);
 });
