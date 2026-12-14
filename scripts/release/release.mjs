@@ -2,7 +2,7 @@
 // CLI used by .github/workflows/release.yml. Each command checks one thing and exits non-zero
 // with a one-line reason on failure. Decisions live in lib.mjs.
 import { appendFileSync } from "node:fs";
-import { REQUIRED_CHECKS, ReleaseError, assertTag, checkStaging, evaluateChecks, fetchCheckRuns, git, gitSucceeds, isFullSha, planMove } from "./lib.mjs";
+import { REQUIRED_CHECKS, ReleaseError, assertTag, checkCi, checkStaging, classifyProduction, git, gitSucceeds, isFullSha, parseLsRemote, planMove, remoteTagCommit } from "./lib.mjs";
 
 function output(name, value) {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
@@ -33,7 +33,7 @@ const commands = {
     if (!isFullSha(sha)) throw new ReleaseError("not a full commit SHA");
     const { GH_TOKEN: token, GITHUB_REPOSITORY: repo } = process.env;
     if (!token || !repo) throw new ReleaseError("GH_TOKEN and GITHUB_REPOSITORY are required");
-    const problems = evaluateChecks(await fetchCheckRuns(sha, { repo, token }));
+    const problems = await checkCi(sha, { repo, token });
     if (problems.length > 0) throw new ReleaseError(problems.join("; "));
     console.log(`CI green for ${sha.slice(0, 12)}: ${REQUIRED_CHECKS.join(", ")}`);
   },
@@ -43,6 +43,25 @@ const commands = {
     output("action", move.action);
     output("old", move.old);
     console.log(`${move.action} (production was ${move.old ? move.old.slice(0, 12) : "missing"})`);
+  },
+  // remote-state <target> <old>: what production really is on the remote (never fails on a query error)
+  "remote-state": ([target, old = ""]) => {
+    let remote = null;
+    try {
+      remote = parseLsRemote(git(["ls-remote", "origin", "refs/heads/production"]), "refs/heads/production");
+    } catch {
+      remote = null;
+    }
+    const { state, advice } = classifyProduction({ remote, target, old });
+    output("state", state);
+    console.log(`production is ${state}: ${advice}`);
+  },
+  // verify-remote-tag <tag> <sha>: the tag on the remote still points to the commit that was promoted
+  "verify-remote-tag": ([tag, sha]) => {
+    assertTag(tag);
+    const current = remoteTagCommit(git(["ls-remote", "origin", `refs/tags/${tag}^{}`, `refs/tags/${tag}`]), tag);
+    if (current !== sha) throw new ReleaseError(`tag ${tag} no longer points to the promoted commit ${sha.slice(0, 12)}; production was moved and no release was created`);
+    console.log("the remote tag still points to the promoted commit");
   },
   // check-staging <sha>
   "check-staging": async ([sha]) => {

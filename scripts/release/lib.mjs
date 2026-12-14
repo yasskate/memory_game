@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
+const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";
 export const REQUIRED_CHECKS = ["verify", "server-integration", "docker"];
 
 // Paths that decide whether the deployed web (Vercel, root apps/web, workspace install) changed.
@@ -78,34 +79,71 @@ export function serverPaths(railwayFile = ".railway/railway.ts") {
   return toPathspecs(parseWatchPaths(readFileSync(railwayFile, "utf8")));
 }
 
-/** Every required check must have a completed, successful GitHub Actions run (latest run wins). */
-export function evaluateChecks(checkRuns, required = REQUIRED_CHECKS) {
+/**
+ * CI for a commit on main means the latest `ci.yml` push run on main for that exact SHA, completed and
+ * successful, and each required job of that run successful. A skipped job fails: CI's own change
+ * detection (ci.yml) keeps the three jobs running and ends them green, so a skipped job means a
+ * broken or foreign run, and we fail closed.
+ */
+export function evaluateCi(runs, jobs, sha, required = REQUIRED_CHECKS) {
+  const candidates = runs.filter((run) => run.path === CI_WORKFLOW_PATH && run.event === "push" && run.head_branch === "main" && run.head_sha === sha);
+  if (candidates.length === 0) return ["CI (ci.yml) has not run on main for this commit"];
+  const run = candidates.reduce((a, b) => (b.id > a.id ? b : a));
+  if (run.status !== "completed") return [`CI run is ${run.status}`];
+  if (run.conclusion !== "success") return [`CI run concluded ${run.conclusion}`];
   const problems = [];
   for (const name of required) {
-    const runs = checkRuns.filter((run) => run.name === name && run.app?.slug === "github-actions");
-    if (runs.length === 0) {
-      problems.push(`check "${name}" has not run`);
-      continue;
+    const matching = jobs.filter((job) => job.name === name);
+    if (matching.length === 0) problems.push(`CI job "${name}" is missing`);
+    else if (!matching.every((job) => job.status === "completed" && job.conclusion === "success")) {
+      const job = matching.find((j) => j.conclusion !== "success") ?? matching[0];
+      problems.push(`CI job "${name}" is ${job.status === "completed" ? job.conclusion : job.status}`);
     }
-    const latest = runs.reduce((a, b) => (b.id > a.id ? b : a));
-    if (latest.status !== "completed") problems.push(`check "${name}" is ${latest.status}`);
-    else if (latest.conclusion !== "success") problems.push(`check "${name}" concluded ${latest.conclusion}`);
   }
   return problems;
 }
 
-export async function fetchCheckRuns(sha, { repo, token, fetchImpl = fetch }) {
-  const runs = [];
-  for (let page = 1; page <= 10; page += 1) {
-    const response = await fetchImpl(`https://api.github.com/repos/${repo}/commits/${sha}/check-runs?per_page=100&page=${page}`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
-    });
-    if (!response.ok) throw new ReleaseError(`checks API answered ${response.status}`);
-    const body = await response.json();
-    runs.push(...body.check_runs);
-    if (runs.length >= body.total_count) return runs;
+async function githubGet(path, { token, fetchImpl }) {
+  const response = await fetchImpl(`https://api.github.com${path}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+  });
+  if (!response.ok) throw new ReleaseError(`GitHub API answered ${response.status}`);
+  return response.json();
+}
+
+export async function checkCi(sha, { repo, token, fetchImpl = fetch }) {
+  const auth = { token, fetchImpl };
+  const runsBody = await githubGet(`/repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&branch=main&per_page=100`, auth);
+  const runs = runsBody.workflow_runs ?? [];
+  const candidates = runs.filter((run) => run.path === CI_WORKFLOW_PATH && run.event === "push" && run.head_branch === "main" && run.head_sha === sha);
+  let jobs = [];
+  if (candidates.length > 0) {
+    const latest = candidates.reduce((a, b) => (b.id > a.id ? b : a));
+    jobs = (await githubGet(`/repos/${repo}/actions/runs/${latest.id}/jobs?filter=latest&per_page=100`, auth)).jobs ?? [];
   }
-  throw new ReleaseError("too many check runs to read");
+  return evaluateCi(runs, jobs, sha);
+}
+
+/** What `refs/heads/production` really is after a push, from `git ls-remote` output (null: query failed). */
+export function classifyProduction({ remote, target, old }) {
+  if (remote === null || remote === undefined) {
+    return { state: "unknown", advice: "Could not read production from the remote. Check the branch on GitHub, then re-run only if production is at the old SHA or at the tag." };
+  }
+  if (remote === target) return { state: "moved", advice: "production is at the tag commit. Do not repeat the promotion: re-run the workflow to finish the release (the move becomes a no-op)." };
+  if (remote === old) return { state: "unchanged", advice: "production was not moved. It is safe to re-run the workflow." };
+  return { state: "unexpected", advice: "production is at a SHA that is neither the old one nor the tag commit; someone moved it meanwhile. Inspect it before any re-run." };
+}
+
+export function parseLsRemote(output, ref) {
+  const line = output.split("\n").find((l) => l.endsWith(`\t${ref}`));
+  const sha = line?.split("\t")[0] ?? "";
+  if (sha !== "" && !isFullSha(sha)) throw new ReleaseError("unreadable ls-remote output");
+  return sha;
+}
+
+/** The commit a remote tag points to: the peeled ref for annotated tags, else the lightweight ref. */
+export function remoteTagCommit(output, tag) {
+  return parseLsRemote(output, `refs/tags/${tag}^{}`) || parseLsRemote(output, `refs/tags/${tag}`);
 }
 
 /**

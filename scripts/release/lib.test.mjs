@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { WEB_PATHS, assertTag, checkStaging, decideMove, evaluateChecks, parseWatchPaths, planMove, serverPaths, toPathspecs } from "./lib.mjs";
+import { WEB_PATHS, assertTag, checkCi, checkStaging, classifyProduction, decideMove, evaluateCi, parseLsRemote, parseWatchPaths, planMove, remoteTagCommit, serverPaths, toPathspecs } from "./lib.mjs";
 
 const sh = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const A = "a".repeat(40);
@@ -29,21 +29,65 @@ test("watch paths are read from .railway/railway.ts and become pathspecs", () =>
   assert.deepEqual(parseWatchPaths('const WATCH_PATHS = [\n "a/**", // why\n "b",\n];'), ["a/**", "b"]);
 });
 
-const run = (name, conclusion = "success", status = "completed", id = 1, slug = "github-actions") => ({ name, conclusion, status, id, app: { slug } });
-const allGreen = ["verify", "server-integration", "docker"].map((name) => run(name));
+const S = "d".repeat(40);
+const ciRun = (o = {}) => ({ id: 1, path: ".github/workflows/ci.yml", event: "push", head_branch: "main", head_sha: S, status: "completed", conclusion: "success", ...o });
+const job = (name, conclusion = "success", status = "completed") => ({ name, conclusion, status });
+const greenJobs = ["verify", "server-integration", "docker"].map((n) => job(n));
 
-test("CI: all green passes", () => assert.deepEqual(evaluateChecks(allGreen), []));
-test("CI: failed, pending, missing, cancelled and foreign checks fail", () => {
-  assert.match(evaluateChecks([run("verify", "failure"), ...allGreen.slice(1)])[0], /concluded failure/);
-  assert.match(evaluateChecks([run("verify", null, "in_progress"), ...allGreen.slice(1)])[0], /in_progress/);
-  assert.match(evaluateChecks(allGreen.slice(1))[0], /"verify" has not run/);
-  assert.match(evaluateChecks([run("verify", "cancelled"), ...allGreen.slice(1)])[0], /cancelled/);
-  assert.match(evaluateChecks([run("verify", "success", "completed", 1, "other-app"), ...allGreen.slice(1)])[0], /has not run/);
-  assert.deepEqual(evaluateChecks([]).length, 3);
+test("CI: green run with all jobs passes", () => assert.deepEqual(evaluateCi([ciRun()], greenJobs, S), []));
+test("CI: foreign workflow with the same names, wrong commit, branch or event do not count", () => {
+  for (const other of [{ path: ".github/workflows/evil.yml" }, { head_sha: "e".repeat(40) }, { head_branch: "feature" }, { event: "pull_request" }]) {
+    assert.match(evaluateCi([ciRun(other)], greenJobs, S)[0], /has not run/);
+  }
+  assert.match(evaluateCi([], [], S)[0], /has not run/);
 });
-test("CI: the latest run of a check wins", () => {
-  assert.deepEqual(evaluateChecks([run("verify", "failure", "completed", 1), run("verify", "success", "completed", 2), ...allGreen.slice(1)]), []);
-  assert.equal(evaluateChecks([run("verify", "success", "completed", 1), run("verify", "failure", "completed", 2), ...allGreen.slice(1)]).length, 1);
+test("CI: pending, failed and cancelled runs fail", () => {
+  assert.match(evaluateCi([ciRun({ status: "in_progress", conclusion: null })], greenJobs, S)[0], /in_progress/);
+  assert.match(evaluateCi([ciRun({ conclusion: "failure" })], greenJobs, S)[0], /failure/);
+  assert.match(evaluateCi([ciRun({ conclusion: "cancelled" })], greenJobs, S)[0], /cancelled/);
+});
+test("CI: missing, skipped, failed or pending jobs fail", () => {
+  assert.match(evaluateCi([ciRun()], greenJobs.slice(1), S)[0], /"verify" is missing/);
+  assert.match(evaluateCi([ciRun()], [job("verify", "skipped"), ...greenJobs.slice(1)], S)[0], /"verify" is skipped/);
+  assert.match(evaluateCi([ciRun()], [job("docker", "failure"), ...greenJobs.slice(0, 2)], S)[0], /"docker" is failure/);
+  assert.match(evaluateCi([ciRun()], [job("docker", null, "in_progress"), ...greenJobs.slice(0, 2)], S)[0], /in_progress/);
+});
+test("CI: on a rerun the latest run wins", () => {
+  assert.deepEqual(evaluateCi([ciRun({ id: 1, conclusion: "failure" }), ciRun({ id: 2 })], greenJobs, S), []);
+  assert.match(evaluateCi([ciRun({ id: 1 }), ciRun({ id: 2, conclusion: "failure" })], greenJobs, S)[0], /failure/);
+});
+test("CI: checkCi reads the workflow runs and the jobs of the latest run", async () => {
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    const body = url.includes("/jobs") ? { jobs: greenJobs } : { workflow_runs: [ciRun({ id: 1, conclusion: "failure" }), ciRun({ id: 7 })] };
+    return { ok: true, status: 200, json: async () => body };
+  };
+  assert.deepEqual(await checkCi(S, { repo: "o/r", token: "t", fetchImpl }), []);
+  assert.match(urls[0], /actions\/workflows\/ci\.yml\/runs\?head_sha=d+&event=push&branch=main/);
+  assert.match(urls[1], /actions\/runs\/7\/jobs/);
+  await assert.rejects(checkCi(S, { repo: "o/r", token: "t", fetchImpl: async () => ({ ok: false, status: 500 }) }), /500/);
+});
+
+test("production state after a push comes from the remote", () => {
+  assert.equal(classifyProduction({ remote: A, target: A, old: B }).state, "moved");
+  assert.equal(classifyProduction({ remote: B, target: A, old: B }).state, "unchanged");
+  assert.equal(classifyProduction({ remote: "", target: A, old: "" }).state, "unchanged"); // branch still missing
+  assert.equal(classifyProduction({ remote: "c".repeat(40), target: A, old: B }).state, "unexpected");
+  assert.equal(classifyProduction({ remote: "", target: A, old: B }).state, "unexpected"); // deleted meanwhile
+  assert.equal(classifyProduction({ remote: null, target: A, old: B }).state, "unknown");
+  for (const state of [{ remote: A }, { remote: B }, { remote: "c".repeat(40) }, { remote: null }]) {
+    assert.ok(classifyProduction({ target: A, old: B, ...state }).advice.length > 20);
+  }
+});
+
+test("remote tag resolution prefers the peeled commit", () => {
+  const annotated = `${B}\trefs/tags/v1.0.0\n${A}\trefs/tags/v1.0.0^{}\n`;
+  assert.equal(remoteTagCommit(annotated, "v1.0.0"), A);
+  assert.equal(remoteTagCommit(`${B}\trefs/tags/v1.0.0\n`, "v1.0.0"), B);
+  assert.equal(remoteTagCommit("", "v1.0.0"), "");
+  assert.equal(parseLsRemote(`${A}\trefs/heads/production-old\n`, "refs/heads/production"), "");
+  assert.throws(() => parseLsRemote("garbage\trefs/heads/production\n", "refs/heads/production"), /unreadable/);
 });
 
 test("move decisions", () => {
