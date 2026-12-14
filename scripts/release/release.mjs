@@ -2,7 +2,7 @@
 // CLI used by .github/workflows/release.yml. Each command checks one thing and exits non-zero
 // with a one-line reason on failure. Decisions live in lib.mjs.
 import { appendFileSync } from "node:fs";
-import { REQUIRED_CHECKS, ReleaseError, assertTag, checkCi, checkStaging, classifyProduction, git, gitSucceeds, isFullSha, parseLsRemote, planMove, remoteTagCommit, stagingCheckNeeded, summarize } from "./lib.mjs";
+import { REQUIRED_CHECKS, ReleaseError, assertTag, checkCi, checkStaging, classifyProduction, git, gitSucceeds, isFullSha, parseLsRemote, planMove, releaseAction, remoteTagCommit, stagingCheckNeeded, summarize } from "./lib.mjs";
 
 function output(name, value) {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
@@ -68,6 +68,13 @@ const commands = {
     const needed = stagingCheckNeeded({ mode: process.env.MODE, action: process.env.ACTION, releaseExists: process.env.RELEASE_EXISTS === "true" });
     output("needed", String(needed));
     console.log(`staging check needed: ${needed}`);
+  },
+  // release-action: output "action" (skip-existing|create); fails when the run must be repeated
+  "release-action": () => {
+    const action = releaseAction({ stagingOutcome: process.env.STAGING_OUTCOME, releaseExistsNow: process.env.RELEASE_EXISTS_NOW === "true" });
+    if (action === "fail-rerun") throw new ReleaseError("the Release is missing and this run did not check staging; re-run the workflow so staging is checked before creating it");
+    output("action", action);
+    console.log(`release action: ${action}`);
   },
   // summary: markdown for $GITHUB_STEP_SUMMARY from the environment set by the workflow
   summary: () => {

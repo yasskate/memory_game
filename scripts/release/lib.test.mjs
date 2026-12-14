@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { WEB_PATHS, assertTag, checkCi, checkStaging, classifyProduction, decideMove, evaluateCi, parseLsRemote, parseWatchPaths, planMove, remoteTagCommit, serverPaths, stagingCheckNeeded, summarize, toPathspecs } from "./lib.mjs";
+import { WEB_PATHS, assertTag, checkCi, checkStaging, classifyProduction, decideMove, evaluateCi, parseLsRemote, parseWatchPaths, planMove, releaseAction, remoteTagCommit, serverPaths, stagingCheckNeeded, summarize, toPathspecs } from "./lib.mjs";
 
 const sh = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const A = "a".repeat(40);
@@ -254,7 +254,9 @@ test("noop promotion without a Release fails on unhealthy or different staging",
 test("summary: noop recovery with drifted staging points to a manual release", () => {
   const out = summarize({ mode: "promote", tag: "v1.0.0", sha: A, old: A, action: "noop", state: "moved", moveOutcome: "skipped", stagingOutcome: "failure", jobStatus: "failure" });
   assert.match(out, /production IS at/);
-  assert.match(out, /gh release create "v1\.0\.0" --verify-tag --generate-notes/);
+  assert.match(out, /Do not create the Release by hand/);
+  assert.match(out, /re-run the workflow once staging/);
+  assert.doesNotMatch(out, /gh release create/);
   assert.doesNotMatch(out, /Re-run this workflow/);
 });
 
@@ -262,4 +264,15 @@ test("summary: rollback recovery never mentions a Release step", () => {
   const out = summarize({ mode: "rollback", tag: "v1.0.0", sha: A, old: B, action: "rollback", state: "moved", moveOutcome: "failure", jobStatus: "failure" });
   assert.match(out, /Railway and Vercel/);
   assert.doesNotMatch(out, /finish|Release step|release is/i);
+});
+
+test("release action: only after a passed staging check", () => {
+  assert.equal(releaseAction({ stagingOutcome: "success", releaseExistsNow: false }), "create");
+  assert.equal(releaseAction({ stagingOutcome: "success", releaseExistsNow: true }), "skip-existing");
+  assert.equal(releaseAction({ stagingOutcome: "skipped", releaseExistsNow: true }), "skip-existing");
+  assert.equal(releaseAction({ stagingOutcome: "", releaseExistsNow: true }), "skip-existing");
+  // Staging was skipped because the Release existed, which was deleted before this step: do not create.
+  assert.equal(releaseAction({ stagingOutcome: "skipped", releaseExistsNow: false }), "fail-rerun");
+  assert.equal(releaseAction({ stagingOutcome: "failure", releaseExistsNow: false }), "fail-rerun");
+  assert.equal(releaseAction({ stagingOutcome: undefined, releaseExistsNow: false }), "fail-rerun");
 });

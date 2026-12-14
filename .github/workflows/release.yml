@@ -145,11 +145,16 @@ jobs:
         if: env.MODE == 'promote'
         env:
           SHA: ${{ steps.tag.outputs.sha }}
+          STAGING_OUTCOME: ${{ steps.staging.outcome }}
         run: |
           set -euo pipefail
           # The tag must not have drifted since it was resolved; --verify-tag then checks it exists.
           node scripts/release/release.mjs verify-remote-tag "$TAG" "$SHA"
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          # Create only if this run's staging check passed; otherwise a missing Release means: re-run.
+          if gh release view "$TAG" >/dev/null 2>&1; then exists=true; else exists=false; fi
+          export RELEASE_EXISTS_NOW="$exists"
+          node scripts/release/release.mjs release-action
+          if [ "$exists" = "true" ]; then
             echo "release already exists"
           else
             gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes

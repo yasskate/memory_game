@@ -253,6 +253,15 @@ export function stagingCheckNeeded({ mode, action, releaseExists }) {
   return true;
 }
 
+/**
+ * What the Release step does. A Release is created only when this run's staging check ran and passed;
+ * if the check was skipped because the Release existed and it is gone now, the run must be repeated.
+ */
+export function releaseAction({ stagingOutcome, releaseExistsNow }) {
+  if (releaseExistsNow) return "skip-existing";
+  return stagingOutcome === "success" ? "create" : "fail-rerun";
+}
+
 export function summarize({ mode, tag, sha, old = "", action = "", state = "", moveOutcome = "", releaseOutcome = "", stagingOutcome = "", jobStatus }) {
   const short = (value) => (value ? value.slice(0, 12) : "none");
   const lines = [`## ${mode} ${tag}`];
@@ -276,7 +285,7 @@ export function summarize({ mode, tag, sha, old = "", action = "", state = "", m
   if (state === "moved" && mode === "rollback") {
     lines.push("A rollback creates no Release. Confirm that the branch reached the target and check the Railway and Vercel deploys of production.");
   } else if (state === "moved" && action === "noop" && stagingOutcome === "failure") {
-    lines.push(`Staging no longer matches the tag, so the check failed closed. production is already at the tag; to finish, confirm the tag and run \`gh release create "${tag}" --verify-tag --generate-notes\` by hand.`);
+    lines.push("Staging no longer matches the tag, so the check failed closed. production is already at the tag. Do not create the Release by hand: re-run the workflow once staging serves content equivalent to the tag (wait for it to wake, or let it redeploy).");
   } else if (state === "moved") {
     if (releaseFailed) lines.push("GitHub Release: UNKNOWN. Check GitHub Releases: the response may have been lost after GitHub created it.");
     else if (mode === "promote") lines.push("GitHub Release: was not reached by this run.");
