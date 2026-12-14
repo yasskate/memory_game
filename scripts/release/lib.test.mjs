@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { WEB_PATHS, assertTag, checkCi, checkStaging, classifyProduction, decideMove, evaluateCi, parseLsRemote, parseWatchPaths, planMove, remoteTagCommit, serverPaths, toPathspecs } from "./lib.mjs";
+import { WEB_PATHS, assertTag, checkCi, checkStaging, classifyProduction, decideMove, evaluateCi, parseLsRemote, parseWatchPaths, planMove, remoteTagCommit, serverPaths, summarize, toPathspecs } from "./lib.mjs";
 
 const sh = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const A = "a".repeat(40);
@@ -30,40 +30,47 @@ test("watch paths are read from .railway/railway.ts and become pathspecs", () =>
 });
 
 const S = "d".repeat(40);
-const ciRun = (o = {}) => ({ id: 1, path: ".github/workflows/ci.yml", event: "push", head_branch: "main", head_sha: S, status: "completed", conclusion: "success", ...o });
+const WF = 449090581;
+const ciRun = (o = {}) => ({ id: 1, workflow_id: WF, path: ".github/workflows/ci.yml", name: "CI", event: "push", head_branch: "main", head_sha: S, status: "completed", conclusion: "success", ...o });
 const job = (name, conclusion = "success", status = "completed") => ({ name, conclusion, status });
 const greenJobs = ["verify", "server-integration", "docker"].map((n) => job(n));
 
-test("CI: green run with all jobs passes", () => assert.deepEqual(evaluateCi([ciRun()], greenJobs, S), []));
+test("CI: green run with all jobs passes", () => assert.deepEqual(evaluateCi([ciRun()], greenJobs, S, WF), []));
 test("CI: foreign workflow with the same names, wrong commit, branch or event do not count", () => {
-  for (const other of [{ path: ".github/workflows/evil.yml" }, { head_sha: "e".repeat(40) }, { head_branch: "feature" }, { event: "pull_request" }]) {
-    assert.match(evaluateCi([ciRun(other)], greenJobs, S)[0], /has not run/);
+  for (const other of [{ workflow_id: 1, path: ".github/workflows/ci.yml" }, { workflow_id: 2, path: ".github/workflows/evil.yml" }, { head_sha: "e".repeat(40) }, { head_branch: "feature" }, { event: "pull_request" }]) {
+    assert.match(evaluateCi([ciRun(other)], greenJobs, S, WF)[0], /has not run/);
   }
-  assert.match(evaluateCi([], [], S)[0], /has not run/);
+  assert.match(evaluateCi([], [], S, WF)[0], /has not run/);
+});
+test("CI: a path with a ref suffix is still accepted through the workflow id", () => {
+  assert.deepEqual(evaluateCi([ciRun({ path: ".github/workflows/ci.yml@main" })], greenJobs, S, WF), []);
 });
 test("CI: pending, failed and cancelled runs fail", () => {
-  assert.match(evaluateCi([ciRun({ status: "in_progress", conclusion: null })], greenJobs, S)[0], /in_progress/);
-  assert.match(evaluateCi([ciRun({ conclusion: "failure" })], greenJobs, S)[0], /failure/);
-  assert.match(evaluateCi([ciRun({ conclusion: "cancelled" })], greenJobs, S)[0], /cancelled/);
+  assert.match(evaluateCi([ciRun({ status: "in_progress", conclusion: null })], greenJobs, S, WF)[0], /in_progress/);
+  assert.match(evaluateCi([ciRun({ conclusion: "failure" })], greenJobs, S, WF)[0], /failure/);
+  assert.match(evaluateCi([ciRun({ conclusion: "cancelled" })], greenJobs, S, WF)[0], /cancelled/);
 });
 test("CI: missing, skipped, failed or pending jobs fail", () => {
-  assert.match(evaluateCi([ciRun()], greenJobs.slice(1), S)[0], /"verify" is missing/);
-  assert.match(evaluateCi([ciRun()], [job("verify", "skipped"), ...greenJobs.slice(1)], S)[0], /"verify" is skipped/);
-  assert.match(evaluateCi([ciRun()], [job("docker", "failure"), ...greenJobs.slice(0, 2)], S)[0], /"docker" is failure/);
-  assert.match(evaluateCi([ciRun()], [job("docker", null, "in_progress"), ...greenJobs.slice(0, 2)], S)[0], /in_progress/);
+  assert.match(evaluateCi([ciRun()], greenJobs.slice(1), S, WF)[0], /"verify" is missing/);
+  assert.match(evaluateCi([ciRun()], [job("verify", "skipped"), ...greenJobs.slice(1)], S, WF)[0], /"verify" is skipped/);
+  assert.match(evaluateCi([ciRun()], [job("docker", "failure"), ...greenJobs.slice(0, 2)], S, WF)[0], /"docker" is failure/);
+  assert.match(evaluateCi([ciRun()], [job("docker", null, "in_progress"), ...greenJobs.slice(0, 2)], S, WF)[0], /in_progress/);
 });
 test("CI: on a rerun the latest run wins", () => {
-  assert.deepEqual(evaluateCi([ciRun({ id: 1, conclusion: "failure" }), ciRun({ id: 2 })], greenJobs, S), []);
-  assert.match(evaluateCi([ciRun({ id: 1 }), ciRun({ id: 2, conclusion: "failure" })], greenJobs, S)[0], /failure/);
+  assert.deepEqual(evaluateCi([ciRun({ id: 1, conclusion: "failure" }), ciRun({ id: 2 })], greenJobs, S, WF), []);
+  assert.match(evaluateCi([ciRun({ id: 1 }), ciRun({ id: 2, conclusion: "failure" })], greenJobs, S, WF)[0], /failure/);
 });
 test("CI: checkCi reads the workflow runs and the jobs of the latest run", async () => {
   const urls = [];
   const fetchImpl = async (url) => {
     urls.push(url);
+    if (url.endsWith("/workflows/ci.yml")) return { ok: true, status: 200, json: async () => ({ id: WF, path: ".github/workflows/ci.yml" }) };
     const body = url.includes("/jobs") ? { jobs: greenJobs } : { workflow_runs: [ciRun({ id: 1, conclusion: "failure" }), ciRun({ id: 7 })] };
     return { ok: true, status: 200, json: async () => body };
   };
   assert.deepEqual(await checkCi(S, { repo: "o/r", token: "t", fetchImpl }), []);
+  assert.match(urls[0], /actions\/workflows\/ci\.yml$/);
+  urls.shift();
   assert.match(urls[0], /actions\/workflows\/ci\.yml\/runs\?head_sha=d+&event=push&branch=main/);
   assert.match(urls[1], /actions\/runs\/7\/jobs/);
   await assert.rejects(checkCi(S, { repo: "o/r", token: "t", fetchImpl: async () => ({ ok: false, status: 500 }) }), /500/);
@@ -196,4 +203,35 @@ test("staging: a sleeping server is retried", async () => {
 
 test("web paths cover the workspace inputs", () => {
   assert.ok(WEB_PATHS.includes("apps/web") && WEB_PATHS.includes("packages/game") && WEB_PATHS.includes("pnpm-lock.yaml"));
+});
+
+test("summary: success, noop and failure before the move", () => {
+  const base = { mode: "promote", tag: "v1.0.0", sha: A, old: B };
+  assert.match(summarize({ ...base, action: "fast-forward", jobStatus: "success" }), /moved \(fast-forward\)/);
+  assert.match(summarize({ ...base, action: "noop", jobStatus: "success" }), /did not move production: it was already/);
+  assert.match(summarize({ ...base, jobStatus: "failure" }), /BEFORE moving/);
+  assert.match(summarize({ ...base, action: "fast-forward", moveOutcome: "skipped", jobStatus: "failure" }), /BEFORE moving/);
+  assert.match(summarize({ mode: "rollback", tag: "v1.0.0", sha: A, old: B, action: "rollback", jobStatus: "success" }), /migrations are not reverted/);
+});
+test("summary: a re-run with noop followed by a Release failure", () => {
+  const out = summarize({ mode: "promote", tag: "v1.0.0", sha: A, old: A, action: "noop", state: "moved", moveOutcome: "skipped", releaseOutcome: "failure", jobStatus: "failure" });
+  assert.match(out, /did not try to move production/);
+  assert.match(out, /production IS at aaaaaaaaaaaa\./);
+  assert.match(out, /Release: UNKNOWN/);
+  assert.match(out, /Do not repeat the promotion/);
+});
+test("summary: lost response after the Release was created", () => {
+  const out = summarize({ mode: "promote", tag: "v1.0.0", sha: A, old: B, action: "fast-forward", state: "moved", moveOutcome: "success", releaseOutcome: "failure", jobStatus: "failure" });
+  assert.match(out, /tried to move production/);
+  assert.match(out, /was bbbbbbbbbbbb/);
+  assert.match(out, /Release: UNKNOWN. Check GitHub Releases/);
+  assert.doesNotMatch(out, /not created/);
+});
+test("summary: failed push is reported from the real remote state", () => {
+  const f = (state) => summarize({ mode: "promote", tag: "v1.0.0", sha: A, old: B, action: "fast-forward", state, moveOutcome: "failure", jobStatus: "failure" });
+  assert.match(f("unchanged"), /NOT moved .*safe to re-run/);
+  assert.match(f("unexpected"), /unexpected SHA/);
+  assert.match(f("unknown"), /UNKNOWN/);
+  assert.match(f(""), /UNKNOWN/);
+  assert.match(f("moved"), /not reached by this run/);
 });

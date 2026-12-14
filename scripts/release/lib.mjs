@@ -4,7 +4,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";
 export const REQUIRED_CHECKS = ["verify", "server-integration", "docker"];
 
 // Paths that decide whether the deployed web (Vercel, root apps/web, workspace install) changed.
@@ -85,8 +84,8 @@ export function serverPaths(railwayFile = ".railway/railway.ts") {
  * detection (ci.yml) keeps the three jobs running and ends them green, so a skipped job means a
  * broken or foreign run, and we fail closed.
  */
-export function evaluateCi(runs, jobs, sha, required = REQUIRED_CHECKS) {
-  const candidates = runs.filter((run) => run.path === CI_WORKFLOW_PATH && run.event === "push" && run.head_branch === "main" && run.head_sha === sha);
+export function evaluateCi(runs, jobs, sha, workflowId, required = REQUIRED_CHECKS) {
+  const candidates = runs.filter((run) => run.workflow_id === workflowId && run.event === "push" && run.head_branch === "main" && run.head_sha === sha);
   if (candidates.length === 0) return ["CI (ci.yml) has not run on main for this commit"];
   const run = candidates.reduce((a, b) => (b.id > a.id ? b : a));
   if (run.status !== "completed") return [`CI run is ${run.status}`];
@@ -113,15 +112,18 @@ async function githubGet(path, { token, fetchImpl }) {
 
 export async function checkCi(sha, { repo, token, fetchImpl = fetch }) {
   const auth = { token, fetchImpl };
+  // Identify the workflow by id: run.path may carry a ref suffix such as "@main".
+  const workflow = await githubGet(`/repos/${repo}/actions/workflows/ci.yml`, auth);
+  if (!Number.isInteger(workflow.id)) throw new ReleaseError("could not identify the CI workflow");
   const runsBody = await githubGet(`/repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&branch=main&per_page=100`, auth);
   const runs = runsBody.workflow_runs ?? [];
-  const candidates = runs.filter((run) => run.path === CI_WORKFLOW_PATH && run.event === "push" && run.head_branch === "main" && run.head_sha === sha);
+  const candidates = runs.filter((run) => run.workflow_id === workflow.id && run.event === "push" && run.head_branch === "main" && run.head_sha === sha);
   let jobs = [];
   if (candidates.length > 0) {
     const latest = candidates.reduce((a, b) => (b.id > a.id ? b : a));
     jobs = (await githubGet(`/repos/${repo}/actions/runs/${latest.id}/jobs?filter=latest&per_page=100`, auth)).jobs ?? [];
   }
-  return evaluateCi(runs, jobs, sha);
+  return evaluateCi(runs, jobs, sha, workflow.id);
 }
 
 /** What `refs/heads/production` really is after a push, from `git ls-remote` output (null: query failed). */
@@ -235,4 +237,36 @@ export async function checkStaging({ target, cwd, fetchImpl = fetch, attempts = 
   }
   if (problems.length > 0) throw new ReleaseError(problems.join("; "));
   return deployed;
+}
+
+/**
+ * The job summary (markdown) from what the steps reported. `state` is the real remote state of
+ * production (moved | unchanged | unexpected | unknown | "" when it was not queried).
+ */
+export function summarize({ mode, tag, sha, old = "", action = "", state = "", moveOutcome = "", releaseOutcome = "", jobStatus }) {
+  const short = (value) => (value ? value.slice(0, 12) : "none");
+  const lines = [`## ${mode} ${tag}`];
+  const releaseFailed = mode === "promote" && (releaseOutcome === "failure" || releaseOutcome === "cancelled");
+  if (jobStatus === "success") {
+    if (action === "noop") lines.push(`This run did not move production: it was already at ${short(sha)}.`);
+    else lines.push(`production moved (${action}) from ${short(old)} to ${short(sha)}.`);
+    if (mode === "rollback") lines.push("", "Additive database migrations are not reverted by a rollback (ADR-0006): the older server must tolerate the current schema.");
+    return lines.join("\n");
+  }
+  if (action === "" || (action !== "noop" && moveOutcome !== "success" && moveOutcome !== "failure" && moveOutcome !== "cancelled")) {
+    lines.push("**Failed BEFORE moving production**; this run did not touch it. Fix the cause shown in the failed step and re-run.");
+    return lines.join("\n");
+  }
+  const where = {
+    moved: `production IS at ${short(sha)}${action === "noop" ? "" : ` (was ${short(old)})`}.`,
+    unchanged: `production was NOT moved (still ${short(old)}). It is safe to re-run.`,
+    unexpected: `production is at an unexpected SHA (neither ${short(old)} nor ${short(sha)}). Someone moved it; inspect it before any re-run.`,
+  }[state] ?? "production state is UNKNOWN (the remote could not be read). Check the branch on GitHub before re-running.";
+  lines.push(`**Failed after the checks.** ${action === "noop" ? "This run did not try to move production." : "This run tried to move production."}`, where);
+  if (state === "moved") {
+    if (releaseFailed) lines.push("GitHub Release: UNKNOWN. Check GitHub Releases: the response may have been lost after GitHub created it.");
+    else if (mode === "promote") lines.push("GitHub Release: was not reached by this run.");
+    lines.push("Do not repeat the promotion. Re-run this workflow: the move is a no-op and the release step skips creation if the Release exists.");
+  }
+  return lines.join("\n");
 }

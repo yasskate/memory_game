@@ -10,6 +10,9 @@
 # operation), the tag commit must already be in main (reviewed), and the deploy key sits behind the
 # `production-release` environment. A release tag must point at a commit that already contains this workflow.
 #
+# Tag immutability is an owner requirement: the `v*` tag ruleset must block creation by non-admins AND
+# update and deletion of existing `v*` tags. The remote tag re-check before the Release is an extra defense.
+#
 # Concurrency: one run at a time, none cancelled in flight; `queue: max` keeps every waiting run (GitHub's
 # default keeps only the newest pending one and cancels the rest). Still check the Actions list after queuing.
 name: Release
@@ -139,7 +142,7 @@ jobs:
 
       - name: Production state
         id: state
-        if: always() && steps.tag.outputs.sha != '' && steps.move.outcome != 'skipped'
+        if: always() && steps.tag.outputs.sha != '' && steps.plan.outputs.action != ''
         env:
           SHA: ${{ steps.tag.outputs.sha }}
           OLD: ${{ steps.plan.outputs.old }}
@@ -155,26 +158,4 @@ jobs:
           MOVE_OUTCOME: ${{ steps.move.outcome }}
           RELEASE_OUTCOME: ${{ steps.release.outcome }}
           JOB_STATUS: ${{ job.status }}
-        run: |
-          {
-            echo "## $MODE $TAG"
-            if [ "$JOB_STATUS" = "success" ]; then
-              if [ "$ACTION" = "noop" ]; then echo "production already at ${SHA:0:12}; nothing to move."
-              else echo "production moved ($ACTION) from ${OLD:0:12} to ${SHA:0:12}."; fi
-              if [ "$MODE" = "rollback" ]; then
-                echo
-                echo "Additive database migrations are not reverted by a rollback (ADR-0006): the older server must tolerate the current schema."
-              fi
-            elif [ "$MOVE_OUTCOME" = "skipped" ] || [ -z "$MOVE_OUTCOME" ]; then
-              echo "**Failed BEFORE moving production**; it was not touched. Fix the cause shown in the failed step and re-run."
-            else
-              case "$STATE" in
-                moved) echo "**production IS at ${SHA:0:12}** (was ${OLD:0:12}), but the job failed afterwards."
-                       if [ "$RELEASE_OUTCOME" != "success" ]; then echo "The GitHub Release was not created."; fi
-                       echo "Do not repeat the promotion. Re-run this workflow: the move is a no-op and the release is finished." ;;
-                unchanged) echo "**production was NOT moved** (still ${OLD:0:12}). It is safe to re-run." ;;
-                unexpected) echo "**production is at an unexpected SHA** (neither ${OLD:0:12} nor ${SHA:0:12}). Someone moved it; inspect it before any re-run." ;;
-                *) echo "**production state is UNKNOWN** (the remote could not be read). Check the branch on GitHub before re-running." ;;
-              esac
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: node scripts/release/release.mjs summary >> "$GITHUB_STEP_SUMMARY"
