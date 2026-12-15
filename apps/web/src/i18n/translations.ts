@@ -1,4 +1,4 @@
-import type { Difficulty, NicknameErrorCode } from '@memory-game/game'
+import type { CancelReason, Difficulty, NicknameErrorCode } from '@memory-game/game'
 
 export type Language = 'es' | 'en'
 
@@ -59,6 +59,58 @@ export interface HomeStrings {
   goHome: string
   nicknameChip: (nickname: string) => string
   loading: string
+}
+
+export type VersusCause = 'disconnect' | 'leave' | 'inactivity'
+
+/** Everything the 1 vs 1 room says that is not a challenge failure. */
+export interface VersusStrings {
+  boardLabel: string
+  hiddenCard: (position: number) => string
+  revealedCard: (position: number, name: string) => string
+  /** `finder` is `null` when the view does not say who found the pair (a reconnection after pairs were found). */
+  matchedCard: (position: number, name: string, finder: string | null) => string
+  scoreboard: string
+  youSuffix: string
+  offline: string
+  turnNow: string
+  turnWaiting: string
+  pairs: (count: number) => string
+  moves: (count: number) => string
+  yourTurn: string
+  turnOf: (nickname: string) => string
+  flipped: (who: string, position: number, name: string) => string
+  pairFound: (who: string) => string
+  noMatch: string
+  paused: (nickname: string) => string
+  pausedBanner: (nickname: string) => string
+  resumed: string
+  reconnecting: string
+  /** Spoken only at the 60, 30, 10 and 0 second marks. */
+  secondsLeft: (seconds: number) => string
+  seconds: (seconds: number) => string
+  challengerAbsent: string
+  rivalLeft: string
+  inactivityYou: string
+  inactivityOther: (nickname: string) => string
+  catalogInsufficient: string
+  resultWin: string
+  resultWinner: (nickname: string) => string
+  resultDraw: string
+  forfeitSelf: Record<VersusCause, string>
+  forfeitRival: Record<VersusCause, (nickname: string) => string>
+  resultStats: (time: string, moves: number) => string
+  rematchRequest: string
+  rematchWaiting: string
+  rematchOffered: (nickname: string) => string
+  rematchAccept: string
+  rematchDecline: string
+  rematchStarting: string
+  rematchRejected: string
+  rematchExpired: string
+  rematchCancelled: string
+  cancelled: Record<CancelReason, string>
+  expiredRoom: string
 }
 
 export interface ChallengeStrings {
@@ -126,6 +178,7 @@ export interface TranslationStrings {
   nickname: NicknameStrings
   home: HomeStrings
   challenge: ChallengeStrings
+  versus: VersusStrings
 }
 
 const spanishMoves = (moves: number) => `${moves} ${moves === 1 ? 'movimiento' : 'movimientos'}`
@@ -205,6 +258,66 @@ export const translations: Record<Language, TranslationStrings> = {
       goHome: 'Ir al inicio',
       nicknameChip: nickname => `Apodo: ${nickname}. Cambiar`,
       loading: 'Cargando…',
+    },
+    versus: {
+      boardLabel: 'Tablero 1 contra 1',
+      hiddenCard: n => `Carta ${n}, boca abajo`,
+      revealedCard: (n, name) => `Carta ${n}, boca arriba: ${name}`,
+      matchedCard: (n, name, finder) => (finder ? `Carta ${n}: ${name}, pareja de ${finder}` : `Carta ${n}: ${name}, pareja encontrada`),
+      scoreboard: 'Marcador',
+      youSuffix: 'tú',
+      offline: 'Sin conexión',
+      turnNow: 'En turno',
+      turnWaiting: 'Esperando',
+      pairs: n => `${n} ${n === 1 ? 'pareja' : 'parejas'}`,
+      moves: spanishMoves,
+      yourTurn: 'Tu turno',
+      turnOf: nickname => `Turno de ${nickname}`,
+      flipped: (who, n, name) => `${who} volteó la carta ${n}: ${name}.`,
+      pairFound: who => `Pareja de ${who}.`,
+      noMatch: 'No coinciden.',
+      paused: nickname => `${nickname} se desconectó. La partida está en pausa.`,
+      pausedBanner: nickname => `${nickname} se desconectó. Si no vuelve a tiempo, perderá por abandono.`,
+      resumed: 'La partida continúa.',
+      reconnecting: 'Reconectando…',
+      secondsLeft: s => (s === 0 ? 'Se acabó el plazo.' : `Quedan ${s} segundos.`),
+      seconds: s => `${s} s`,
+      challengerAbsent: 'El retador salió de la sala. Esperemos 1 minuto a ver si tiene el valor de enfrentarte',
+      rivalLeft: 'Tu rival salió de la sala. La partida empieza en cuanto vuelva.',
+      inactivityYou: 'Llevas un rato sin jugar. Voltea una carta o perderás por abandono.',
+      inactivityOther: nickname => `${nickname} lleva un rato sin jugar. Si no juega a tiempo, perderá por abandono.`,
+      catalogInsufficient: 'La partida no puede empezar porque tu versión no tiene cartas suficientes. Recarga la página.',
+      resultWin: '¡Ganaste!',
+      resultWinner: nickname => `Ganó ${nickname}`,
+      resultDraw: 'Empate',
+      forfeitSelf: {
+        disconnect: 'Te desconectaste y perdiste por abandono.',
+        leave: 'Saliste de la partida.',
+        inactivity: 'Dejaste de jugar y perdiste por abandono.',
+      },
+      forfeitRival: {
+        disconnect: nickname => `${nickname} se desconectó y abandonó la partida.`,
+        leave: nickname => `${nickname} salió de la partida.`,
+        inactivity: nickname => `${nickname} dejó de jugar y perdió por abandono.`,
+      },
+      resultStats: (time, moves) => `Duración ${time} · ${spanishMoves(moves)} en total`,
+      rematchRequest: 'Pedir revancha',
+      rematchWaiting: 'Esperando la respuesta de tu rival…',
+      rematchOffered: nickname => `${nickname} quiere la revancha.`,
+      rematchAccept: 'Aceptar revancha',
+      rematchDecline: 'Rechazar',
+      rematchStarting: 'Empezando la revancha…',
+      rematchRejected: 'La revancha fue rechazada.',
+      rematchExpired: 'La oferta de revancha venció.',
+      rematchCancelled: 'La revancha se canceló porque alguien salió.',
+      cancelled: {
+        'server-update': 'El servidor se actualizó y la partida se canceló sin resultado.',
+        'both-absent': 'La partida se canceló sin resultado: ninguno de los dos volvió a tiempo.',
+        'owner-lost': 'Se perdió la conexión con el servidor de la partida y se canceló sin resultado.',
+        'persistence-failure': 'La partida se canceló sin resultado porque no se pudo guardar.',
+        'creator-cancelled': 'El retador canceló el reto.',
+      },
+      expiredRoom: 'El reto venció.',
     },
     challenge: {
       createIntro: difficulty => `Nivel ${difficulty}. Se creará un enlace para compartir.`,
@@ -329,6 +442,66 @@ export const translations: Record<Language, TranslationStrings> = {
       goHome: 'Go to home',
       nicknameChip: nickname => `Nickname: ${nickname}. Change`,
       loading: 'Loading…',
+    },
+    versus: {
+      boardLabel: '1 vs 1 board',
+      hiddenCard: n => `Card ${n}, face down`,
+      revealedCard: (n, name) => `Card ${n}, face up: ${name}`,
+      matchedCard: (n, name, finder) => (finder ? `Card ${n}: ${name}, pair found by ${finder}` : `Card ${n}: ${name}, pair found`),
+      scoreboard: 'Scoreboard',
+      youSuffix: 'you',
+      offline: 'Offline',
+      turnNow: 'On turn',
+      turnWaiting: 'Waiting',
+      pairs: n => `${n} ${n === 1 ? 'pair' : 'pairs'}`,
+      moves: englishMoves,
+      yourTurn: 'Your turn',
+      turnOf: nickname => `${nickname}'s turn`,
+      flipped: (who, n, name) => `${who} flipped card ${n}: ${name}.`,
+      pairFound: who => `Pair found by ${who}.`,
+      noMatch: "They don't match.",
+      paused: nickname => `${nickname} disconnected. The match is paused.`,
+      pausedBanner: nickname => `${nickname} disconnected. If they don't return in time, they forfeit.`,
+      resumed: 'The match continues.',
+      reconnecting: 'Reconnecting…',
+      secondsLeft: s => (s === 0 ? "Time's up." : `${s} seconds left.`),
+      seconds: s => `${s} s`,
+      challengerAbsent: "The challenger left the room. Let's wait 1 minute to see if they have the guts to face you",
+      rivalLeft: 'Your opponent left the room. The match starts as soon as they return.',
+      inactivityYou: "You haven't played for a while. Flip a card or you will forfeit.",
+      inactivityOther: nickname => `${nickname} hasn't played for a while. If they don't play in time, they forfeit.`,
+      catalogInsufficient: "The match can't start because your version doesn't have enough cards. Reload the page.",
+      resultWin: 'You won!',
+      resultWinner: nickname => `${nickname} won`,
+      resultDraw: 'Draw',
+      forfeitSelf: {
+        disconnect: 'You disconnected and forfeited the match.',
+        leave: 'You left the match.',
+        inactivity: 'You stopped playing and forfeited the match.',
+      },
+      forfeitRival: {
+        disconnect: nickname => `${nickname} disconnected and forfeited the match.`,
+        leave: nickname => `${nickname} left the match.`,
+        inactivity: nickname => `${nickname} stopped playing and forfeited the match.`,
+      },
+      resultStats: (time, moves) => `Duration ${time} · ${englishMoves(moves)} in total`,
+      rematchRequest: 'Request a rematch',
+      rematchWaiting: 'Waiting for your opponent to answer…',
+      rematchOffered: nickname => `${nickname} wants a rematch.`,
+      rematchAccept: 'Accept rematch',
+      rematchDecline: 'Decline',
+      rematchStarting: 'Starting the rematch…',
+      rematchRejected: 'The rematch was declined.',
+      rematchExpired: 'The rematch offer expired.',
+      rematchCancelled: 'The rematch was cancelled because someone left.',
+      cancelled: {
+        'server-update': 'The server was updated and the match was cancelled with no result.',
+        'both-absent': 'The match was cancelled with no result: neither player came back in time.',
+        'owner-lost': 'The connection to the match server was lost and the match was cancelled with no result.',
+        'persistence-failure': "The match was cancelled with no result because it couldn't be saved.",
+        'creator-cancelled': 'The challenger cancelled the challenge.',
+      },
+      expiredRoom: 'This challenge expired.',
     },
     challenge: {
       createIntro: difficulty => `${difficulty} level. A link to share will be created.`,

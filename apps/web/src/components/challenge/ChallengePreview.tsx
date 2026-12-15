@@ -6,7 +6,7 @@ import type { UseIdentity } from '../../identity/useIdentity'
 import { describeFailure, toFailure, type Failure } from '../../versus/failureMessage'
 import type { MatchesApi } from '../../versus/matchesClient'
 import type { VersusSocket } from '../../versus/socketClient'
-import RoomPlaceholder from '../versus/RoomPlaceholder'
+import VersusRoom from '../versus/VersusRoom'
 import IdentityGate from './IdentityGate'
 
 interface ChallengePreviewProps {
@@ -49,7 +49,7 @@ const ChallengePreview = ({ strings, language, code, matches, socket, identity, 
   if (accepting) {
     return (
       <IdentityGate strings={strings} language={language} identity={identity} checkAvailability={checkAvailability} onBack={() => setAccepting(false)} backLabel={strings.challenge.backToChallenge}>
-        {() => <RoomPlaceholder strings={strings.challenge} code={code} socket={socket} onLeave={onHome} />}
+        {() => <VersusRoom strings={strings} code={code} socket={socket} onLeave={onHome} />}
       </IdentityGate>
     )
   }
