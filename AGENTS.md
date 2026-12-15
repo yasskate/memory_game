@@ -18,7 +18,7 @@
 
 The rest is relative to `apps/web`:
 
-- `src/hooks/useGame.ts` owns the mismatch timeout and must clean it up on reset or unmount.
+- `src/hooks/useGame.ts` owns the mismatch timeout and the game clock (`elapsedSeconds`, `turnFeedback`) and must clean up their timers and listeners on reset or unmount; the clock reads `performance.now()` and never touches `packages/game`.
 - `src/components/` renders the game. Keep card controls keyboard-accessible and preserve visible focus styles.
 - `src/styles/` contains styled-components. Below 48rem the board uses four columns at every difficulty, with cards scaling to the viewport; keep cards at least 44px wide on a 320px screen. Wider screens: easy and medium use six columns from 48rem, and hard uses eight from 64rem.
 - `src/utils/progressStorage.ts` is the only code that touches `localStorage`. It must tolerate blocked storage and corrupted data.
