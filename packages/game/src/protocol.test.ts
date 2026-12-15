@@ -278,6 +278,16 @@ describe('limit details in acks', () => {
 })
 
 describe('rematch acks', () => {
+  it.each(['accepting an offer (rematch:respond)', 'crossed requests (rematch:request)'])(
+    'report quota-exceeded with the applied limit on %s',
+    () => {
+      const ack = { ok: false, error: 'quota-exceeded', limit: QUOTA }
+      expect(rematchAckSchema.parse(ack)).toEqual(ack)
+      expect(rematchAckSchema.safeParse({ ok: false, error: 'quota-exceeded' }).success).toBe(false)
+      expect(rematchAckSchema.safeParse({ ok: false, error: 'quota-exceeded', limit: { kind: 'x', max: 1 } }).success).toBe(false)
+    },
+  )
+
   it('return the successor when it exists, so a repeated accept gets it too', () => {
     const next = { matchId: MATCH_ID, code: CODE }
     expect(rematchAckSchema.parse({ ok: true, next })).toEqual({ ok: true, next })

@@ -108,6 +108,7 @@ La compatibilidad entre versiones de web y servidor está en **ADR-0014**. Resum
 - `deadlines.inactivityWarningAt`: momento del aviso de inactividad, junto a `inactivityForfeitAt`.
 - `rematch` es una unión por `state`: `offered` exige `offerId`, `offeredBy` y `deadlines.rematchExpiresAt`; `accepted` exige `next: { matchId, code }` (nunca nulo); los demás estados no llevan datos. Con la revancha aceptada, un cliente que no recibió `rematch:started` recupera la sucesora desde el estado. Los *acks* de `rematch:request` y `rematch:respond` devuelven también `next`.
 - Los *acks* `quota-exceeded` y `rate-limited` llevan el límite aplicado, igual que los errores HTTP (ADR-0018).
+- Los *acks* de revancha también pueden responder `quota-exceeded`: al aceptar o cruzar solicitudes, el servidor (PR 7) debe comprobar las cuotas de ambas identidades.
 - El servidor siempre emite `serializeRoomView(view)`, que valida y elimina campos desconocidos; una carta boca abajo con `pairId` lanza error. Las cartas ignoran campos nuevos desconocidos para no romper clientes viejos (ADR-0014).
 
 ```

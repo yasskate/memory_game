@@ -197,6 +197,7 @@ export const leaveAckSchema = z.union([z.object({ ok: z.literal(true) }), failur
 export const rematchAckSchema = z.union([
   z.object({ ok: z.literal(true), next: rematchNextSchema.nullable() }),
   failure(REMATCH_ERRORS),
+  quotaFailure,
   rateFailure,
 ])
 
