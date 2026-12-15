@@ -1,0 +1,3 @@
+{
+  "rewrites": [{ "source": "/r/:code([0-9A-Za-z]{10})", "destination": "/index.html" }]
+}

@@ -77,7 +77,7 @@ Contraste medido (WCAG): sobre `bg`, `text` 15:1, `textMuted` 10:1, `textSubtle`
 
 - **Encabezado:** logo (dos cartas superpuestas en SVG) y wordmark "Memo**Clash**" con "Clash" en dorado; a la derecha, selector de idioma ES/EN. El chip de apodo se agrega cuando la identidad se conecte (fase 5).
 - **Partida solo:** barra con la dificultad (segmentado) y "Nueva partida"; fila de estadísticas; mensaje de estado; tablero; diálogo de victoria.
-- **Inicio con modos** (Solo, Reto 1 contra 1, Salas "Próximamente"): llega en la fase 5, cuando existan los retos. Mientras tanto, la página abre directo en la partida solo.
+- **Inicio con modos** (Solo, Reto 1 contra 1, Salas "Próximamente"): implementado en la fase 5 (PR 9): la página abre en el inicio; «Reto 1 contra 1» se activa solo si la API responde `versus: true`.
 - **Apodo:** el formulario existente adopta los tokens y estados del campo de texto.
 
 ## Reglas de UX

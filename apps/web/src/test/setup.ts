@@ -17,4 +17,5 @@ if (!HTMLDialogElement.prototype.showModal) {
 afterEach(() => {
   cleanup()
   window.localStorage.clear()
+  window.history.replaceState(null, '', '/')
 })
