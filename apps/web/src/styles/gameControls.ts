@@ -77,10 +77,12 @@ export const GameStatsContainer = styled.dl`
   }
 `
 
-/** One-line status message under the stats; keeps its height while empty so the board does not jump. */
+/** Status message under the stats. It reserves two lines at every width (the Spanish hint wraps to two on a 320px phone) so the board never moves when the message changes. */
 export const StatusLine = styled.p<{ $tone: 'hint' | 'success' | 'danger' }>`
   max-width: 48rem;
-  min-height: calc(${typography.size.body} * ${typography.lineHeight.text});
+  display: flex;
+  align-items: center;
+  min-height: calc(2 * ${typography.size.body} * ${typography.lineHeight.text});
   margin: ${spacing[3]} auto 0;
   font-size: ${typography.size.body};
   font-weight: ${typography.weight.semibold};

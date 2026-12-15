@@ -251,25 +251,26 @@ describe('App', () => {
       }
     })
 
-    it('re-announces two equal results in a row by emptying the node between them', async () => {
+    it('re-announces two equal results in a row by emptying the same status node between them', async () => {
       const user = userEvent.setup()
       render(<App />)
       const status = screen.getByRole('status')
-      const texts: string[] = []
-      const observer = new MutationObserver(() => texts.push(status.textContent ?? ''))
-      observer.observe(status, { childList: true, characterData: true, subtree: true })
-
       const [pairA, pairB] = pairsOnBoard()
-      await user.click(pairA[0])
-      await user.click(pairA[1])
-      await user.click(pairB[0])
-      await user.click(pairB[1])
-      await act(async () => {})
-      observer.disconnect()
+      const sequence = [status.textContent]
 
-      expect(status).toHaveTextContent('¡Pareja!')
-      expect(texts.filter(text => text === '¡Pareja!')).toHaveLength(2)
-      expect(texts).toContain('')
+      for (const card of [pairA[0], pairA[1], pairB[0], pairB[1]]) {
+        await user.click(card)
+        expect(screen.getByRole('status')).toBe(status)
+        sequence.push(status.textContent)
+      }
+
+      expect(sequence).toEqual([
+        'Encuentra todas las parejas con el menor número de movimientos.',
+        '',
+        '¡Pareja!',
+        '',
+        '¡Pareja!',
+      ])
     })
 
     it('leaves the status line empty when the game is won', async () => {
