@@ -101,6 +101,15 @@ La compatibilidad entre versiones de web y servidor está en **ADR-0014**. Resum
 | servidor → cliente | `room:state` | el `RoomView` completo en cada cambio |
 | servidor → cliente | `opponent:presence`, `rematch:offered`, `match:finished` | avisos; todo se puede reconstruir con `room:state` |
 
+**Refinamientos aditivos de `RoomView` (ADR-0011, sección 8), fase 5 PR 1:**
+
+- `summary: { durationMs, totalMoves } | null`: duración y movimientos totales al terminar.
+- `startBlockedReason: 'catalog-insufficient' | null`: las cartas comunes no alcanzan para la dificultad (ADR-0014).
+- `deadlines.inactivityWarningAt`: momento del aviso de inactividad, junto a `inactivityForfeitAt`.
+- `rematch.offerId` y `rematch.next: { matchId, code } | null`: con la revancha aceptada, un cliente que no recibió `rematch:started` recupera la sucesora desde el estado. Los *acks* de `rematch:request` y `rematch:respond` devuelven también `next`.
+- Los *acks* `quota-exceeded` y `rate-limited` llevan el límite aplicado, igual que los errores HTTP (ADR-0018).
+- El servidor siempre emite `serializeRoomView(view)`, que valida y elimina campos desconocidos; una carta boca abajo con `pairId` lanza error. Las cartas ignoran campos nuevos desconocidos para no romper clientes viejos (ADR-0014).
+
 ```
 waiting ──(ambos conectados)──▶ playing ⇄ paused ──(tablero completo)──▶ finished
    │                              │   │

@@ -50,9 +50,10 @@ const clientAgeSchema = z.enum(['old', 'new'])
 
 /** What a player may see of a card. A face-down card carries no `pairId` and rejects one. */
 export const boardCardViewSchema = z.discriminatedUnion('state', [
-  z.strictObject({ state: z.literal('down') }),
-  z.strictObject({ state: z.literal('up'), pairId: z.number().int().positive() }),
-  z.strictObject({ state: z.literal('matched'), pairId: z.number().int().positive() }),
+  // Unknown keys are stripped (additive changes, ADR-0014), but a face on a hidden card is an error.
+  z.object({ state: z.literal('down'), pairId: z.never().optional() }),
+  z.object({ state: z.literal('up'), pairId: z.number().int().positive() }),
+  z.object({ state: z.literal('matched'), pairId: z.number().int().positive() }),
 ]) satisfies z.ZodType<BoardCardView>
 
 export const versusResultSchema = z.discriminatedUnion('kind', [
@@ -164,30 +165,48 @@ export const rematchRespondPayloadSchema = z.object({
   accept: z.boolean(),
 })
 
-export const JOIN_ERRORS = ['invalid', 'not-found', 'expired', 'cancelled', 'full', 'quota-exceeded', 'rate-limited'] as const
-export const FLIP_ERRORS = ['not-your-turn', 'paused', 'invalid', 'stale-match', 'rate-limited'] as const
+export const JOIN_ERRORS = ['invalid', 'not-found', 'expired', 'cancelled', 'full'] as const
+export const FLIP_ERRORS = ['not-your-turn', 'paused', 'invalid', 'stale-match'] as const
 export const LEAVE_ERRORS = ['invalid', 'stale-match'] as const
-export const REMATCH_ERRORS = ['invalid', 'stale-match', 'stale-offer', 'not-available', 'rate-limited'] as const
+export const REMATCH_ERRORS = ['invalid', 'stale-match', 'stale-offer', 'not-available'] as const
 
-/** `{ ok: true }` or `{ ok: false, error }` for a command without data in its answer. */
-const plainAck = <const E extends readonly [string, ...string[]]>(errors: E) =>
-  z.discriminatedUnion('ok', [z.object({ ok: z.literal(true) }), z.object({ ok: z.literal(false), error: z.enum(errors) })])
+const failure = <const E extends readonly [string, ...string[]]>(errors: E) =>
+  z.object({ ok: z.literal(false), error: z.enum(errors) })
 
-export const joinAckSchema = z.discriminatedUnion('ok', [
+/** Failures that say which quota or window applied (ADR-0018), like the HTTP errors. */
+const quotaFailure = z.object({ ok: z.literal(false), error: z.literal('quota-exceeded'), limit: quotaLimitSchema })
+const rateFailure = z.object({
+  ok: z.literal(false),
+  error: z.literal('rate-limited'),
+  limit: rateLimitSchema,
+  retryAfterSeconds: z.number().int().nonnegative().optional(),
+})
+
+/** The successor of an accepted rematch. */
+export const rematchNextSchema = z.object({ matchId: matchIdSchema, code: inviteCodeSchema })
+
+export const joinAckSchema = z.union([
   z.object({ ok: z.literal(true), seat: seatSchema }),
-  z.object({ ok: z.literal(false), error: z.enum(JOIN_ERRORS) }),
+  failure(JOIN_ERRORS),
+  quotaFailure,
+  rateFailure,
 ])
-export const flipAckSchema = plainAck(FLIP_ERRORS)
-export const leaveAckSchema = plainAck(LEAVE_ERRORS)
-export const rematchAckSchema = plainAck(REMATCH_ERRORS)
+export const flipAckSchema = z.union([z.object({ ok: z.literal(true) }), failure(FLIP_ERRORS), rateFailure])
+export const leaveAckSchema = z.union([z.object({ ok: z.literal(true) }), failure(LEAVE_ERRORS)])
+/** `next` is the successor when it already exists, so a repeated accept returns the same match. */
+export const rematchAckSchema = z.union([
+  z.object({ ok: z.literal(true), next: rematchNextSchema.nullable() }),
+  failure(REMATCH_ERRORS),
+  rateFailure,
+])
 
 export type JoinPayload = z.infer<typeof joinPayloadSchema>
 export type LeavePayload = z.infer<typeof leavePayloadSchema>
 export type CardFlipPayload = z.infer<typeof cardFlipPayloadSchema>
 export type RematchRequestPayload = z.infer<typeof rematchRequestPayloadSchema>
 export type RematchRespondPayload = z.infer<typeof rematchRespondPayloadSchema>
-export type JoinError = (typeof JOIN_ERRORS)[number]
-export type FlipError = (typeof FLIP_ERRORS)[number]
+export type JoinError = Extract<JoinAck, { ok: false }>['error']
+export type FlipError = Extract<FlipAck, { ok: false }>['error']
 export type JoinAck = z.infer<typeof joinAckSchema>
 export type FlipAck = z.infer<typeof flipAckSchema>
 export type LeaveAck = z.infer<typeof leaveAckSchema>
@@ -222,7 +241,8 @@ export const rematchViewSchema = z.object({
   state: z.enum(['none', 'offered', 'accepted', 'rejected', 'expired', 'cancelled']),
   offeredBy: seatSchema.optional(),
   offerId: offerIdSchema.optional(),
-  nextMatchId: matchIdSchema.optional(),
+  /** Once accepted: the successor, recoverable by a client that missed `rematch:started`. */
+  next: rematchNextSchema.nullable().optional(),
 })
 
 /**
@@ -260,6 +280,12 @@ export type RoomPlayerView = z.infer<typeof roomPlayerViewSchema>
 export type RoomDeadlines = z.infer<typeof roomDeadlinesSchema>
 export type RematchView = z.infer<typeof rematchViewSchema>
 export type RoomView = z.infer<typeof roomViewSchema>
+
+/**
+ * The outgoing boundary: the server must emit `serializeRoomView(view)`, never a hand-built object.
+ * It validates and returns the parsed output, so unknown keys are stripped and a leaked face throws.
+ */
+export const serializeRoomView = (view: RoomView): RoomView => roomViewSchema.parse(view)
 
 // --- Server events ---------------------------------------------------------------------------
 

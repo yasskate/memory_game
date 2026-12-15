@@ -131,7 +131,7 @@ export const versusReducer = (state: VersusState, action: VersusAction): VersusS
  * What a player may see of a card. A face-down card carries no `pairId`, so the
  * board sent to clients never reveals where the pairs are.
  */
-export type BoardCardView = { state: 'down' } | { state: 'up' | 'matched'; pairId: number }
+export type BoardCardView = { state: 'down'; pairId?: never } | { state: 'up' | 'matched'; pairId: number }
 
 export const toBoardView = (cards: readonly GameCard[]): BoardCardView[] =>
   cards.map(card => {

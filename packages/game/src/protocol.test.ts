@@ -20,11 +20,13 @@ import {
   joinPayloadSchema,
   matchCodeParamsSchema,
   matchPreviewSchema,
+  rematchAckSchema,
   rematchRespondPayloadSchema,
+  serializeRoomView,
   roomViewSchema,
   type RoomView,
 } from './protocol'
-import { createVersusGame, toBoardView } from './versus'
+import { createVersusGame, toBoardView, type BoardCardView } from './versus'
 import {
   DISCONNECT_GRACE_MS,
   FINISHED_ROOM_RETENTION_MS,
@@ -235,7 +237,7 @@ describe('client commands', () => {
 describe('typed acks', () => {
   it('types the join ack', () => {
     expect(joinAckSchema.safeParse({ ok: true, seat: 1 }).success).toBe(true)
-    for (const error of ['not-found', 'expired', 'cancelled', 'full', 'quota-exceeded', 'rate-limited', 'invalid']) {
+    for (const error of ['not-found', 'expired', 'cancelled', 'full', 'invalid']) {
       expect(joinAckSchema.safeParse({ ok: false, error }).success).toBe(true)
     }
     expect(joinAckSchema.safeParse({ ok: true, seat: 2 }).success).toBe(false)
@@ -244,11 +246,74 @@ describe('typed acks', () => {
 
   it('types the flip ack with the five documented errors', () => {
     expect(flipAckSchema.safeParse({ ok: true }).success).toBe(true)
-    for (const error of ['not-your-turn', 'paused', 'invalid', 'stale-match', 'rate-limited']) {
+    for (const error of ['not-your-turn', 'paused', 'invalid', 'stale-match']) {
       expect(flipAckSchema.safeParse({ ok: false, error }).success).toBe(true)
     }
     expect(flipAckSchema.safeParse({ ok: false, error: 'full' }).success).toBe(false)
     expect(flipAckSchema.safeParse({ ok: false }).success).toBe(false)
+  })
+})
+
+const RATE = { kind: 'card-flip', max: 10, windowSeconds: 1 }
+const QUOTA = { kind: 'active-matches', max: 1 }
+
+describe('limit details in acks', () => {
+  it('carries the quota on the join ack', () => {
+    const ack = { ok: false, error: 'quota-exceeded', limit: QUOTA }
+    expect(joinAckSchema.parse(ack)).toEqual(ack)
+    expect(joinAckSchema.safeParse({ ok: false, error: 'quota-exceeded' }).success).toBe(false)
+  })
+
+  it.each([
+    ['join', joinAckSchema],
+    ['flip', flipAckSchema],
+    ['rematch', rematchAckSchema],
+  ])('carries the rate limit on the %s ack', (_name, schema) => {
+    const ack = { ok: false, error: 'rate-limited', limit: RATE, retryAfterSeconds: 1 }
+    expect(schema.parse(ack)).toEqual(ack)
+    expect(schema.safeParse({ ok: false, error: 'rate-limited', limit: RATE }).success).toBe(true)
+    expect(schema.safeParse({ ok: false, error: 'rate-limited' }).success).toBe(false)
+    expect(schema.safeParse({ ok: false, error: 'rate-limited', limit: { ...RATE, kind: 'nope' } }).success).toBe(false)
+  })
+})
+
+describe('rematch acks', () => {
+  it('return the successor when it exists, so a repeated accept gets it too', () => {
+    const next = { matchId: MATCH_ID, code: CODE }
+    expect(rematchAckSchema.parse({ ok: true, next })).toEqual({ ok: true, next })
+    expect(rematchAckSchema.parse({ ok: true, next: null })).toEqual({ ok: true, next: null })
+    expect(rematchAckSchema.safeParse({ ok: true, next: { matchId: MATCH_ID } }).success).toBe(false)
+    expect(rematchAckSchema.safeParse({ ok: false, error: 'stale-offer' }).success).toBe(true)
+  })
+})
+
+describe('outgoing boundary', () => {
+  it('serializeRoomView strips unknown keys, including on summary and rematch', () => {
+    const dirty = {
+      ...validView(),
+      summary: { durationMs: 1, totalMoves: 2, secret: 'x' },
+      rematch: { state: 'none', internal: 1 },
+    }
+    const out = serializeRoomView(dirty as unknown as RoomView)
+    expect(out.summary).toEqual({ durationMs: 1, totalMoves: 2 })
+    expect(out.rematch).toEqual({ state: 'none' })
+  })
+
+  it('serializeRoomView throws instead of emitting a leaked face', () => {
+    const leaky = { ...validView(), board: [{ state: 'down', pairId: 9 }] } as unknown as RoomView
+    expect(() => serializeRoomView(leaky)).toThrow()
+  })
+
+  it('does not type a face-down card with a pairId', () => {
+    // @ts-expect-error a hidden card must not carry a pairId
+    const leaked: BoardCardView = { state: 'down', pairId: 9 }
+    expect(leaked.state).toBe('down')
+  })
+
+  it('tolerates harmless new card fields (ADR-0014) but never a face on a hidden card', () => {
+    expect(boardCardViewSchema.parse({ state: 'up', pairId: 2, label: 'x' })).toEqual({ state: 'up', pairId: 2 })
+    expect(boardCardViewSchema.parse({ state: 'down', label: 'x' })).toEqual({ state: 'down' })
+    expect(boardCardViewSchema.safeParse({ state: 'down', pairId: 2 }).success).toBe(false)
   })
 })
 
@@ -282,11 +347,19 @@ describe('RoomView', () => {
       rematch: { state: 'offered', offeredBy: 1, offerId: OFFER_ID },
     }
     expect(roomViewSchema.parse(view)).toEqual(view)
-    const accepted = { ...view, rematch: { state: 'accepted', nextMatchId: MATCH_ID } }
+    const accepted = { ...view, rematch: { state: 'accepted', next: { matchId: MATCH_ID, code: CODE } } }
     expect(roomViewSchema.safeParse(accepted).success).toBe(true)
+    expect(roomViewSchema.parse(accepted).rematch.next).toEqual({ matchId: MATCH_ID, code: CODE })
+    expect(roomViewSchema.safeParse({ ...view, rematch: { state: 'accepted', next: { matchId: MATCH_ID } } }).success).toBe(false)
     expect(roomViewSchema.safeParse({ ...view, result: { kind: 'draw' } }).success).toBe(true)
     expect(roomViewSchema.safeParse({ ...view, result: { kind: 'win', winner: 2, reason: 'completed' } }).success).toBe(false)
     expect(roomViewSchema.safeParse({ ...view, rematch: { state: 'later' } }).success).toBe(false)
+  })
+
+  it('lets a client that missed rematch:started recover the successor from the view', () => {
+    const view = { ...validView(), phase: 'finished', rematch: { state: 'accepted', next: { matchId: OFFER_ID, code: CODE } } }
+    expect(roomViewSchema.parse(view).rematch.next?.code).toBe(CODE)
+    expect(roomViewSchema.parse({ ...validView(), rematch: { state: 'none' } }).rematch.next ?? null).toBeNull()
   })
 
   it('rejects malformed views', () => {
