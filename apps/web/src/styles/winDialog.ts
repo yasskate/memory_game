@@ -28,6 +28,12 @@ export const WinDialogContainer = styled.dialog`
     }
   }
 
+  .win-icon {
+    width: 4rem;
+    height: 4rem;
+    margin-bottom: ${spacing[3]};
+  }
+
   .win-difficulty {
     color: ${colors.accent};
     font-size: ${typography.size.label};
@@ -51,12 +57,18 @@ export const WinDialogContainer = styled.dialog`
     font-weight: 700;
   }
 
+  .win-time {
+    margin-top: ${spacing[1]};
+    color: ${colors.text};
+    font-variant-numeric: tabular-nums;
+  }
+
   .win-record {
     display: inline-block;
     margin-top: ${spacing[3]};
     padding: ${spacing[1]} ${spacing[3]};
-    color: ${colors.onAccent};
-    background: ${colors.accent};
+    color: ${colors.success};
+    background: ${colors.successBg};
     border-radius: ${radii.pill};
     font-size: 0.85rem;
     font-weight: 800;

@@ -82,7 +82,7 @@ const NicknameForm = ({
 
   /** Hint for a value the user typed: advisory only, never changes the value. */
   const check = async (nickname: string) => {
-    if (!checkAvailability || lastCheckedRef.current === nickname) return
+    if (!checkAvailability || submittingRef.current || lastCheckedRef.current === nickname) return
     const validation = validateNickname(nickname)
     if (!validation.ok) return
     lastCheckedRef.current = nickname
@@ -158,6 +158,10 @@ const NicknameForm = ({
       const result = await onSubmit(validation.nickname)
       if (result.ok) {
         setValue(result.identity.nickname)
+        // The write is authoritative: drop any in-flight check and never re-check the saved (own) nickname.
+        checkRef.current += 1
+        lastCheckedRef.current = result.identity.nickname
+        setAvailability('idle')
         setSaved(mode === 'edit')
       } else {
         const reload = result.error.kind === 'version-unsupported' && result.error.client === 'old'
@@ -186,6 +190,10 @@ const NicknameForm = ({
             ? strings.checkFailed
             : ''
 
+  // "taken" is advisory: coral border but no aria-invalid, and submitting stays possible. "unknown" stays neutral.
+  const fieldState: 'error' | 'taken' | 'checking' | 'available' | 'default' =
+    error && !error.reload ? 'error' : availability === 'checking' ? 'checking' : availability === 'available' ? 'available' : availability === 'taken' ? 'taken' : 'default'
+
   const describedBy = [rulesId, error ? errorId : null, statusText ? statusId : null].filter(Boolean).join(' ')
 
   return (
@@ -204,6 +212,7 @@ const NicknameForm = ({
         aria-readonly={submitting || undefined}
         aria-invalid={error && !error.reload ? true : undefined}
         aria-describedby={describedBy}
+        data-field-state={fieldState}
         onChange={event => {
           resetFeedback()
           setValue(event.target.value)

@@ -65,6 +65,103 @@ describe('NicknameForm', () => {
     expect((input as HTMLInputElement).value).toMatch(/^[A-Za-z]+\d{2}$/)
   })
 
+  describe('field state', () => {
+    const input = () => screen.getByLabelText('Apodo')
+
+    it('is neutral at rest and keeps the rules and status related to the input', async () => {
+      setup({ checkAvailability: async () => true })
+      await screen.findByText('Este apodo parece disponible.')
+      const described = input().getAttribute('aria-describedby')!.split(' ')
+      expect(described).toHaveLength(2)
+      expect(document.getElementById(described[0])).toHaveTextContent(translations.es.nickname.rules)
+      expect(document.getElementById(described[1])).toHaveTextContent('Este apodo parece disponible.')
+    })
+
+    it('shows checking while the advisory check is pending', async () => {
+      setup({ checkAvailability: () => new Promise<boolean>(() => {}) })
+      await waitFor(() => expect(input()).toHaveAttribute('data-field-state', 'checking'))
+      expect(input()).not.toHaveAttribute('aria-invalid')
+    })
+
+    it('shows available once the nickname looks free', async () => {
+      setup({ checkAvailability: async () => true })
+      await waitFor(() => expect(input()).toHaveAttribute('data-field-state', 'available'))
+      expect(input()).not.toHaveAttribute('aria-invalid')
+    })
+
+    it('shows a taken hint with the danger border but without aria-invalid (advisory)', async () => {
+      const { user } = setup({ checkAvailability: async () => false })
+      await user.click(input())
+      await user.tab()
+      await screen.findByText('Este apodo ya está en uso.')
+      expect(input()).toHaveAttribute('data-field-state', 'taken')
+      expect(input()).not.toHaveAttribute('aria-invalid')
+    })
+
+    it('clears the taken state when the authoritative save succeeds', async () => {
+      const { user } = setup({ mode: 'edit', initialNickname: 'ZorroVeloz42', checkAvailability: async () => false })
+      await user.click(input())
+      await user.tab()
+      await screen.findByText('Este apodo ya está en uso.')
+      expect(input()).toHaveAttribute('data-field-state', 'taken')
+      await user.click(screen.getByRole('button', { name: 'Guardar apodo' }))
+      await screen.findByText(translations.es.nickname.saved)
+      expect(input()).not.toHaveAttribute('data-field-state', 'taken')
+    })
+
+    it('ignores a blur during a pending save, so a late taken answer cannot override the saved nickname', async () => {
+      let finishSave!: (result: IdentityResult) => void
+      const onSubmit = vi.fn(() => new Promise<IdentityResult>(resolve => (finishSave = resolve)))
+      let answerCheck!: (available: boolean) => void
+      const checkAvailability = vi.fn(() => new Promise<boolean>(resolve => (answerCheck = resolve)))
+      const { user } = setup({ mode: 'edit', initialNickname: 'ZorroVeloz42', onSubmit, checkAvailability })
+      await user.click(input())
+      await user.keyboard('{Enter}')
+      await user.tab() // blur while the save is pending
+      await act(async () => finishSave(ok('ZorroVeloz42')))
+      await screen.findByText(translations.es.nickname.saved)
+      await act(async () => answerCheck?.(false))
+      expect(screen.queryByText('Este apodo ya está en uso.')).not.toBeInTheDocument()
+      expect(input()).not.toHaveAttribute('data-field-state', 'taken')
+      expect(checkAvailability).not.toHaveBeenCalled()
+    })
+
+    it('does not re-check the saved nickname on a later blur until it is edited', async () => {
+      const checkAvailability = vi.fn(async () => true)
+      const { user } = setup({ mode: 'edit', initialNickname: 'ZorroVeloz42', checkAvailability })
+      await user.click(screen.getByRole('button', { name: 'Guardar apodo' }))
+      await screen.findByText(translations.es.nickname.saved)
+      await user.click(input())
+      await user.tab()
+      expect(checkAvailability).not.toHaveBeenCalled()
+      await user.type(input(), '7')
+      await user.tab()
+      expect(checkAvailability).toHaveBeenCalledWith('ZorroVeloz427')
+    })
+
+    it('shows error with aria-invalid and the message linked by aria-describedby', async () => {
+      const { user } = setup()
+      await user.clear(input())
+      await user.type(input(), 'a')
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+      const alert = await screen.findByRole('alert')
+      expect(input()).toHaveAttribute('data-field-state', 'error')
+      expect(input()).toHaveAttribute('aria-invalid', 'true')
+      expect(input().getAttribute('aria-describedby')!.split(' ')).toContain(alert.id)
+    })
+
+    it('leaves the error state when the user edits the value', async () => {
+      const { user } = setup()
+      await user.clear(input())
+      await user.type(input(), 'a')
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+      await screen.findByRole('alert')
+      await user.type(input(), 'b')
+      expect(input()).toHaveAttribute('data-field-state', 'default')
+      expect(input()).not.toHaveAttribute('aria-invalid')
+    })
+  })
+
   it('regenerates in Spanish', async () => {
     const { user } = setup({ random: sequence([0.2, 0, 0.42, 0.5, 0.5, 0.07]) })
     await user.click(screen.getByRole('button', { name: 'Generar otro' }))
