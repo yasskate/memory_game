@@ -1,5 +1,5 @@
 import styled from 'styled-components'
-import { colors, radii } from './tokens'
+import { colors, radii, spacing } from './tokens'
 
 export const BoardContainer = styled.section`
   width: 100%;
