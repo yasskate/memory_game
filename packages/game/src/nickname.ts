@@ -48,10 +48,11 @@ export const RESERVED_NICKNAMES: readonly string[] = [
 
 /**
  * The single source of the `nickname_key` column and of every nickname comparison:
- * NFC, then lowercase. It does not depend on the database collation.
+ * trim, NFC, then lowercase. It does not depend on the database collation.
+ * The key identifies the normalized nickname, so raw input and its validated form give the same key.
  */
 export function nicknameKey(nickname: string): string {
-  return nickname.normalize('NFC').toLowerCase()
+  return nickname.trim().normalize('NFC').toLowerCase()
 }
 
 const reservedKeys: ReadonlySet<string> = new Set(RESERVED_NICKNAMES.map(nicknameKey))

@@ -43,6 +43,15 @@ describe('nickname length', () => {
     expect(code(twentyDecomposed)).toBeNull()
   })
 
+  it('counts code points, not UTF-16 units', () => {
+    expect(code('a'.repeat(20))).toBeNull()
+    // 19 letters + 1 emoji: 20 code points (21 UTF-16 units), so not a length error.
+    expect(code('a'.repeat(19) + '\u{1F98A}')).toBe('nickname-invalid-characters')
+    // 2 letters + 1 emoji is 3 code points (4 units): also judged as characters, not length.
+    expect(code('ab\u{1F98A}')).toBe('nickname-invalid-characters')
+    expect(code('a'.repeat(20) + '\u{1F98A}')).toBe('nickname-too-long')
+  })
+
   it('rejects empty and whitespace-only input', () => {
     expect(code('')).toBe('nickname-too-short')
     expect(code('     ')).toBe('nickname-too-short')
@@ -156,6 +165,15 @@ describe('nicknameKey', () => {
   it('ignores decomposed vs composed forms', () => {
     expect(nicknameKey('Álvaro')).toBe(nicknameKey('álvaro'))
     expect(nicknameKey('Ñandú')).toBe('ñandú')
+  })
+
+  it('trims raw input before building the key', () => {
+    expect(nicknameKey('  Ni\u00f1o  ')).toBe(nicknameKey('Ni\u00f1o'))
+  })
+
+  it('matches the key of a validated raw nickname', () => {
+    const result = validateNickname(' Ni\u00f1o ')
+    expect(result.ok && nicknameKey(result.nickname)).toBe(nicknameKey('ni\u00f1o'))
   })
 
   it('keeps different nicknames different', () => {
