@@ -77,6 +77,7 @@ function App() {
         onSelectCard={selectCard}
         status={status}
         cardLabels={{ hidden: strings.hiddenCard, revealed: strings.revealedCard }}
+        cardNames={strings.cardNames}
       />
 
       <WinDialog

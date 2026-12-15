@@ -19,7 +19,8 @@
     "@memory-game/game": "workspace:*",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
-    "styled-components": "^6.6.0"
+    "styled-components": "^6.6.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.2",

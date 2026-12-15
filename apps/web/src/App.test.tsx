@@ -70,12 +70,12 @@ describe('App', () => {
       await user.click(buttons[0])
       await user.click(second)
 
-      expect(screen.getAllByRole('button', { name: 'Carta descubierta' })).toHaveLength(2)
+      expect(screen.getAllByRole('button', { name: /^Carta descubierta: \S/ })).toHaveLength(2)
       expect(screen.getByTestId('moves')).toHaveTextContent('1')
 
       await act(() => vi.advanceTimersByTimeAsync(900))
 
-      expect(screen.queryByRole('button', { name: 'Carta descubierta' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /^Carta descubierta: \S/ })).not.toBeInTheDocument()
       expect(screen.getAllByRole('button', { name: 'Carta oculta' })).toHaveLength(24)
     } finally {
       vi.useRealTimers()
@@ -125,7 +125,7 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: 'Ver tablero' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: 'Carta descubierta' })).toHaveLength(16)
+    expect(screen.getAllByRole('button', { name: /^Carta descubierta: \S/ })).toHaveLength(16)
 
     await user.click(screen.getByRole('button', { name: 'Nueva partida' }))
     await winGame(user)

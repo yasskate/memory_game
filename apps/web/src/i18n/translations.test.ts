@@ -1,3 +1,4 @@
+import { CARD_FACE_IDS } from '@memory-game/game'
 import { describe, expect, it } from 'vitest'
 import { translations } from './translations'
 
@@ -14,5 +15,17 @@ describe('translations', () => {
     expect(translations.es.bestResult(12)).toBe('Tu mejor partida: 12 movimientos')
     expect(translations.en.bestResult(1)).toBe('Your best game: 1 move')
     expect(translations.en.bestResult(12)).toBe('Your best game: 12 moves')
+  })
+
+  it('names every card face in both languages (ADR-0013)', () => {
+    for (const language of ['es', 'en'] as const) {
+      for (const id of CARD_FACE_IDS) expect(translations[language].cardNames[id], `${language} ${id}`).toBeTruthy()
+      expect(Object.keys(translations[language].cardNames)).toHaveLength(CARD_FACE_IDS.length)
+    }
+  })
+
+  it('labels a revealed card with its name', () => {
+    expect(translations.es.revealedCard('Zorro')).toBe('Carta descubierta: Zorro')
+    expect(translations.en.revealedCard('Fox')).toBe('Revealed card: Fox')
   })
 })

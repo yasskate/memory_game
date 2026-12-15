@@ -7,14 +7,16 @@ import { images } from '../../utils/images'
 interface CardProps {
   card: GameCard
   disabled: boolean
-  labels: { hidden: string; revealed: string }
+  hiddenLabel: string
+  /** Includes the card's name, e.g. "Carta descubierta: Zorro". */
+  revealedLabel: string
   onSelect: (cardId: string) => void
 }
 
-const Card = ({ card, disabled, labels, onSelect }: CardProps) => {
+const Card = ({ card, disabled, hiddenLabel, revealedLabel, onSelect }: CardProps) => {
   const isFaceUp = card.isFaceUp || card.isMatched
   const isDisabled = disabled || card.isMatched
-  const label = isFaceUp ? labels.revealed : labels.hidden
+  const label = isFaceUp ? revealedLabel : hiddenLabel
 
   return (
     <CardContainer>
