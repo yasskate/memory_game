@@ -207,6 +207,17 @@ Si el job falla, el Summary (función `summarize` de `scripts/release/lib.mjs`) 
 Casos concretos:
 
 - Si `production` ya está en el tag pero falta el Release y staging ya no coincide, el job **falla cerrado**. No crees el Release a mano: espera a que staging sirva contenido equivalente (que despierte o se redespliegue) y vuelve a ejecutar.
+- **Staging ya se adelantó al tag** (`production` está en el tag, falta el Release, y `main` avanzó con cambios relevantes): esperar o redesplegar no lo arregla. No rebobines staging. Camino recomendado: cuando la CI de `main` esté en verde y staging despliegue ese HEAD, crea un nuevo tag de parche (`vX.Y.Z+1`) sobre el HEAD actual de `main`. Ese tag promueve hacia adelante y crea su propio Release. El Release del tag viejo no se crea nunca: déjalo anotado en las notas del Release nuevo (editándolas con `gh release edit`).
+  Para comparar lo desplegado en staging con el tag:
+
+  ```bash
+  curl -s https://api.staging.memo-clash.eyasser-batas.dev/health     # "version" del servidor
+  curl -s https://staging.memo-clash.eyasser-batas.dev/version.json    # SHA de la web
+  git diff --stat <sha-desplegado> <tag> -- apps/server packages/game apps/web/package.json package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json .tool-versions .dockerignore .railway   # servidor
+  git diff --stat <sha-desplegado> <tag> -- apps/web packages/game package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json .tool-versions                                          # web
+  ```
+
+  Sin diferencias en cada lista de rutas, el contenido es equivalente (son las rutas de `.railway/railway.ts` y `scripts/release/lib.mjs`).
 - Un rollback fallido que quedó *moved* no crea Release: confirma que la rama llegó al destino y revisa los deploys.
 
 ## 7. Railway
@@ -223,7 +234,9 @@ Repite para `production`. Reglas:
 
 - Nunca apliques sin la aprobación explícita del propietario del plan exacto, y nunca desde CI.
 - No uses `--confirm-destructive` de forma rutinaria; un plan que borra algo se detiene y se consulta.
-- Lo no declarable se hace en el dashboard: dominios personalizados del servicio `server` (*Service → Settings → Networking*; luego `railway config pull` para detectar deriva), `BETTER_AUTH_SECRET` y `HEALTHCHECK_URL`.
+- Lo no declarable se hace en el dashboard: dominios personalizados del servicio `server` (*Service → Settings → Networking*; luego `railway config plan --environment <entorno>` para detectar deriva), `BETTER_AUTH_SECRET` y `HEALTHCHECK_URL`.
+
+**Deriva:** `railway config plan --environment <entorno>` compara `railway.ts` con la plataforma; si muestra cambios, hay deriva (alguien cambió algo en el dashboard o el archivo está atrasado). Para inspeccionar el estado importado sin escribir nada, usa `railway config pull --json --environment <entorno>` (solo lectura, verificado con `--help`). **No** uses `railway config pull` sin `--json`: escribe archivos y puede sobrescribir `.railway/railway.ts` (hace falta `--force` si ya existe, pero no lo uses). Evita también `--include-variables`, que inserta valores de variables en el archivo.
 
 Operación diaria (solo lectura salvo `redeploy`):
 
@@ -257,4 +270,5 @@ Staging duerme cuando no hay tráfico: si `/health` tarda, vuelve a pedirlo ante
 ## 10. Problemas conocidos
 
 - **"Wait for CI" de Railway** necesita que se acepten los permisos actualizados de la app de GitHub de Railway en `github.com/settings/installations`. Mientras no se aceptaron, los push a `main` no disparaban deploys de staging, ni siquiera se registraba un deploy SKIPPED.
+- **Al agregar un dominio en el dashboard de Vercel, escribe el nombre completo** (`staging.memo-clash.eyasser-batas.dev`). Escribir solo `staging.memo-clash` creó un dominio inválido en el proyecto, que hubo que quitar con `vercel api /v9/projects/yb-memory-game/domains/<nombre> -X DELETE --scope yasser-batas-projects`.
 - **Dominio asociado a una rama:** devuelve `DEPLOYMENT_NOT_FOUND` hasta que esa rama recibe un nuevo deployment en Vercel.
