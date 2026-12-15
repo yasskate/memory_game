@@ -1,0 +1,350 @@
+import { FLIP_ACK_TIMEOUT_MS, VERSION_RETRY_INTERVAL_MS, VERSION_RETRY_MAX_MS, type RoomView } from '@memory-game/game'
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FakeSocket } from '../test/fakeSocket'
+import { useVersusGame } from './useVersusGame'
+
+const A = '5f0a4f0e-3c1c-4d52-8d5f-0c8e9b1a2b3c'
+const B = '9a1b2c3d-4e5f-4a6b-8c7d-1e2f3a4b5c6d'
+const OFFER = '0b1c2d3e-4f5a-4b6c-9d7e-2f3a4b5c6d7e'
+const NOW = Date.parse('2026-12-15T12:00:00.000Z')
+
+const view = (overrides: Partial<RoomView> = {}): RoomView => ({
+  matchId: A,
+  code: 'aB3dE6gH9k',
+  difficulty: 'easy',
+  phase: 'playing',
+  cancelReason: null,
+  forfeitCause: null,
+  startBlockedReason: null,
+  board: Array.from({ length: 16 }, () => ({ state: 'down' as const })),
+  players: [
+    { seat: 0, nickname: 'Zorro', isGuest: true, moves: 0, pairs: 0, connected: true },
+    { seat: 1, nickname: 'Lince', isGuest: true, moves: 0, pairs: 0, connected: true },
+  ],
+  turn: 0,
+  you: 0,
+  result: null,
+  summary: null,
+  deadlines: {},
+  rematch: { state: 'none' },
+  serverNow: new Date(NOW).toISOString(),
+  version: 1,
+  ...overrides,
+})
+
+const setup = () => {
+  const socket = new FakeSocket()
+  const hook = renderHook(() => useVersusGame({ socket }))
+  return { socket, ...hook }
+}
+
+const connected = () => {
+  const ctx = setup()
+  act(() => ctx.socket.open())
+  return ctx
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(NOW)
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('useVersusGame', () => {
+  it('is inert without a socket (solo without API)', () => {
+    const { result } = renderHook(() => useVersusGame({ socket: null }))
+    expect(result.current.connection).toBe('idle')
+    expect(result.current.room).toBeNull()
+    expect(result.current.phase).toBeNull()
+  })
+
+  it('connects on mount and rebuilds its state only from room:state', () => {
+    const { socket, result } = setup()
+    expect(socket.connectCalls).toBe(1)
+    expect(result.current.connection).toBe('connecting')
+    act(() => socket.open())
+    expect(result.current.connection).toBe('connected')
+    act(() => socket.serverEmit('room:state', view({ turn: 1 })))
+    expect(result.current.room?.matchId).toBe(A)
+    expect(result.current.phase).toBe('playing')
+    expect(result.current.myTurn).toBe(false)
+    act(() => socket.serverEmit('room:state', view({ turn: 0, version: 2 })))
+    expect(result.current.myTurn).toBe(true)
+  })
+
+  it('myTurn is false unless the match is being played', () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view({ phase: 'resolving' })))
+    expect(result.current.myTurn).toBe(false)
+    act(() => socket.serverEmit('room:state', view({ phase: 'paused', version: 2 })))
+    expect(result.current.myTurn).toBe(false)
+  })
+
+  it('ignores invalid payloads', () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', { matchId: 'nope' }))
+    expect(result.current.room).toBeNull()
+  })
+
+  it('ignores a stale or repeated version of the same match', () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view({ version: 5, turn: 1 })))
+    act(() => socket.serverEmit('room:state', view({ version: 4, turn: 0 })))
+    expect(result.current.room?.version).toBe(5)
+    act(() => socket.serverEmit('room:state', view({ version: 5, turn: 0 })))
+    expect(result.current.room?.turn).toBe(1)
+  })
+
+  it('accepts a successor match even though its version restarts', () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view({ version: 40 })))
+    act(() => socket.serverEmit('room:state', view({ matchId: B, code: 'zY9xW8vU7t', version: 1 })))
+    expect(result.current.room?.matchId).toBe(B)
+    expect(result.current.room?.version).toBe(1)
+  })
+
+  it('ignores late states of a match it already left behind', () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view({ version: 40 })))
+    act(() => socket.serverEmit('room:state', view({ matchId: B, code: 'zY9xW8vU7t', version: 1 })))
+    act(() => socket.serverEmit('room:state', view({ version: 41 })))
+    expect(result.current.room?.matchId).toBe(B)
+  })
+
+  it('follows an accepted rematch by joining the successor once', () => {
+    const { socket, result } = connected()
+    const next = { matchId: B, code: 'zY9xW8vU7t' }
+    act(() => socket.serverEmit('room:state', view({ phase: 'finished', rematch: { state: 'accepted', next }, version: 9 })))
+    expect(socket.emitsOf('room:join').map(e => e.payload)).toEqual([{ code: 'zY9xW8vU7t' }])
+    expect(result.current.successor).toEqual(next)
+    // The same view again (or rematch:started) must not join twice.
+    act(() => socket.serverEmit('room:state', view({ phase: 'finished', rematch: { state: 'accepted', next }, version: 10 })))
+    act(() => socket.serverEmit('rematch:started', { matchId: A, nextMatchId: B, code: 'zY9xW8vU7t' }))
+    expect(socket.emitsOf('room:join')).toHaveLength(1)
+  })
+
+  it('rebuilds after a reconnection by joining again and taking the new state', () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view({ version: 3 })))
+    act(() => socket.drop())
+    expect(result.current.connection).toBe('disconnected')
+    act(() => socket.open())
+    expect(socket.emitsOf('room:join').map(e => e.payload)).toEqual([{ code: 'aB3dE6gH9k' }])
+    act(() => socket.serverEmit('room:state', view({ version: 7, turn: 1 })))
+    expect(result.current.room?.version).toBe(7)
+    expect(result.current.connection).toBe('connected')
+  })
+
+  it('never buffers game commands while disconnected', async () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view()))
+    act(() => socket.drop())
+    let flip: unknown
+    let join: unknown
+    await act(async () => {
+      flip = await result.current.flip(3)
+      join = await result.current.join('aB3dE6gH9k')
+      await result.current.leave()
+      await result.current.requestRematch()
+    })
+    expect(flip).toEqual({ ok: false, error: 'disconnected' })
+    expect(join).toEqual({ ok: false, error: 'disconnected' })
+    expect(socket.emitsOf('card:flip')).toHaveLength(0)
+    expect(socket.emitsOf('room:leave')).toHaveLength(0)
+    expect(socket.emitsOf('rematch:request')).toHaveLength(0)
+    // Nothing is replayed on reconnection (only the rejoin).
+    act(() => socket.open())
+    expect(socket.emitted.filter(e => e.event !== 'room:join')).toHaveLength(0)
+  })
+
+  it('sends flips with the match id and tracks the pending flip until the ack', async () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view()))
+    let outcome: unknown
+    act(() => {
+      void result.current.flip(3).then(r => (outcome = r))
+    })
+    expect(socket.emitsOf('card:flip')[0].payload).toEqual({ matchId: A, cardIndex: 3 })
+    expect(result.current.pendingFlip).toBe(3)
+    // A second flip while one is in flight is not sent.
+    await act(async () => {
+      expect(await result.current.flip(4)).toEqual({ ok: false, error: 'pending' })
+    })
+    expect(socket.emitsOf('card:flip')).toHaveLength(1)
+    await act(async () => socket.emitsOf('card:flip')[0].ack?.({ ok: true }))
+    expect(result.current.pendingFlip).toBeNull()
+    expect(outcome).toEqual({ ok: true })
+  })
+
+  it('clears the pending flip when the ack is lost and ignores a late ack', async () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view()))
+    let outcome: unknown
+    act(() => {
+      void result.current.flip(3).then(r => (outcome = r))
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(FLIP_ACK_TIMEOUT_MS)
+    })
+    expect(result.current.pendingFlip).toBeNull()
+    expect(outcome).toEqual({ ok: false, error: 'timeout' })
+    await act(async () => socket.emitsOf('card:flip')[0].ack?.({ ok: true }))
+    expect(outcome).toEqual({ ok: false, error: 'timeout' })
+    // A new flip is possible.
+    act(() => {
+      void result.current.flip(5)
+    })
+    expect(result.current.pendingFlip).toBe(5)
+  })
+
+  it('clears the pending flip on disconnect', () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view()))
+    act(() => {
+      void result.current.flip(2)
+    })
+    act(() => socket.drop())
+    expect(result.current.pendingFlip).toBeNull()
+  })
+
+  it('validates acks and surfaces rate limits and quotas', async () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view()))
+    act(() => {
+      void result.current.flip(1)
+    })
+    const limit = { kind: 'card-flip', max: 10, windowSeconds: 1 }
+    await act(async () => socket.emitsOf('card:flip')[0].ack?.({ ok: false, error: 'rate-limited', limit, retryAfterSeconds: 1 }))
+    expect(result.current.error).toEqual({ kind: 'rate-limited', limit, retryAfterSeconds: 1 })
+
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    const quota = { kind: 'active-matches', max: 1 }
+    await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'quota-exceeded', limit: quota }))
+    expect(result.current.error).toEqual({ kind: 'quota-exceeded', limit: quota })
+  })
+
+  it('treats a malformed ack as invalid', async () => {
+    const { socket, result } = connected()
+    let outcome: unknown
+    act(() => {
+      void result.current.join('aB3dE6gH9k').then(r => (outcome = r))
+    })
+    await act(async () => socket.emitsOf('room:join')[0].ack?.({ nonsense: true }))
+    expect(outcome).toEqual({ ok: false, error: 'invalid' })
+  })
+
+  it('sends leave, rematch request and response for the current match', () => {
+    const { socket, result } = connected()
+    act(() =>
+      socket.serverEmit(
+        'room:state',
+        view({
+          phase: 'finished',
+          rematch: { state: 'offered', offeredBy: 1, offerId: OFFER },
+          deadlines: { rematchExpiresAt: '2026-12-15T12:00:30.000Z' },
+        }),
+      ),
+    )
+    act(() => {
+      void result.current.leave()
+      void result.current.requestRematch()
+      void result.current.respondRematch(OFFER, true)
+    })
+    expect(socket.emitsOf('room:leave')[0].payload).toEqual({ matchId: A })
+    expect(socket.emitsOf('rematch:request')[0].payload).toEqual({ matchId: A })
+    expect(socket.emitsOf('rematch:respond')[0].payload).toEqual({ matchId: A, offerId: OFFER, accept: true })
+  })
+
+  it('computes the clock skew from serverNow', () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view({ serverNow: new Date(NOW + 5000).toISOString() })))
+    expect(result.current.clockSkewMs).toBe(5000)
+    act(() => socket.serverEmit('room:state', view({ version: 2, serverNow: new Date(NOW - 2000).toISOString() })))
+    expect(result.current.clockSkewMs).toBe(-2000)
+  })
+
+  it('reports an unauthorized handshake and stops reconnecting', () => {
+    const { socket, result } = setup()
+    act(() => socket.refuse({ error: 'unauthorized' }))
+    expect(result.current.error).toEqual({ kind: 'unauthorized' })
+    expect(socket.disconnectCalls).toBeGreaterThan(0)
+  })
+
+  it('reports a replaced connection and does not reconnect', () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view()))
+    act(() => socket.serverEmit('connection:replaced', { matchId: A }))
+    expect(result.current.error).toEqual({ kind: 'replaced' })
+    act(() => socket.drop('io server disconnect'))
+    act(() => vi.advanceTimersByTime(VERSION_RETRY_INTERVAL_MS * 3))
+    expect(socket.connectCalls).toBe(1)
+  })
+
+  it('maps closed switch and other handshake refusals', () => {
+    const a = setup()
+    act(() => a.socket.refuse({ error: 'unavailable' }))
+    expect(a.result.current.error).toEqual({ kind: 'unavailable' })
+    const b = setup()
+    act(() => b.socket.refuse({ error: 'forbidden-origin' }))
+    expect(b.result.current.error).toEqual({ kind: 'rejected', error: 'forbidden-origin' })
+  })
+
+  it('asks an old client to reload', () => {
+    const { socket, result } = setup()
+    act(() => socket.refuse({ error: 'version-unsupported', client: 'old' }))
+    expect(result.current.error).toEqual({ kind: 'version', client: 'old' })
+    expect(result.current.reloadRequired).toBe(true)
+    act(() => vi.advanceTimersByTime(VERSION_RETRY_MAX_MS))
+    expect(socket.connectCalls).toBe(1)
+  })
+
+  it('retries a new client every 15 s for at most 5 minutes, then gives up', () => {
+    const { socket, result } = setup()
+    act(() => socket.refuse({ error: 'version-unsupported', client: 'new' }))
+    expect(result.current.error).toEqual({ kind: 'version', client: 'new', retrying: true })
+    expect(result.current.reloadRequired).toBe(false)
+    act(() => vi.advanceTimersByTime(VERSION_RETRY_INTERVAL_MS))
+    expect(socket.connectCalls).toBe(2)
+    for (let elapsed = VERSION_RETRY_INTERVAL_MS; elapsed < VERSION_RETRY_MAX_MS + VERSION_RETRY_INTERVAL_MS; elapsed += VERSION_RETRY_INTERVAL_MS) {
+      act(() => socket.refuse({ error: 'version-unsupported', client: 'new' }))
+      act(() => vi.advanceTimersByTime(VERSION_RETRY_INTERVAL_MS))
+    }
+    expect(result.current.error).toEqual({ kind: 'version', client: 'new', retrying: false })
+    const calls = socket.connectCalls
+    act(() => vi.advanceTimersByTime(VERSION_RETRY_INTERVAL_MS * 4))
+    expect(socket.connectCalls).toBe(calls)
+    expect(calls - 1).toBeLessThanOrEqual(VERSION_RETRY_MAX_MS / VERSION_RETRY_INTERVAL_MS)
+  })
+
+  it('a successful connection clears the error and the retries', () => {
+    const { socket, result } = setup()
+    act(() => socket.refuse({ error: 'version-unsupported', client: 'new' }))
+    act(() => vi.advanceTimersByTime(VERSION_RETRY_INTERVAL_MS))
+    act(() => socket.open())
+    expect(result.current.error).toBeNull()
+    act(() => vi.advanceTimersByTime(VERSION_RETRY_INTERVAL_MS * 3))
+    expect(socket.connectCalls).toBe(2)
+  })
+
+  it('cleans up listeners, timers and the socket on unmount', () => {
+    const { socket, result, unmount } = setup()
+    act(() => socket.open())
+    act(() => socket.serverEmit('room:state', view()))
+    act(() => {
+      void result.current.flip(1)
+    })
+    act(() => socket.drop())
+    act(() => socket.refuse({ error: 'version-unsupported', client: 'new' }))
+    unmount()
+    expect(socket.listenerCount()).toBe(0)
+    expect(socket.disconnectCalls).toBeGreaterThan(0)
+    const calls = socket.connectCalls
+    act(() => vi.advanceTimersByTime(VERSION_RETRY_MAX_MS))
+    expect(socket.connectCalls).toBe(calls)
+  })
+})
