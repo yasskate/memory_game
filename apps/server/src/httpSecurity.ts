@@ -23,7 +23,7 @@ const isAuthPath = (pathname: string) => pathname === '/api/auth' || pathname.st
  * Whitespace is not trimmed (" 1" is old). Leading zeros are ignored ("0001" is 1) and all zeros is invalid.
  * Compared as strings, never through Number, so arbitrarily large future versions are `new`.
  */
-const classifyClient = (header: unknown): 'ok' | 'old' | 'new' => {
+export const classifyClient = (header: unknown): 'ok' | 'old' | 'new' => {
   if (typeof header !== 'string' || !/^\d+$/.test(header)) return 'old'
   const digits = header.replace(/^0+/, '')
   if (digits === '') return 'old'

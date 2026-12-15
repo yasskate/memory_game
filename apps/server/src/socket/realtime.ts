@@ -1,0 +1,202 @@
+import {
+  LIMITS,
+  cardFlipPayloadSchema,
+  flipAckSchema,
+  joinAckSchema,
+  joinPayloadSchema,
+  leaveAckSchema,
+  leavePayloadSchema,
+  rematchAckSchema,
+  rematchRequestPayloadSchema,
+  rematchRespondPayloadSchema,
+  type ClientToServerEvents,
+  type ServerToClientEvents,
+} from '@memory-game/game'
+import type { FastifyInstance } from 'fastify'
+import { Server } from 'socket.io'
+import type { z } from 'zod'
+import type { Identity } from '../auth/identity'
+import { sanitizeError } from '../logging'
+import { createMatchRepository } from '../matches/repository'
+import { CARD_FLIP_LIMIT, REMATCH_REQUEST_LIMIT, ROOM_JOIN_LIMIT } from '../limits/definitions'
+import type { HttpLimits } from '../limits/http'
+import { RateLimitedError, createConnectionLimiter, type LimitDefinition } from '../limits/limiter'
+import { createAdmissionRepository, registerInstance } from './admission'
+import { registerHandshake } from './handshake'
+import { createRoomRegistry, type RealtimeSocket, type SocketData } from './rooms'
+
+// Socket.IO transport and room admission (phase 5, PR 5; ADR-0005, ADR-0011). Attached to the Fastify HTTP server,
+// so it lives on the API domain (websocket with polling as the fallback). Every event is validated with zod
+// before it acts; an invalid one is answered with a typed error and changes nothing. Room state is rebuilt from
+// Postgres on any process; the game loop, presence timers, results and rematch are PR 6 and PR 7.
+
+const RATE_KIND = { [ROOM_JOIN_LIMIT.name]: 'room-join', [CARD_FLIP_LIMIT.name]: 'card-flip', [REMATCH_REQUEST_LIMIT.name]: 'rematch-request' } as const
+
+const rateLimited = (definition: LimitDefinition, retryAfterSeconds: number) =>
+  ({
+    ok: false,
+    error: 'rate-limited',
+    limit: { kind: RATE_KIND[definition.name as keyof typeof RATE_KIND], max: definition.limit, windowSeconds: definition.windowMs / 1000 },
+    retryAfterSeconds,
+  }) as const
+
+export interface RealtimeOptions {
+  identity: Identity
+  limits: HttpLimits
+  webOrigin: string
+  /** `VERSUS_ENABLED`: closed means every handshake is refused as `unavailable` and nothing is registered. */
+  versusEnabled: boolean
+  /** This process, as `matches.owner_instance` and `server_instances.id` know it. */
+  instanceId: string
+  now?: () => number
+}
+
+export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, now = Date.now }: RealtimeOptions) => {
+  const log = (message: string, fields: Record<string, unknown> = {}) => app.log.info(fields, message)
+  const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(app.server, {
+    // Larger messages close the connection: nothing the protocol sends comes close (ADR-0018).
+    maxHttpBufferSize: LIMITS.messageBytes,
+    transports: ['websocket', 'polling'],
+    cors: { origin: webOrigin, credentials: true },
+  })
+  registerHandshake(io, { identity, limits, webOrigin, versusEnabled, log })
+  // Sockets are connections the HTTP server waits on: close them first so shutdown does not hang on them.
+  app.addHook('preClose', async () => {
+    io.disconnectSockets(true)
+    io.engine.close()
+  })
+
+  const admission = createAdmissionRepository({ db: identity.db })
+  const matchesRepository = createMatchRepository({ db: identity.db, webOrigin })
+  const registry = createRoomRegistry()
+  if (versusEnabled) await registerInstance(identity.db, instanceId)
+
+  /** Typed command: zod before anything runs, an `invalid` answer otherwise, and never a thrown error to the client. */
+  const command = <S extends z.ZodType, R extends { ok: boolean }>(
+    socket: RealtimeSocket,
+    event: keyof ClientToServerEvents,
+    schema: S,
+    ackSchema: z.ZodType<R>,
+    invalid: R,
+    run: (payload: z.infer<S>) => Promise<R>,
+  ) => {
+    ;(socket as unknown as { on: (event: string, handler: (raw: unknown, ack: unknown) => void) => void }).on(event, (raw, ack) => {
+      if (typeof ack !== 'function') return
+      const parsed = schema.safeParse(raw)
+      const answer = parsed.success
+        ? run(parsed.data).catch((error: unknown) => {
+            app.log.error({ err: sanitizeError(error), event, connectionId: socket.data.connectionId }, 'socket command failed')
+            return invalid
+          })
+        : Promise.resolve(invalid)
+      void answer.then(result => ack(ackSchema.parse(result)))
+    })
+  }
+
+  /** Drops this socket's seat after it left or its connection closed, and tells the player still there. */
+  const depart = (socket: RealtimeSocket, expected: NonNullable<SocketData['membership']>) =>
+    registry
+      .enqueue(expected.code, async () => {
+        if (!registry.vacate(expected.code, expected.seat, expected.generation)) return
+        if (socket.data.membership?.generation === expected.generation) delete socket.data.membership
+        if (!registry.hasPeer(expected.code, expected.seat)) return
+        const snapshot = await admission.snapshot(expected.code)
+        if (snapshot) registry.broadcast(snapshot)
+      })
+      .catch((error: unknown) => app.log.error({ err: sanitizeError(error) }, 'room departure failed'))
+
+  io.on('connection', socket => {
+    const { connectionId } = socket.data
+    log('socket.connected', { connectionId })
+    const flips = createConnectionLimiter(CARD_FLIP_LIMIT, now)
+    const rematches = createConnectionLimiter(REMATCH_REQUEST_LIMIT, now)
+
+    command(socket, 'room:join', joinPayloadSchema, joinAckSchema, { ok: false, error: 'invalid' }, async ({ code }) => {
+      try {
+        await limits.limiter.enforce(ROOM_JOIN_LIMIT, socket.data.clientKey)
+      } catch (error) {
+        if (!(error instanceof RateLimitedError)) throw error
+        limits.rejections.record(ROOM_JOIN_LIMIT.name, connectionId)
+        return rateLimited(ROOM_JOIN_LIMIT, error.retryAfterSeconds)
+      }
+      return registry.enqueue(code, async () => {
+        const result = await admission.admit({ userId: socket.data.userId, sessionId: socket.data.sessionId, code })
+        if (!result.ok) {
+          if (result.error !== 'unauthorized') return result
+          // The session died after the handshake: closing makes the client reconnect and learn it from the handshake.
+          socket.disconnect(true)
+          return { ok: false, error: 'invalid' } as const
+        }
+        if (!socket.connected) return { ok: false, error: 'invalid' } as const
+
+        // A socket holds one seat: joining another room gives up the previous one.
+        const previous = socket.data.membership
+        if (previous && previous.code !== code) void depart(socket, previous)
+        const { replaced, generation } = registry.occupy(code, result.seat, socket)
+        socket.data.membership = { code, matchId: result.snapshot.matchId, seat: result.seat, generation }
+        if (replaced) {
+          // ADR-0011, section 4: the older connection learns why, then closes; its disconnect is a stale generation.
+          delete replaced.data.membership
+          replaced.emit('connection:replaced', { matchId: result.snapshot.matchId })
+          replaced.disconnect(true)
+        }
+        log('room.joined', { matchId: result.snapshot.matchId, seat: result.seat, connectionId, replaced: replaced !== null })
+        registry.broadcast(result.snapshot)
+        return { ok: true, seat: result.seat } as const
+      })
+    })
+
+    command(socket, 'room:leave', leavePayloadSchema, leaveAckSchema, { ok: false, error: 'invalid' }, async ({ matchId }) => {
+      const held = socket.data.membership
+      if (!held || held.matchId !== matchId) return { ok: false, error: 'stale-match' } as const
+      return registry.enqueue(held.code, async () => {
+        if (socket.data.membership?.generation !== held.generation) return { ok: false, error: 'stale-match' } as const
+        const snapshot = await admission.snapshot(held.code)
+        // TODO(phase 5, PR 6): leaving a match in progress forfeits it.
+        if (snapshot?.status === 'playing') return { ok: false, error: 'invalid' } as const
+        if (held.seat === 1) {
+          const released = await matchesRepository.release({ userId: socket.data.userId, sessionId: socket.data.sessionId, code: held.code })
+          if (!released.ok && released.error === 'unauthorized') {
+            socket.disconnect(true)
+            return { ok: false, error: 'invalid' } as const
+          }
+        }
+        // The creator only goes away: the challenge stays open for them to come back.
+        registry.vacate(held.code, held.seat, held.generation)
+        delete socket.data.membership
+        const fresh = await admission.snapshot(held.code)
+        if (fresh) registry.broadcast(fresh)
+        return { ok: true } as const
+      })
+    })
+
+    command(socket, 'card:flip', cardFlipPayloadSchema, flipAckSchema, { ok: false, error: 'invalid' }, async () => {
+      const verdict = flips.consume()
+      if (!verdict.allowed) {
+        limits.rejections.record(CARD_FLIP_LIMIT.name, connectionId)
+        return rateLimited(CARD_FLIP_LIMIT, verdict.retryAfterSeconds)
+      }
+      // TODO(phase 5, PR 6): apply the flip through the room's versusReducer. No match plays yet, so none is current.
+      return { ok: false, error: 'stale-match' } as const
+    })
+
+    command(socket, 'rematch:request', rematchRequestPayloadSchema, rematchAckSchema, { ok: false, error: 'invalid' }, async () => {
+      const verdict = rematches.consume()
+      if (!verdict.allowed) {
+        limits.rejections.record(REMATCH_REQUEST_LIMIT.name, connectionId)
+        return rateLimited(REMATCH_REQUEST_LIMIT, verdict.retryAfterSeconds)
+      }
+      // TODO(phase 5, PR 7): rematch offers.
+      return { ok: false, error: 'not-available' } as const
+    })
+    command(socket, 'rematch:respond', rematchRespondPayloadSchema, rematchAckSchema, { ok: false, error: 'invalid' }, async () => ({ ok: false, error: 'not-available' }) as const)
+
+    socket.on('disconnect', () => {
+      log('socket.disconnected', { connectionId })
+      const held = socket.data.membership
+      if (held) void depart(socket, held)
+    })
+  })
+
+  return { io, instanceId, claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
+}

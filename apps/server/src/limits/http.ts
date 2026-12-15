@@ -24,7 +24,7 @@ export const createHttpLimits = ({ pool, secret, clientIpHeader, now, log }: Htt
     reserveGuestSlot: (tx: TransactionLike, subject: string) => limiter.consumeIn(tx, GUEST_CREATION_LIMIT, subject),
     rejections: createRejectionLog({ log: log ?? (() => {}), ...(now && { now }) }),
     /** Subject for per-IP limits. */
-    clientKey: (request: FastifyRequest) => clientKeyOf(resolveClientIp(request, clientIpHeader), secret),
+    clientKey: (request: Pick<FastifyRequest, 'ip' | 'headers'>) => clientKeyOf(resolveClientIp(request, clientIpHeader), secret),
   }
 }
 

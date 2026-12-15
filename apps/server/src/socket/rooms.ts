@@ -1,0 +1,116 @@
+import { serializeRoomView, type ClientToServerEvents, type RoomView, type ServerToClientEvents } from '@memory-game/game'
+import type { Socket } from 'socket.io'
+import type { RoomSnapshot } from './admission'
+
+/** What the server keeps on each socket. `membership` is the one seat this connection holds. */
+export interface SocketData {
+  connectionId: string
+  userId: string
+  sessionId: string
+  /** The client's catalog; PR 6 intersects both players' catalogs to deal a deck. */
+  cardFaceIds: number[]
+  /** Subject of the per-IP limits: a keyed hash, never the IP. */
+  clientKey: string
+  membership?: { code: string; matchId: string; seat: 0 | 1; generation: number }
+}
+export type RealtimeSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>
+
+interface Occupant {
+  socket: RealtimeSocket
+  generation: number
+}
+
+const PHASE = { waiting: 'waiting', playing: 'playing', finished: 'finished', expired: 'expired', cancelled: 'cancelled' } as const
+
+/**
+ * The in-memory side of rooms (ADR-0011, sections 1 and 4): one serialized queue per room, and which connection
+ * holds each seat, with a generation per seat so a stale disconnect can be told from a current one. The match
+ * itself lives in Postgres; a room here is only a cache of who is connected on this process.
+ */
+export const createRoomRegistry = (now: () => Date = () => new Date()) => {
+  const rooms = new Map<string, { seats: [Occupant | null, Occupant | null]; nextGeneration: number; version: number }>()
+  const queues = new Map<string, Promise<unknown>>()
+
+  /** Runs `task` after everything queued before it for the same room; a failing task does not block the next. */
+  const enqueue = <T>(code: string, task: () => Promise<T>): Promise<T> => {
+    const run = (queues.get(code) ?? Promise.resolve()).then(task, task)
+    const tail = run.catch(() => undefined)
+    queues.set(code, tail)
+    void tail.then(() => queues.get(code) === tail && queues.delete(code))
+    return run
+  }
+
+  const roomOf = (code: string) => {
+    let room = rooms.get(code)
+    if (!room) {
+      // Seeded from the clock so a room rebuilt on another process still produces growing versions. PR 6 replaces it with the game's own.
+      room = { seats: [null, null], nextGeneration: 1, version: Date.now() }
+      rooms.set(code, room)
+    }
+    return room
+  }
+
+  /** Puts `socket` on the seat. Returns the connection it replaced, or null (also when it already held the seat). */
+  const occupy = (code: string, seat: 0 | 1, socket: RealtimeSocket) => {
+    const room = roomOf(code)
+    const current = room.seats[seat]
+    if (current?.socket === socket) return { replaced: null, generation: current.generation }
+    const generation = room.nextGeneration++
+    room.seats[seat] = { socket, generation }
+    return { replaced: current?.socket ?? null, generation }
+  }
+
+  /** Frees the seat if this generation still holds it. False means a newer connection owns it: ignore the event. */
+  const vacate = (code: string, seat: 0 | 1, generation: number) => {
+    const room = rooms.get(code)
+    if (room?.seats[seat]?.generation !== generation) return false
+    room.seats[seat] = null
+    if (!room.seats[0] && !room.seats[1]) rooms.delete(code)
+    return true
+  }
+
+  const viewFor = (snapshot: RoomSnapshot, you: 0 | 1): RoomView => {
+    const room = roomOf(snapshot.code)
+    room.version += 1
+    return serializeRoomView({
+      matchId: snapshot.matchId,
+      code: snapshot.code,
+      difficulty: snapshot.difficulty,
+      phase: PHASE[snapshot.status],
+      cancelReason: null,
+      forfeitCause: null,
+      startBlockedReason: null,
+      // TODO(phase 5, PR 6): the projected board once the match plays; waiting rooms have none.
+      board: [],
+      players: snapshot.players.map(player => ({
+        seat: player.seat,
+        nickname: player.nickname,
+        isGuest: player.isGuest,
+        moves: 0,
+        pairs: 0,
+        connected: room.seats[player.seat] !== null,
+      })),
+      turn: 0,
+      you,
+      result: null,
+      summary: null,
+      deadlines: snapshot.status === 'waiting' ? { waitingEndsAt: snapshot.expiresAt.toISOString() } : {},
+      rematch: { state: 'none' },
+      serverNow: now().toISOString(),
+      version: room.version,
+    })
+  }
+
+  /** Sends every connected seat its own view. */
+  const broadcast = (snapshot: RoomSnapshot) => {
+    const room = rooms.get(snapshot.code)
+    if (!room) return
+    for (const seat of [0, 1] as const) room.seats[seat]?.socket.emit('room:state', viewFor(snapshot, seat))
+  }
+
+  const hasPeer = (code: string, seat: 0 | 1) => rooms.get(code)?.seats[seat === 0 ? 1 : 0] != null
+
+  return { enqueue, occupy, vacate, viewFor, broadcast, hasPeer }
+}
+
+export type RoomRegistry = ReturnType<typeof createRoomRegistry>

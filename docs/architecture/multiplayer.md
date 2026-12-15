@@ -101,6 +101,8 @@ La compatibilidad entre versiones de web y servidor está en **ADR-0014**. Resum
 | servidor → cliente | `room:state` | el `RoomView` completo en cada cambio |
 | servidor → cliente | `opponent:presence`, `rematch:offered`, `match:finished` | avisos; todo se puede reconstruir con `room:state` |
 
+**Transporte y admisión (fase 5, PR 5).** `apps/server/src/socket/`: `handshake.ts` (interruptor, `Origin`, versión, catálogo y sesión), `admission.ts` (`admit` y `claimStart` transaccionales con el orden de bloqueos de `cleanup/deleteGuest.ts`), `rooms.ts` (cola por sala y generaciones por asiento en memoria) y `realtime.ts` (eventos con zod antes de actuar). `room:join` de la misma conexión y asiento es idempotente y responde un `room:state` nuevo; otra conexión del mismo asiento reemplaza a la anterior (`connection:replaced`, luego se cierra) y las desconexiones de generaciones viejas se ignoran. `room:leave` en una sala en espera libera la reserva del invitado; el creador solo se desconecta. El volteo, la revancha y `leave` en partida son costuras para los PR 6 y 7.
+
 **Refinamientos aditivos de `RoomView` (ADR-0011, sección 8), fase 5 PR 1:**
 
 - `summary: { durationMs, totalMoves } | null`: duración y movimientos totales al terminar.
