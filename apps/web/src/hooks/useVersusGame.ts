@@ -1,0 +1,410 @@
+import {
+  FLIP_ACK_TIMEOUT_MS,
+  VERSION_RETRY_INTERVAL_MS,
+  VERSION_RETRY_MAX_MS,
+  connectionReplacedSchema,
+  flipAckSchema,
+  handshakeErrorSchema,
+  joinAckSchema,
+  leaveAckSchema,
+  rematchAckSchema,
+  rematchStartedSchema,
+  roomViewSchema,
+  type RoomPhase,
+  type RoomView,
+} from '@memory-game/game'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { z } from 'zod'
+import type { VersusSocket } from '../versus/socketClient'
+
+/**
+ * Client state of one versus match, rebuilt only from `room:state`.
+ *
+ * Server contract relied on (docs/architecture/multiplayer.md, ADR-0011):
+ * - `room:join` for the seat of the same identity is idempotent and answers with a fresh personalized
+ *   `room:state`. It is not a replacement of the same connection (no `connection:replaced`).
+ * - After a reconnection this hook joins again (the successor once a rematch was accepted); a join that
+ *   keeps failing surfaces `{ kind: 'join-failed' }` instead of leaving the screen stuck.
+ *
+ * Which room the player wants lives in one place, `desiredRef` (code + epoch): `join`, `leave`, an accepted
+ * successor and a definitive rejection change it and bump the epoch; every join attempt carries the epoch it
+ * was made under and is dropped if it changed. `room:state` is accepted only for the desired code, and a
+ * state of a room the player left makes the hook send `room:leave` once.
+ *
+ * Game commands are never queued: they go out volatile (dropped when the transport is not writable, even
+ * if `connected` is still true before the ping expires) with an ack timeout, and every in-flight command
+ * settles with a local `disconnected` result when the connection drops, the hook unmounts or the socket changes.
+ */
+export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'disconnected'
+
+type QuotaLimit = Extract<z.infer<typeof joinAckSchema>, { error: 'quota-exceeded' }>['limit']
+type RateLimit = Extract<z.infer<typeof flipAckSchema>, { error: 'rate-limited' }>['limit']
+
+/** Why the connection or a command cannot proceed. `null` means nothing is wrong. */
+export type VersusFailure =
+  | { kind: 'unauthorized' }
+  /** The same seat connected elsewhere: "the match continues in another tab". */
+  | { kind: 'replaced' }
+  /** The versus switch is closed on the server. */
+  | { kind: 'unavailable' }
+  | { kind: 'rejected'; error: 'forbidden-origin' | 'invalid-request' }
+  | { kind: 'quota-exceeded'; limit: QuotaLimit }
+  | { kind: 'rate-limited'; limit: RateLimit; retryAfterSeconds?: number }
+  /** `old`: this web build is outdated, reload. `new`: the server is older; retrying while `retrying`. */
+  | { kind: 'version'; client: 'old' }
+  | { kind: 'version'; client: 'new'; retrying: boolean }
+  /** Joining a room failed `JOIN_ATTEMPTS` times; the cause is the last ack error. */
+  | { kind: 'join-failed'; error: string }
+
+/**
+ * A command the client refused to send or that got no usable answer. `disconnected` and `timeout` are
+ * ambiguous: the server may have applied the command. Callers reconcile from the next authoritative `room:state`.
+ */
+export type LocalCommandError = 'disconnected' | 'no-room' | 'pending' | 'timeout' | 'invalid'
+export type LocalFailure = { ok: false; error: LocalCommandError }
+
+export interface UseVersusGameOptions {
+  /** `null` when the web is solo only: the hook stays inert. */
+  socket: VersusSocket | null
+}
+
+/** Commands other than a flip give up waiting for their ack after this long. */
+const COMMAND_ACK_TIMEOUT_MS = 10_000
+/** A join that fails is retried this many times in total, `JOIN_RETRY_DELAY_MS` apart. */
+const JOIN_ATTEMPTS = 3
+const JOIN_RETRY_DELAY_MS = 1_000
+
+const TERMINAL_PHASES: readonly RoomPhase[] = ['cancelled', 'expired']
+const DISCONNECTED: LocalFailure = { ok: false, error: 'disconnected' }
+
+/** The one source of truth for which room the player wants; every join attempt is tied to its epoch. */
+interface Desired {
+  code: string | null
+  /** Bumped by every explicit join, leave, accepted successor and definitive rejection. 0 = untouched. */
+  epoch: number
+}
+
+/** Answers that will not change on retry: the join is dropped and the previous room is wanted again. */
+const DEFINITIVE_JOIN_ERRORS: readonly string[] = ['not-found', 'full', 'expired', 'cancelled', 'quota-exceeded']
+
+export function useVersusGame({ socket }: UseVersusGameOptions) {
+  const [room, setRoom] = useState<RoomView | null>(null)
+  const [connection, setConnection] = useState<ConnectionStatus>(socket ? 'connecting' : 'idle')
+  const [error, setError] = useState<VersusFailure | null>(null)
+  const [pendingFlip, setPendingFlip] = useState<number | null>(null)
+  const [clockSkewMs, setClockSkewMs] = useState(0)
+  const [successor, setSuccessor] = useState<{ matchId: string; code: string } | null>(null)
+
+  /** Confirmed by a `room:state` that matched `desiredRef`. */
+  const roomRef = useRef<RoomView | null>(null)
+  const desiredRef = useRef<Desired>({ code: null, epoch: 0 })
+  const successorRef = useRef<{ matchId: string; code: string } | null>(null)
+  /** Matches we already told the server we left, so a stray state of one asks only once. */
+  const leftRef = useRef(new Set<string>())
+  /** The automatic join (successor, reconnection) in flight or done for this epoch. */
+  const autoJoinRef = useRef<number | null>(null)
+  const pendingFlipRef = useRef<number | null>(null)
+  const tokenRef = useRef(0)
+  /** Token of the flip awaiting its ack; independent of the other commands. */
+  const flipTokenRef = useRef<number | null>(null)
+  const stoppedRef = useRef(false)
+  const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
+  /** Every command awaiting its ack; each entry settles its promise. */
+  const opsRef = useRef(new Set<(result: LocalFailure) => void>())
+
+  const settleAll = useCallback(() => {
+    for (const settle of [...opsRef.current]) settle(DISCONNECTED)
+  }, [])
+
+  const want = (code: string | null) => {
+    desiredRef.current = { code, epoch: desiredRef.current.epoch + 1 }
+    autoJoinRef.current = null
+    return desiredRef.current.epoch
+  }
+
+  /**
+   * Emits one command and resolves with its validated ack. Nothing is queued: while disconnected the
+   * command is refused on the spot, and a volatile emit is dropped when the transport is stale.
+   */
+  const send = useCallback(
+    <S extends z.ZodType<{ ok: boolean }>>(
+      event: string,
+      payload: unknown,
+      schema: S,
+      timeoutMs: number,
+      flipIndex?: number,
+    ): Promise<z.infer<S> | LocalFailure> => {
+      if (!socket || !socket.connected) return Promise.resolve(DISCONNECTED)
+      if (flipIndex !== undefined && pendingFlipRef.current !== null) return Promise.resolve({ ok: false, error: 'pending' })
+      return new Promise(resolve => {
+        const token = ++tokenRef.current
+        let settled = false
+        const settle = (result: z.infer<S> | LocalFailure) => {
+          if (settled) return
+          settled = true
+          opsRef.current.delete(settle)
+          if (flipIndex !== undefined && flipTokenRef.current === token) {
+            flipTokenRef.current = null
+            pendingFlipRef.current = null
+            setPendingFlip(null)
+          }
+          resolve(result)
+        }
+        opsRef.current.add(settle)
+        if (flipIndex !== undefined) {
+          flipTokenRef.current = token
+          pendingFlipRef.current = flipIndex
+          setPendingFlip(flipIndex)
+        }
+        socket.volatile.timeout(timeoutMs).emit(event, payload, (timeoutError, raw) => {
+          if (settled) return
+          if (timeoutError) return settle({ ok: false, error: 'timeout' })
+          const parsed = schema.safeParse(raw)
+          if (!parsed.success) return settle({ ok: false, error: 'invalid' })
+          const ack = parsed.data as { ok: boolean; error?: string; limit?: unknown; retryAfterSeconds?: number }
+          if (!ack.ok && ack.error === 'quota-exceeded') setError({ kind: 'quota-exceeded', limit: ack.limit as QuotaLimit })
+          else if (!ack.ok && ack.error === 'rate-limited') {
+            setError({ kind: 'rate-limited', limit: ack.limit as RateLimit, retryAfterSeconds: ack.retryAfterSeconds })
+          } else if (ack.ok) setError(current => (current?.kind === 'quota-exceeded' || current?.kind === 'rate-limited' ? null : current))
+          settle(parsed.data)
+        })
+      })
+    },
+    [socket],
+  )
+
+  /** One join attempt tied to `epoch`. A changed epoch drops it before it sends or acts on its answer (`stale`). */
+  const attemptJoin = useCallback(
+    async (code: string, epoch: number) => {
+      if (desiredRef.current.epoch !== epoch) return { result: { ok: false, error: 'invalid' } as LocalFailure, stale: true }
+      const result = await send('room:join', { code }, joinAckSchema, COMMAND_ACK_TIMEOUT_MS)
+      if (desiredRef.current.epoch !== epoch) return { result, stale: true }
+      // A definitive rejection gives the previous room back; ambiguous outcomes keep the wish.
+      if (!result.ok && DEFINITIVE_JOIN_ERRORS.includes(result.error)) {
+        want(roomRef.current?.code ?? null)
+        if (result.error !== 'quota-exceeded') setError({ kind: 'join-failed', error: result.error })
+      } else if (result.ok) setError(current => (current?.kind === 'join-failed' ? null : current))
+      return { result, stale: false }
+    },
+    [send],
+  )
+
+  useEffect(() => {
+    if (!socket) return
+    stoppedRef.current = false
+    let firstVersionFailureAt: number | null = null
+    const timers = timersRef.current
+
+    /** Automatic join of the desired room: bounded retries on ambiguous failures, once per epoch. */
+    const autoJoin = () => {
+      const { code, epoch } = desiredRef.current
+      if (code === null || autoJoinRef.current === epoch) return
+      autoJoinRef.current = epoch
+      const attempt = (n: number) => {
+        void attemptJoin(code, epoch).then(({ result, stale }) => {
+          if (stale || result.ok) return
+          if (result.error === 'disconnected') {
+            autoJoinRef.current = null // the next `connect` joins again
+            return
+          }
+          if (DEFINITIVE_JOIN_ERRORS.includes(result.error)) return
+          if (n + 1 < JOIN_ATTEMPTS) {
+            const timer = setTimeout(() => {
+              timers.delete(timer)
+              attempt(n + 1)
+            }, JOIN_RETRY_DELAY_MS)
+            timers.add(timer)
+            return
+          }
+          if (result.error !== 'rate-limited') setError({ kind: 'join-failed', error: result.error })
+        })
+      }
+      attempt(0)
+    }
+
+    const onRoomState = (payload: unknown) => {
+      const parsed = roomViewSchema.safeParse(payload)
+      if (!parsed.success) return
+      const next = parsed.data
+      let desired = desiredRef.current
+      if (desired.epoch === 0) {
+        // Nothing asked yet: the server pushed a room, so that is the one wanted.
+        want(next.code)
+        desired = desiredRef.current
+      }
+      if (desired.code === null) {
+        // The player left this room; do not keep the seat for them.
+        if (!leftRef.current.has(next.matchId)) {
+          leftRef.current.add(next.matchId)
+          void send('room:leave', { matchId: next.matchId }, leaveAckSchema, COMMAND_ACK_TIMEOUT_MS)
+        }
+        return
+      }
+      if (next.code !== desired.code) return
+      const current = roomRef.current
+      const sameMatch = current !== null && current.matchId === next.matchId
+      // Versions only mean something within one match; a successor restarts them.
+      if (sameMatch && next.version < current.version) return
+      // `serverNow` of a current snapshot refreshes the skew even when nothing else changed.
+      setClockSkewMs(Date.parse(next.serverNow) - Date.now())
+      if (sameMatch && next.version === current.version) return
+      roomRef.current = next
+      setRoom(next)
+      if (successorRef.current?.matchId === next.matchId) {
+        successorRef.current = null
+        setSuccessor(null)
+      }
+      if (next.rematch.state === 'accepted' && desired.code === next.code) {
+        successorRef.current = next.rematch.next
+        setSuccessor(next.rematch.next)
+        want(next.rematch.next.code)
+        autoJoin()
+      }
+    }
+
+    const onConnect = () => {
+      firstVersionFailureAt = null
+      setConnection('connected')
+      setError(null)
+      // A reconnection rebuilds from `room:state`: join the wanted room again. Nothing else is replayed.
+      autoJoinRef.current = null
+      const { code } = desiredRef.current
+      const current = roomRef.current
+      if (code !== null && !(current?.code === code && TERMINAL_PHASES.includes(current.phase))) autoJoin()
+    }
+
+    const onDisconnect = () => {
+      // Before any reconnection: nothing Socket.IO buffered may reach the new connection.
+      socket.sendBuffer.length = 0
+      setConnection('disconnected')
+      settleAll()
+    }
+
+    const onConnectError = (err: unknown) => {
+      setConnection('disconnected')
+      settleAll()
+      const data = (err as { data?: unknown } | null)?.data
+      const parsed = handshakeErrorSchema.safeParse(data)
+      if (!parsed.success) return // a network failure: Socket.IO keeps reconnecting
+      const refusal = parsed.data
+      const stop = (failure: VersusFailure) => {
+        stoppedRef.current = true
+        socket.disconnect()
+        setError(failure)
+      }
+      switch (refusal.error) {
+        case 'unauthorized':
+          return stop({ kind: 'unauthorized' })
+        case 'unavailable':
+          return stop({ kind: 'unavailable' })
+        case 'forbidden-origin':
+        case 'invalid-request':
+          return stop({ kind: 'rejected', error: refusal.error })
+        case 'version-unsupported': {
+          if (refusal.client === 'old') return stop({ kind: 'version', client: 'old' })
+          const now = Date.now()
+          firstVersionFailureAt ??= now
+          const retrying = now - firstVersionFailureAt + VERSION_RETRY_INTERVAL_MS <= VERSION_RETRY_MAX_MS
+          setError({ kind: 'version', client: 'new', retrying })
+          if (!retrying) return
+          const timer = setTimeout(() => {
+            timers.delete(timer)
+            if (!stoppedRef.current) socket.connect()
+          }, VERSION_RETRY_INTERVAL_MS)
+          timers.add(timer)
+        }
+      }
+    }
+
+    const onReplaced = (payload: unknown) => {
+      if (!connectionReplacedSchema.safeParse(payload).success) return
+      stoppedRef.current = true
+      setError({ kind: 'replaced' })
+      socket.disconnect()
+    }
+
+    const onRematchStarted = (payload: unknown) => {
+      const parsed = rematchStartedSchema.safeParse(payload)
+      // Only for the match being watched; a player who left does not follow.
+      if (!parsed.success || desiredRef.current.code === null || roomRef.current?.matchId !== parsed.data.matchId) return
+      if (desiredRef.current.code === parsed.data.code) return
+      want(parsed.data.code)
+      autoJoin()
+    }
+
+    socket.on('connect', onConnect)
+    socket.on('disconnect', onDisconnect)
+    socket.on('connect_error', onConnectError)
+    socket.on('room:state', onRoomState)
+    socket.on('connection:replaced', onReplaced)
+    socket.on('rematch:started', onRematchStarted)
+    setConnection(socket.connected ? 'connected' : 'connecting')
+    if (!socket.connected) socket.connect()
+
+    return () => {
+      socket.off('connect', onConnect)
+      socket.off('disconnect', onDisconnect)
+      socket.off('connect_error', onConnectError)
+      socket.off('room:state', onRoomState)
+      socket.off('connection:replaced', onReplaced)
+      socket.off('rematch:started', onRematchStarted)
+      for (const timer of timers) clearTimeout(timer)
+      timers.clear()
+      desiredRef.current = { code: null, epoch: 0 }
+      autoJoinRef.current = null
+      settleAll()
+      socket.sendBuffer.length = 0
+      socket.disconnect()
+    }
+  }, [socket, send, settleAll, attemptJoin])
+
+  const withRoom = <T,>(run: (matchId: string) => Promise<T | LocalFailure>): Promise<T | LocalFailure> => {
+    const current = roomRef.current
+    return current ? run(current.matchId) : Promise.resolve({ ok: false, error: 'no-room' })
+  }
+
+  /** Asks for `code`. The wish survives a lost connection and replaces any earlier one; a definitive rejection restores the previous room. */
+  const join = (code: string) => {
+    const epoch = want(code)
+    return attemptJoin(code, epoch).then(({ result }) => result)
+  }
+  const flip = (cardIndex: number) =>
+    withRoom(matchId => send('card:flip', { matchId, cardIndex }, flipAckSchema, FLIP_ACK_TIMEOUT_MS, cardIndex))
+  /** Leaving ends the wish: late states of the room are ignored and recovery stops until the next `join`. */
+  const leave = () => {
+    const current = roomRef.current
+    want(null)
+    roomRef.current = null
+    successorRef.current = null
+    setRoom(null)
+    setSuccessor(null)
+    if (!current) return Promise.resolve<LocalFailure>({ ok: false, error: 'no-room' })
+    leftRef.current.add(current.matchId)
+    return send('room:leave', { matchId: current.matchId }, leaveAckSchema, COMMAND_ACK_TIMEOUT_MS)
+  }
+  const requestRematch = () => withRoom(matchId => send('rematch:request', { matchId }, rematchAckSchema, COMMAND_ACK_TIMEOUT_MS))
+  const respondRematch = (offerId: string, accept: boolean) =>
+    withRoom(matchId => send('rematch:respond', { matchId, offerId, accept }, rematchAckSchema, COMMAND_ACK_TIMEOUT_MS))
+
+  const phase: RoomPhase | null = room?.phase ?? null
+  return {
+    room,
+    phase,
+    connection,
+    error,
+    reloadRequired: error?.kind === 'version' && error.client === 'old',
+    /** It is this player's turn and the match is being played. */
+    myTurn: room !== null && room.phase === 'playing' && room.turn === room.you,
+    /** Card index of the flip awaiting its ack, or `null`. */
+    pendingFlip,
+    /** `server clock - local clock` in ms, from the latest `serverNow`: add it to `Date.now()` to count deadlines down. */
+    clockSkewMs,
+    /** The successor of an accepted rematch (the hook joins it on its own). */
+    successor,
+    join,
+    flip,
+    leave,
+    requestRematch,
+    respondRematch,
+  }
+}
