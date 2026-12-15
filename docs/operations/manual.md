@@ -89,9 +89,22 @@ Ningún valor secreto vive en el repo. `.railway/railway.ts` los declara con `pr
 |---|---|---|
 | `BETTER_AUTH_SECRET` | Dashboard de Railway, servicio `server`, **un valor aleatorio distinto por entorno** | **Pendiente.** Obligatorio desde el PR 2 de la fase 4: el servidor no arranca sin él (falla cerrado). Crearlo en ambos entornos antes de fusionar ese PR. La migración corre en pre-deploy, así que puede quedar aplicada aunque el despliegue falle por falta del secreto |
 | `HEALTHCHECK_URL` | Dashboard de Railway, servicio `cleanup`, por entorno | **Pendiente** (falta la cuenta de Healthchecks.io) |
+| `CLIENT_IP_HEADER` | Dashboard de Railway, servicio `server`, por entorno | **Pendiente, opcional.** `x-real-ip` o sin definir. Ver "Cuotas y IP del cliente" |
 | `PRODUCTION_DEPLOY_KEY` | Secreto del GitHub Environment `production-release` | Configurado |
 
 Las demás variables (`DATABASE_URL`, `BETTER_AUTH_URL`, `WEB_ORIGIN`, `HOST`, `LOG_LEVEL`) las declara `railway.ts`. `VITE_API_URL` de la web aún no está definida en Vercel; la web no la consume hasta la fase 4 (ver pendientes).
+
+### Cuotas y IP del cliente
+
+Las cuotas viven en Postgres (tabla `rate_limit_windows`, ventanas fijas con upsert atómico; una sola réplica por entorno, pero segura entre dos procesos durante el solape de un deploy). `cleanup` borra las ventanas vencidas. Hoy solo `POST /api/guests` aplica un límite: **20 por hora por IP**; responde `429 { error: 'rate-limited', limit, retryAfterSeconds }` con `Retry-After`. Una petición que solo reutiliza una sesión existente devuelve su cupo. La base guarda un hash con clave (HMAC con `BETTER_AUTH_SECRET`) de la IP, nunca la IP; los logs solo llevan conteos agregados por minuto (`rate-limit.rejected`).
+
+**Decisión sobre la IP.** Railway documenta `X-Real-IP` como la IP remota del cliente (Networking > Specs & Limits). `X-Forwarded-For` no está documentado como saneado, así que nunca se lee, y `trustProxy` de Fastify queda apagado. Sin configuración el servidor usa la dirección del socket, que siempre es segura pero en Railway es el proxy: todos los clientes compartirían un solo cupo de 20 por hora. Por eso `CLIENT_IP_HEADER=x-real-ip` se activa por entorno solo después de verificar, en staging, que el borde sobrescribe un `X-Real-IP` enviado por el cliente:
+
+1. Con el servicio ya desplegado con `CLIENT_IP_HEADER=x-real-ip`, enviar `curl -s -X POST https://<api>/api/guests -H 'X-Real-IP: 203.0.113.77' ...` (Origin y `X-Protocol-Version` correctos) repetidamente desde una sola máquina.
+2. Cambiar el valor de `X-Real-IP` en cada petición. Si aun así llega el `429` a la 21.ª, el borde lo sobrescribe y es seguro dejar la variable activa. Si el cambio de valor permite superar las 20 peticiones, el borde lo deja pasar: dejar la variable sin definir.
+3. Un valor ausente o que no sea una IP válida cae a la dirección del socket.
+
+Hasta completar esa verificación, la variable queda sin definir en producción. El servidor no debe ser alcanzable por una vía que no pase por el borde de Railway (red privada de otros servicios) mientras la variable esté activa.
 
 ### Rotar la llave de despliegue
 

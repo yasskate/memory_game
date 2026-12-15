@@ -2,6 +2,7 @@ import Fastify, { type FastifyServerOptions } from 'fastify'
 import { registerIdentityRoutes } from './auth/routes'
 import type { Identity } from './auth/identity'
 import { registerHttpSecurity } from './httpSecurity'
+import type { HttpLimits } from './limits/http'
 
 export interface AppDependencies {
   /** Resolves when the database is reachable; rejects otherwise. */
@@ -12,16 +13,20 @@ export interface AppDependencies {
   webOrigin: string
   /** Guest sessions and nicknames (Better Auth + routes). Omitted by tests that exercise only the transport. */
   identity?: Identity
+  /** Postgres-backed rate limits for HTTP routes. Omitted by tests that do not exercise them. */
+  limits?: HttpLimits
 }
 
 /** Request bodies are tiny; anything bigger is rejected (ADR-0018). */
 export const BODY_LIMIT_BYTES = 16 * 1024
 
-export const buildApp = ({ checkDatabase, version, webOrigin, identity }: AppDependencies, options: FastifyServerOptions = {}) => {
+export const buildApp = ({ checkDatabase, version, webOrigin, identity, limits }: AppDependencies, options: FastifyServerOptions = {}) => {
   const app = Fastify({ bodyLimit: BODY_LIMIT_BYTES, ...options })
 
   registerHttpSecurity(app, webOrigin)
-  if (identity) registerIdentityRoutes(app, identity)
+  if (identity) registerIdentityRoutes(app, identity, limits)
+
+  if (limits) app.addHook('onClose', async () => limits.rejections.flush())
 
   // Railway's healthcheck: a deploy only goes live once this answers 200.
   app.get('/health', async (request, reply) => {

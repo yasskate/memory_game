@@ -15,6 +15,7 @@ export interface CleanupResult {
   cancelledOrphans: number
   deletedMatches: number
   deletedInstances: number
+  expiredRateLimits: number
 }
 
 export const runCleanup = async (pool: pg.Pool): Promise<CleanupResult> => {
@@ -45,10 +46,14 @@ export const runCleanup = async (pool: pg.Pool): Promise<CleanupResult> => {
     [STALE_INSTANCE_RETENTION],
   )
 
+  // Windows are counted by the app clock; a few seconds of skew against now() only keeps a row a bit longer.
+  const expiredRateLimits = await pool.query('delete from rate_limit_windows where expires_at < now()')
+
   return {
     expiredChallenges: expired.rowCount ?? 0,
     cancelledOrphans: orphans.rowCount ?? 0,
     deletedMatches: deletedMatches.rowCount ?? 0,
     deletedInstances: deletedInstances.rowCount ?? 0,
+    expiredRateLimits: expiredRateLimits.rowCount ?? 0,
   }
 }
