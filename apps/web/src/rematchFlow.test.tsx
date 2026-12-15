@@ -133,19 +133,89 @@ describe('room states', () => {
       expect(container.querySelector('[aria-live]')).not.toHaveTextContent('Se acabó el plazo')
     })
 
-    it('creates my own challenge through the callback, and shows its failure instead of leaving', async () => {
+    const deferred = () => {
+      let resolve!: () => void
+      let reject!: (error: unknown) => void
+      const promise = new Promise<void>((res, rej) => ((resolve = res), (reject = rej)))
+      return { promise, resolve, reject }
+    }
+    const pressCreate = () => act(async () => fireEvent.click(screen.getByRole('button', { name: 'Crear mi propio reto' })))
+
+    it('releases the reservation and goes to the create screen, showing a failure instead of leaving', async () => {
       fakeClock()
-      const onCreateOwnChallenge = vi.fn().mockRejectedValueOnce({ kind: 'network' }).mockResolvedValue(undefined)
-      await mountRoom('es', absent(endsAt), undefined, { onCreateOwnChallenge })
+      const releaseReservation = vi.fn().mockRejectedValueOnce({ kind: 'rate-limited' }).mockResolvedValue(undefined)
+      const onCreateOwnChallenge = vi.fn()
+      await mountRoom('es', absent(endsAt), undefined, { releaseReservation, onCreateOwnChallenge })
       act(() => vi.advanceTimersByTime(60_000))
-      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Crear mi propio reto' })))
-      expect(screen.getByRole('alert')).toHaveTextContent(/conectar/)
+      await pressCreate()
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+      expect(onCreateOwnChallenge).not.toHaveBeenCalled()
       // The generic retry would join the room again, not retry the release: the create button is the retry.
       expect(screen.queryByRole('button', { name: 'Intentar de nuevo' })).not.toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Crear mi propio reto' })).toBeEnabled()
-      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Crear mi propio reto' })))
-      expect(onCreateOwnChallenge).toHaveBeenCalledTimes(2)
+      await pressCreate()
+      expect(releaseReservation).toHaveBeenCalledTimes(2)
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(onCreateOwnChallenge).toHaveBeenCalledTimes(1)
+    })
+
+    it('treats not-found on the retry of an ambiguous release as already released', async () => {
+      fakeClock()
+      const releaseReservation = vi.fn().mockRejectedValueOnce({ kind: 'network' }).mockRejectedValueOnce({ kind: 'not-found' })
+      const onCreateOwnChallenge = vi.fn()
+      await mountRoom('es', absent(endsAt), undefined, { releaseReservation, onCreateOwnChallenge })
+      act(() => vi.advanceTimersByTime(60_000))
+      await pressCreate()
+      expect(onCreateOwnChallenge).not.toHaveBeenCalled()
+      await pressCreate()
+      expect(onCreateOwnChallenge).toHaveBeenCalledTimes(1)
+    })
+
+    it('shows not-found when no earlier release was ambiguous', async () => {
+      fakeClock()
+      const onCreateOwnChallenge = vi.fn()
+      await mountRoom('es', absent(endsAt), undefined, { releaseReservation: vi.fn().mockRejectedValue({ kind: 'not-found' }), onCreateOwnChallenge })
+      act(() => vi.advanceTimersByTime(60_000))
+      await pressCreate()
+      expect(onCreateOwnChallenge).not.toHaveBeenCalled()
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+    })
+
+    it('does not navigate when the release answers after the player left the room', async () => {
+      fakeClock()
+      const release = deferred()
+      const onCreateOwnChallenge = vi.fn()
+      const { onLeave } = await mountRoom('es', absent(endsAt), undefined, { releaseReservation: () => release.promise, onCreateOwnChallenge })
+      act(() => vi.advanceTimersByTime(60_000))
+      await pressCreate()
+      fireEvent.click(screen.getByRole('button', { name: 'Salir de la sala' }))
+      expect(onLeave).toHaveBeenCalled()
+      await act(async () => release.resolve())
+      expect(onCreateOwnChallenge).not.toHaveBeenCalled()
+    })
+
+    it('keeps "Seguir esperando" disabled while the release is pending, then navigates', async () => {
+      fakeClock()
+      const release = deferred()
+      const onCreateOwnChallenge = vi.fn()
+      await mountRoom('es', absent(endsAt), undefined, { releaseReservation: () => release.promise, onCreateOwnChallenge })
+      act(() => vi.advanceTimersByTime(60_000))
+      await pressCreate()
+      expect(screen.getByRole('button', { name: 'Seguir esperando' })).toBeDisabled()
+      await act(async () => release.resolve())
+      expect(onCreateOwnChallenge).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not navigate when the room moved on (the challenger came back) while the release was pending', async () => {
+      fakeClock()
+      const release = deferred()
+      const onCreateOwnChallenge = vi.fn()
+      const { push } = await mountRoom('es', absent(endsAt), undefined, { releaseReservation: () => release.promise, onCreateOwnChallenge })
+      act(() => vi.advanceTimersByTime(60_000))
+      await pressCreate()
+      push(roomView({ version: 5, you: 1 }))
+      await act(async () => release.resolve())
+      expect(onCreateOwnChallenge).not.toHaveBeenCalled()
     })
 
     it('does not offer creating a challenge when the screen has no way to do it', async () => {

@@ -22,11 +22,13 @@ interface VersusRoomProps {
    * after a failed join and while the room waits, and goes away once the room reports another phase.
    */
   waitingExtras?: ReactNode
+  /** Frees the guest's reservation (HTTP). Rejects with the client's failure; `not-found` means it is already gone. */
+  releaseReservation?: () => Promise<void>
   /**
-   * Offered to a guest whose absent challenger did not come back: frees the reservation and goes to the
-   * create screen. Rejects when it cannot, and the room stays. Without it only "keep waiting" is offered.
+   * Goes to the create screen. Offered, with `releaseReservation`, to a guest whose absent challenger did not
+   * come back; it runs only once the reservation is free and the player is still choosing that.
    */
-  onCreateOwnChallenge?: () => Promise<void>
+  onCreateOwnChallenge?: () => void
 }
 
 /**
@@ -34,7 +36,7 @@ interface VersusRoomProps {
  * scoreboard, pause, result and rematch). Failures are kept as data and translated at render, so a language
  * switch updates them. Time comes from absolute server deadlines and `clockSkewMs`.
  */
-const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, onCreateOwnChallenge }: VersusRoomProps) => {
+const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseReservation, onCreateOwnChallenge }: VersusRoomProps) => {
   const t = strings.versus
   const versus = useVersusGame({ socket })
   const [joinFailure, setJoinFailure] = useState<Failure | null>(null)
@@ -43,6 +45,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, onCreateOwn
   const [createFailure, setCreateFailure] = useState<Failure | null>(null)
   /** `endsAt` of the absent-challenger minute whose prompt the player dismissed. */
   const [keptWaitingFor, setKeptWaitingFor] = useState<number | null>(null)
+  const [releasing, setReleasing] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const { join, leave, flip, requestRematch, respondRematch, room, connection } = versus
   const headingRef = useScreenFocus()
@@ -89,14 +92,42 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, onCreateOwn
   const replaced = versus.error?.kind === 'replaced'
   const canFlip = versus.myTurn && connection === 'connected' && !replaced && versus.pendingFlip === null
 
+  // A release answers later: it may only navigate if the player has not left, waited or moved on since.
+  const releaseToken = useRef(0)
+  const ambiguousRelease = useRef(false)
+  const choosingRef = useRef(false)
+  choosingRef.current = challengerGone
+  useEffect(() => () => void (releaseToken.current += 1), [])
+
   const leaveRoom = () => {
+    releaseToken.current += 1
     leave()
     onLeave()
   }
 
-  const createOwn = () => {
+  const createOwn = async () => {
+    if (!releaseReservation || !onCreateOwnChallenge) return
+    const token = ++releaseToken.current
     setCreateFailure(null)
-    onCreateOwnChallenge?.().catch(error => setCreateFailure(toFailure(error)))
+    setReleasing(true)
+    try {
+      await releaseReservation()
+    } catch (error) {
+      const failure = toFailure(error)
+      // An earlier answer may have been lost after the server released it: a `not-found` now says it is gone.
+      if (!(failure.kind === 'not-found' && ambiguousRelease.current)) {
+        if (token === releaseToken.current) {
+          ambiguousRelease.current = ['network', 'timeout', 'server'].includes(failure.kind)
+          setReleasing(false)
+          setCreateFailure(failure)
+        }
+        return
+      }
+    }
+    if (token !== releaseToken.current) return
+    setReleasing(false)
+    ambiguousRelease.current = false
+    if (choosingRef.current) onCreateOwnChallenge()
   }
 
   const command = (run: () => ReturnType<typeof requestRematch>) => {
@@ -176,11 +207,11 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, onCreateOwn
           )}
           {challengerGone && (
             <>
-              <button type='button' className='primary' onClick={() => setKeptWaitingFor(countdown.endsAt)}>
+              <button type='button' className='primary' disabled={releasing} onClick={() => setKeptWaitingFor(countdown.endsAt)}>
                 {t.keepWaiting}
               </button>
-              {onCreateOwnChallenge && (
-                <button type='button' className='secondary' onClick={createOwn}>
+              {releaseReservation && onCreateOwnChallenge && (
+                <button type='button' className='secondary' disabled={releasing} onClick={() => void createOwn()}>
                   {t.createOwn}
                 </button>
               )}

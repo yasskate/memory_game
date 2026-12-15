@@ -57,15 +57,9 @@ const ChallengePreview = ({ strings, language, code, matches, socket, identity, 
             code={code}
             socket={socket}
             onLeave={onHome}
-            onCreateOwnChallenge={
-              matches
-                ? async () => {
-                    // The reservation counts as an active match: free it before the create screen asks for a new one.
-                    await matches.release(code)
-                    onCreateOwn()
-                  }
-                : undefined
-            }
+            // The reservation counts as an active match: free it before the create screen asks for a new one.
+            releaseReservation={matches ? () => matches.release(code) : undefined}
+            onCreateOwnChallenge={onCreateOwn}
           />
         )}
       </IdentityGate>
