@@ -160,10 +160,11 @@ describe('useGame clock and turn feedback', () => {
       select(hook, a.id)
       select(hook, b.id)
     }
-    advance(4000)
     const [a, b] = pairOf(hook.result.current.cards, last)
     select(hook, a.id)
-    advance(300)
+    advance(3900) // the last interval tick (3.75 s) still displays 3
+    expect(hook.result.current.elapsedSeconds).toBe(3)
+    now += 400 // 4.3 s: crosses a whole second without any interval tick firing
     select(hook, b.id)
     expect(hook.result.current.status).toBe('won')
     expect(hook.result.current.turnFeedback).toBe('none')
