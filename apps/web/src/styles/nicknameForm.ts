@@ -47,6 +47,7 @@ export const NicknameFormContainer = styled.form`
       border-color: ${colors.success};
     }
 
+    &[data-field-state='taken'],
     &[data-field-state='error'] {
       border-color: ${colors.danger};
     }

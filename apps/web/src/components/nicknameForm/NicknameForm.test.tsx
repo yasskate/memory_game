@@ -89,12 +89,12 @@ describe('NicknameForm', () => {
       expect(input()).not.toHaveAttribute('aria-invalid')
     })
 
-    it('treats a taken hint as advisory, not as an error', async () => {
+    it('shows a taken hint with the danger border but without aria-invalid (advisory)', async () => {
       const { user } = setup({ checkAvailability: async () => false })
       await user.click(input())
       await user.tab()
       await screen.findByText('Este apodo ya está en uso.')
-      expect(input()).toHaveAttribute('data-field-state', 'default')
+      expect(input()).toHaveAttribute('data-field-state', 'taken')
       expect(input()).not.toHaveAttribute('aria-invalid')
     })
 

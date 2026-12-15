@@ -187,8 +187,8 @@ const NicknameForm = ({
             : ''
 
   // Advisory hints ("taken", "unknown") stay neutral: only an authoritative error is styled as one.
-  const fieldState: 'error' | 'checking' | 'available' | 'default' =
-    error && !error.reload ? 'error' : availability === 'checking' ? 'checking' : availability === 'available' ? 'available' : 'default'
+  const fieldState: 'error' | 'taken' | 'checking' | 'available' | 'default' =
+    error && !error.reload ? 'error' : availability === 'checking' ? 'checking' : availability === 'available' ? 'available' : availability === 'taken' ? 'taken' : 'default'
 
   const describedBy = [rulesId, error ? errorId : null, statusText ? statusId : null].filter(Boolean).join(' ')
 
