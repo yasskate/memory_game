@@ -3,7 +3,7 @@ import { primaryButton, secondaryButton, segmentedControl } from './controls'
 import { colors, focus, radii, spacing, touchTarget, typography } from './tokens'
 
 /** Shared layout of the home, challenge and room screens: one column, mobile first. */
-export const ScreenContainer = styled.section`
+export const ScreenContainer = styled.section.attrs<{ 'data-screen'?: string }>({ 'data-screen': '' })`
   display: grid;
   gap: ${spacing[4]};
   width: min(100%, 48rem);

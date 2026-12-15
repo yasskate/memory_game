@@ -1,102 +1,82 @@
-import type { CreateMatchResponse, Difficulty } from '@memory-game/game'
-import { useEffect, useState } from 'react'
+import type { Difficulty } from '@memory-game/game'
+import { useEffect, useRef, useState } from 'react'
 import { useScreenFocus } from '../../hooks/useScreenFocus'
 import type { TranslationStrings } from '../../i18n/translations'
-import { describeFailure, type FailureMessage } from '../../versus/failureMessage'
+import type { SharedChallenge } from '../../routing/route'
+import { describeFailure, toFailure, type Failure } from '../../versus/failureMessage'
 import type { MatchesApi } from '../../versus/matchesClient'
-import type { VersusSocket } from '../../versus/socketClient'
-import RoomPlaceholder from '../versus/RoomPlaceholder'
-import ShareChallenge from './ShareChallenge'
 
 interface CreateChallengeProps {
   strings: TranslationStrings
   difficulty: Difficulty
   matches: MatchesApi
-  socket: VersusSocket | null
-  /** The challenge was cancelled or the player gave up: back to the home. */
-  onExit: (cancelled: boolean) => void
+  onCreated: (challenge: SharedChallenge) => void
+  onExit: () => void
   /** The session is gone: look it up again, which brings the nickname form back. */
   onSessionLost: () => void
 }
 
-type Phase = { name: 'creating' } | { name: 'failed'; failure: FailureMessage; sessionLost: boolean } | { name: 'created'; challenge: CreateMatchResponse } | { name: 'room'; code: string }
+type Phase = { name: 'idle' } | { name: 'creating' } | { name: 'failed'; failure: Failure }
 
 /**
- * Creates the challenge as soon as it mounts, which only happens once there is an identity
- * (`IdentityGate`): that is how the intent survives the nickname form.
+ * The challenge is created only when the player presses the button, never on mount: a reload, back or
+ * forward must not create another one. A failure is never retried by itself; the player retries by hand.
+ * The failure is kept as data and translated at render.
  */
-const CreateChallenge = ({ strings, difficulty, matches, socket, onExit, onSessionLost }: CreateChallengeProps) => {
-  const [phase, setPhase] = useState<Phase>({ name: 'creating' })
-  const [attempt, setAttempt] = useState(0)
-  const headingRef = useScreenFocus(phase.name)
+const CreateChallenge = ({ strings, difficulty, matches, onCreated, onExit, onSessionLost }: CreateChallengeProps) => {
+  const [phase, setPhase] = useState<Phase>({ name: 'idle' })
+  const headingRef = useScreenFocus()
+  const controllerRef = useRef<AbortController | null>(null)
   const errors = strings.challenge.errors
-  const [cancelError, setCancelError] = useState<string | null>(null)
 
-  useEffect(() => {
+  useEffect(() => () => controllerRef.current?.abort(), [])
+
+  const create = () => {
+    if (phase.name === 'creating') return
     const controller = new AbortController()
+    controllerRef.current = controller
     setPhase({ name: 'creating' })
-    matches
-      .create(difficulty, controller.signal)
-      .then(challenge => setPhase({ name: 'created', challenge }))
-      .catch((error: { kind?: string; limit?: { kind: string; max: number }; client?: 'old' | 'new' }) => {
-        if (controller.signal.aborted) return
-        setPhase({
-          name: 'failed',
-          failure: describeFailure(errors, { kind: error.kind ?? 'server', limit: error.limit, client: error.client }),
-          sessionLost: error.kind === 'unauthorized',
-        })
-      })
-    return () => controller.abort()
-    // The challenge is created once per attempt; strings/difficulty changes must not create another.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [matches, attempt])
-
-  if (phase.name === 'room') return <RoomPlaceholder strings={strings.challenge} code={phase.code} socket={socket} onLeave={() => onExit(false)} />
-
-  if (phase.name === 'created') {
-    return (
-      <ShareChallenge
-        strings={strings.challenge}
-        difficultyName={strings.difficulties[difficulty]}
-        challenge={phase.challenge}
-        headingRef={headingRef}
-        socketAvailable={socket !== null}
-        cancelError={cancelError}
-        onCancel={() => {
-          setCancelError(null)
-          matches.cancel(phase.challenge.code).then(
-            () => onExit(true),
-            (error: { kind?: string; limit?: { kind: string; max: number }; client?: 'old' | 'new' }) =>
-              setCancelError(describeFailure(errors, { kind: error.kind ?? 'server', limit: error.limit, client: error.client }).message),
-          )
-        }}
-        onEnterRoom={() => setPhase({ name: 'room', code: phase.challenge.code })}
-      />
+    matches.create(difficulty, controller.signal).then(
+      challenge => {
+        if (!controller.signal.aborted) onCreated({ ...challenge, difficulty })
+      },
+      error => {
+        if (!controller.signal.aborted) setPhase({ name: 'failed', failure: toFailure(error) })
+      },
     )
   }
+
+  const failure = phase.name === 'failed' ? phase.failure : null
+  const described = failure ? describeFailure(errors, failure) : null
+  // A lost response may still have created the challenge: say so instead of a plain "no connection".
+  const message = failure?.kind === 'network' ? errors.createUncertain : described?.message
 
   return (
     <section className='panel' aria-labelledby='create-heading'>
       <h2 id='create-heading' ref={headingRef} tabIndex={-1}>
         {strings.home.versus.title}
       </h2>
-      {phase.name === 'creating' ? (
-        <p role='status'>{strings.challenge.creating}</p>
-      ) : (
-        <>
-          <p role='alert' className='banner' data-tone='danger'>
-            {phase.failure.message}
-          </p>
-          <div className='actions'>
-            <button type='button' className='primary' onClick={phase.failure.reload ? () => window.location.reload() : phase.sessionLost ? onSessionLost : () => setAttempt(n => n + 1)}>
-              {phase.failure.reload ? errors.reload : errors.retry}
-            </button>
-            <button type='button' className='secondary' onClick={() => onExit(false)}>
-              {strings.home.backHome}
-            </button>
-          </div>
-        </>
+      <p>{strings.challenge.createIntro(strings.difficulties[difficulty])}</p>
+      {phase.name === 'creating' && <p role='status'>{strings.challenge.creating}</p>}
+      {message && (
+        <p role='alert' className='banner' data-tone='danger'>
+          {message}
+        </p>
       )}
+      <div className='actions'>
+        {described?.reload ? (
+          <button type='button' className='primary' onClick={() => window.location.reload()}>
+            {errors.reload}
+          </button>
+        ) : (
+          <button type='button' className='primary' disabled={phase.name === 'creating'} onClick={failure?.kind === 'unauthorized' ? onSessionLost : create}>
+            {failure ? errors.retry : strings.challenge.create}
+          </button>
+        )}
+        <button type='button' className='secondary' onClick={onExit}>
+          {strings.home.backHome}
+        </button>
+      </div>
     </section>
   )
 }

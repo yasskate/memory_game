@@ -55,5 +55,13 @@ export function describeFailure(errors: ChallengeErrorStrings, failure: Failure)
 export function fromVersusFailure(failure: VersusFailure): Failure {
   if (failure.kind === 'version') return { kind: 'version-unsupported', client: failure.client }
   if (failure.kind === 'quota-exceeded') return { kind: 'quota-exceeded', limit: failure.limit }
+  // The reason of the last failed join (full, expired, cancelled, not-found, ...) decides the message.
+  if (failure.kind === 'join-failed') return { kind: failure.error }
   return { kind: failure.kind }
+}
+
+/** Reads the failure fields off an error thrown by a client (`MatchesError`, `IdentityError`, ...). */
+export const toFailure = (error: unknown): Failure => {
+  const { kind, limit, client } = (error ?? {}) as Partial<Failure>
+  return { kind: typeof kind === 'string' ? kind : 'server', limit, client }
 }

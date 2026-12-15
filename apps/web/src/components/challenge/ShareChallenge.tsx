@@ -6,8 +6,8 @@ interface ShareChallengeProps {
   strings: ChallengeStrings
   difficultyName: string
   challenge: CreateMatchResponse
-  headingRef: Ref<HTMLHeadingElement>
-  socketAvailable: boolean
+  headingRef?: Ref<HTMLHeadingElement>
+  canEnterRoom: boolean
   cancelError: string | null
   onCancel: () => void
   onEnterRoom: () => void
@@ -16,7 +16,7 @@ interface ShareChallengeProps {
 type Copy = 'idle' | 'copied' | 'manual'
 
 /** Share screen: the link comes from the API (`url`), never built here. */
-const ShareChallenge = ({ strings, difficultyName, challenge, headingRef, socketAvailable, cancelError, onCancel, onEnterRoom }: ShareChallengeProps) => {
+const ShareChallenge = ({ strings, difficultyName, challenge, headingRef, canEnterRoom, cancelError, onCancel, onEnterRoom }: ShareChallengeProps) => {
   const [copy, setCopy] = useState<Copy>('idle')
   const fieldRef = useRef<HTMLInputElement>(null)
   const { url } = challenge
@@ -81,7 +81,7 @@ const ShareChallenge = ({ strings, difficultyName, challenge, headingRef, socket
         </p>
       )}
       <div className='actions'>
-        {socketAvailable && (
+        {canEnterRoom && (
           <button type='button' className='secondary' onClick={onEnterRoom}>
             {strings.enterRoom}
           </button>

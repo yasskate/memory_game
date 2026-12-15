@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { useScreenFocus } from '../../hooks/useScreenFocus'
 import type { Language, TranslationStrings } from '../../i18n/translations'
 import type { UseIdentity } from '../../identity/useIdentity'
-import { describeFailure, type FailureMessage } from '../../versus/failureMessage'
+import { describeFailure, toFailure, type Failure } from '../../versus/failureMessage'
 import type { MatchesApi } from '../../versus/matchesClient'
 import type { VersusSocket } from '../../versus/socketClient'
 import RoomPlaceholder from '../versus/RoomPlaceholder'
@@ -21,12 +21,12 @@ interface ChallengePreviewProps {
   onHome: () => void
 }
 
-type Load = { name: 'loading' } | { name: 'ready'; preview: MatchPreview } | { name: 'failed'; failure: FailureMessage }
+type Load = { name: 'loading' } | { name: 'ready'; preview: MatchPreview } | { name: 'failed'; failure: Failure }
 
 /** `/r/:code`: what the link is, whether it can still be accepted, and the way into the room. */
 const ChallengePreview = ({ strings, language, code, matches, socket, identity, checkAvailability, onHome }: ChallengePreviewProps) => {
   const errors = strings.challenge.errors
-  const [load, setLoad] = useState<Load>(matches ? { name: 'loading' } : { name: 'failed', failure: { message: errors.unavailable, reload: false, retryable: false } })
+  const [load, setLoad] = useState<Load>(matches ? { name: 'loading' } : { name: 'failed', failure: { kind: 'unavailable' } })
   const [attempt, setAttempt] = useState(0)
   const [accepting, setAccepting] = useState(false)
   const headingRef = useScreenFocus(load.name)
@@ -37,8 +37,8 @@ const ChallengePreview = ({ strings, language, code, matches, socket, identity, 
     setLoad({ name: 'loading' })
     matches.preview(code, controller.signal).then(
       preview => setLoad({ name: 'ready', preview }),
-      (error: { kind?: string; client?: 'old' | 'new' }) => {
-        if (!controller.signal.aborted) setLoad({ name: 'failed', failure: describeFailure(errors, { kind: error.kind ?? 'server', client: error.client }) })
+      error => {
+        if (!controller.signal.aborted) setLoad({ name: 'failed', failure: toFailure(error) })
       },
     )
     return () => controller.abort()
@@ -55,6 +55,9 @@ const ChallengePreview = ({ strings, language, code, matches, socket, identity, 
   }
 
   const preview = load.name === 'ready' ? load.preview : null
+  const failure = load.name === 'failed' ? describeFailure(errors, load.failure) : null
+  // A seated player (creator, reserved guest, another device) must still be able to re-enter: the server authorizes the seat.
+  const canReturn = preview?.status === 'full' && identity.identity !== null
   const unavailable = preview && preview.status !== 'available' ? errors[preview.status] : null
 
   return (
@@ -63,9 +66,9 @@ const ChallengePreview = ({ strings, language, code, matches, socket, identity, 
         {strings.home.versus.title}
       </h2>
       {load.name === 'loading' && <p role='status'>{strings.challenge.previewLoading}</p>}
-      {load.name === 'failed' && (
+      {failure && (
         <p role='alert' className='banner' data-tone='danger'>
-          {load.failure.message}
+          {failure.message}
         </p>
       )}
       {preview && (
@@ -85,9 +88,14 @@ const ChallengePreview = ({ strings, language, code, matches, socket, identity, 
             {strings.challenge.accept}
           </button>
         )}
-        {load.name === 'failed' && matches && (load.failure.reload || load.failure.retryable) && (
-          <button type='button' className='primary' onClick={load.failure.reload ? () => window.location.reload() : () => setAttempt(n => n + 1)}>
-            {load.failure.reload ? errors.reload : errors.retry}
+        {canReturn && (
+          <button type='button' className='primary' onClick={() => setAccepting(true)}>
+            {strings.challenge.returnToRoom}
+          </button>
+        )}
+        {failure && matches && (failure.reload || failure.retryable) && (
+          <button type='button' className='primary' onClick={failure.reload ? () => window.location.reload() : () => setAttempt(n => n + 1)}>
+            {failure.reload ? errors.reload : errors.retry}
           </button>
         )}
         <button type='button' className='secondary' onClick={onHome}>

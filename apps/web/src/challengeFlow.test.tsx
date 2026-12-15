@@ -1,5 +1,5 @@
 import type { FeaturesResponse, MatchPreview } from '@memory-game/game'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
@@ -18,10 +18,12 @@ interface Setup {
   preview?: MatchPreview
   path?: string
   noApi?: boolean
+  /** Keep the history entry (a reload or a return to the page). */
+  keepHistory?: boolean
 }
 
-const setup = ({ session = null, features = { versus: true }, matches = {}, preview, path = '/', noApi }: Setup = {}) => {
-  window.history.replaceState(null, '', path)
+const setup = ({ session = null, features = { versus: true }, matches = {}, preview, path = '/', noApi, keepHistory }: Setup = {}) => {
+  if (!keepHistory) window.history.replaceState(null, '', path)
   const identityApi: IdentityApi = {
     getSession: vi.fn(async () => session),
     createGuest: vi.fn(async (nickname: string) => ({ id: 'u2', nickname, isGuest: true })),
@@ -46,6 +48,22 @@ const setup = ({ session = null, features = { versus: true }, matches = {}, prev
 }
 
 const createButton = () => screen.findByRole('button', { name: 'Crear reto' })
+type User = ReturnType<typeof userEvent.setup>
+/** Home card, then the explicit "Crear reto" on the create screen: nothing is created on mount. */
+const startCreate = async (user: User) => {
+  await user.click(await createButton())
+  await user.click(await createButton())
+}
+const ROOM_ID = '5f0a4f0e-3c1c-4d52-8d5f-0c8e9b1a2b3c'
+const roomView = (phase: 'waiting' | 'playing' = 'waiting') => ({
+  matchId: ROOM_ID, code: CODE, difficulty: 'medium', phase, cancelReason: null, forfeitCause: null, startBlockedReason: null,
+  board: Array.from({ length: 24 }, () => ({ state: 'down' })),
+  players: [
+    { seat: 0, nickname: 'Ana', isGuest: true, moves: 0, pairs: 0, connected: true },
+    ...(phase === 'waiting' ? [] : [{ seat: 1, nickname: 'Zorro', isGuest: true, moves: 0, pairs: 0, connected: true }]),
+  ],
+  turn: 0, you: 0, result: null, summary: null, deadlines: {}, rematch: { state: 'none' }, serverNow: '2026-12-15T12:00:00.000Z', version: 1,
+})
 
 beforeEach(() => {
   Object.defineProperty(navigator, 'share', { value: undefined, configurable: true })
@@ -101,7 +119,7 @@ describe('home modes', () => {
   it('uses the difficulty chosen on the home for the challenge', async () => {
     const { user, matchesApi } = setup({ session: ANA })
     await user.click(screen.getByRole('button', { name: 'Difícil' }))
-    await user.click(await createButton())
+    await startCreate(user)
     await waitFor(() => expect(matchesApi.create).toHaveBeenCalledWith('hard', expect.anything()))
   })
 })
@@ -109,7 +127,7 @@ describe('home modes', () => {
 describe('creating a challenge', () => {
   it('creates it with an existing session and shows the share screen with the API link, focused', async () => {
     const { user, matchesApi, identityApi } = setup({ session: ANA })
-    await user.click(await createButton())
+    await startCreate(user)
     const heading = await screen.findByRole('heading', { name: 'Tu reto está listo' })
     expect(matchesApi.create).toHaveBeenCalledWith('medium', expect.anything())
     expect(identityApi.createGuest).not.toHaveBeenCalled()
@@ -124,6 +142,8 @@ describe('creating a challenge', () => {
     expect(matchesApi.create).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Continuar' }))
     await waitFor(() => expect(identityApi.createGuest).toHaveBeenCalled())
+    expect(matchesApi.create).not.toHaveBeenCalled()
+    await user.click(await createButton())
     expect(await screen.findByRole('heading', { name: 'Tu reto está listo' })).toBeInTheDocument()
     expect(matchesApi.create).toHaveBeenCalledTimes(1)
   })
@@ -132,7 +152,7 @@ describe('creating a challenge', () => {
     const { user } = setup({ session: ANA })
     // user-event installs its own clipboard when it is set up, so spy on that one.
     const writeText = vi.spyOn(navigator.clipboard, 'writeText')
-    await user.click(await createButton())
+    await startCreate(user)
     await user.click(await screen.findByRole('button', { name: 'Copiar enlace' }))
     expect(writeText).toHaveBeenCalledWith(URL_OF_CODE)
     expect(await screen.findByText('Enlace copiado.')).toBeInTheDocument()
@@ -141,7 +161,7 @@ describe('creating a challenge', () => {
   it('falls back to selecting the link when the clipboard is not available', async () => {
     const { user } = setup({ session: ANA })
     Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
-    await user.click(await createButton())
+    await startCreate(user)
     await user.click(await screen.findByRole('button', { name: 'Copiar enlace' }))
     expect(await screen.findByText(/Selecciona el enlace y cópialo/)).toBeInTheDocument()
     expect(screen.getByLabelText('Enlace del reto')).toHaveFocus()
@@ -149,7 +169,7 @@ describe('creating a challenge', () => {
 
   it('offers WhatsApp and Telegram, and the native menu only when the browser has it', async () => {
     const { user } = setup({ session: ANA })
-    await user.click(await createButton())
+    await startCreate(user)
     const whatsapp = await screen.findByRole('link', { name: 'WhatsApp' })
     expect(whatsapp.getAttribute('href')).toContain('https://wa.me/?text=')
     expect(decodeURIComponent(whatsapp.getAttribute('href')!)).toContain(URL_OF_CODE)
@@ -161,14 +181,14 @@ describe('creating a challenge', () => {
     const share = vi.fn(async () => undefined)
     Object.defineProperty(navigator, 'share', { value: share, configurable: true })
     const { user } = setup({ session: ANA })
-    await user.click(await createButton())
+    await startCreate(user)
     await user.click(await screen.findByRole('button', { name: 'Compartir' }))
     expect(share).toHaveBeenCalledWith(expect.objectContaining({ url: URL_OF_CODE }))
   })
 
   it('cancels the challenge and goes back to the home with a confirmation', async () => {
     const { user, matchesApi } = setup({ session: ANA })
-    await user.click(await createButton())
+    await startCreate(user)
     await user.click(await screen.findByRole('button', { name: 'Cancelar reto' }))
     expect(matchesApi.cancel).toHaveBeenCalledWith(CODE)
     expect(await screen.findByRole('heading', { name: '¿Cómo quieres jugar?' })).toBeInTheDocument()
@@ -180,22 +200,23 @@ describe('creating a challenge', () => {
     [new MatchesError('quota-exceeded', { limit: { kind: 'active-matches', max: 1 } }), /partida en curso/],
     [new MatchesError('rate-limited', { limit: { kind: 'create-challenge', max: 5, windowSeconds: 60 }, retryAfterSeconds: 30 }), /muy rápido/],
     [new MatchesError('unauthorized'), /sesión venció/],
-    [new MatchesError('network'), /No pudimos conectar/],
+    [new MatchesError('network'), /no sabemos si tu reto se creó/],
     [new MatchesError('server'), /Algo falló/],
     [new MatchesError('version-unsupported', { client: 'old' }), /versión nueva, recarga/],
     [new MatchesError('version-unsupported', { client: 'new' }), /actualizando/],
   ])('translates a failed creation (%#) into an actionable message', async (error, message) => {
     const { user } = setup({ session: ANA, matches: { create: vi.fn(async () => { throw error }) } })
-    await user.click(await createButton())
+    await startCreate(user)
     expect(await screen.findByRole('alert')).toHaveTextContent(message)
-    expect(screen.getByRole('button', { name: error.kind === 'version-unsupported' && error.client === 'old' ? 'Recargar la página' : 'Reintentar' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: error.kind === 'version-unsupported' && error.client === 'old' ? 'Recargar la página' : 'Intentar de nuevo' })).toBeInTheDocument()
   })
 
   it('shows the messages in English', async () => {
     const { user } = setup({ session: ANA, matches: { create: vi.fn(async () => { throw new MatchesError('network') }) } })
     await user.click(screen.getByRole('button', { name: 'English' }))
     await user.click(await screen.findByRole('button', { name: 'Create challenge' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not connect/)
+    await user.click(await screen.findByRole('button', { name: 'Create challenge' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/don't know whether/)
   })
 })
 
@@ -246,7 +267,7 @@ describe('opening a challenge link', () => {
       .mockResolvedValue({ difficulty: 'hard', creatorNickname: 'Zorro', status: 'available', expiresAt: '2026-12-16T12:00:00.000Z' })
     const { user } = setup({ session: ANA, path, matches: { preview } })
     expect(await screen.findByRole('alert')).toHaveTextContent(/No pudimos conectar/)
-    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    await user.click(screen.getByRole('button', { name: 'Intentar de nuevo' }))
     expect(await screen.findByText(/Zorro te reta/)).toBeInTheDocument()
   })
 
@@ -258,13 +279,138 @@ describe('opening a challenge link', () => {
 
   it('goes back to the home from the browser history', async () => {
     const { user } = setup({ session: ANA })
-    await user.click(await createButton())
+    await startCreate(user)
     await screen.findByRole('heading', { name: 'Tu reto está listo' })
     act(() => {
       window.history.replaceState(null, '', '/')
       fireEvent(window, new PopStateEvent('popstate', { state: null }))
     })
     expect(await screen.findByRole('heading', { name: '¿Cómo quieres jugar?' })).toBeInTheDocument()
+  })
+})
+
+describe('a challenge is created only by an explicit action', () => {
+  it('does not create anything on arriving at the create screen', async () => {
+    const { user, matchesApi } = setup({ session: ANA })
+    await user.click(await createButton())
+    expect(await screen.findByRole('heading', { name: 'Reto 1 contra 1' })).toBeInTheDocument()
+    expect(matchesApi.create).not.toHaveBeenCalled()
+  })
+
+  it('restores the same challenge after a reload without creating another', async () => {
+    const first = setup({ session: ANA })
+    await startCreate(first.user)
+    await screen.findByRole('heading', { name: 'Tu reto está listo' })
+    cleanup()
+    const second = setup({ session: ANA, keepHistory: true })
+    expect(await screen.findByLabelText('Enlace del reto')).toHaveValue(URL_OF_CODE)
+    expect(first.matchesApi.create).toHaveBeenCalledTimes(1)
+    expect(second.matchesApi.create).not.toHaveBeenCalled()
+  })
+
+  it('goes back to the home and forward to the same challenge without another POST', async () => {
+    const { user, matchesApi } = setup({ session: ANA })
+    await startCreate(user)
+    await screen.findByRole('heading', { name: 'Tu reto está listo' })
+    act(() => window.history.back())
+    expect(await screen.findByRole('heading', { name: '¿Cómo quieres jugar?' })).toBeInTheDocument()
+    act(() => window.history.forward())
+    expect(await screen.findByLabelText('Enlace del reto')).toHaveValue(URL_OF_CODE)
+    expect(matchesApi.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('never retries a lost response by itself: it explains and waits for a manual retry', async () => {
+    const create = vi.fn().mockRejectedValueOnce(new MatchesError('network')).mockResolvedValue({ matchId: ROOM_ID, code: CODE, url: URL_OF_CODE, expiresAt: '2026-12-16T12:00:00.000Z' })
+    const { user } = setup({ session: ANA, matches: { create } })
+    await startCreate(user)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/no sabemos si tu reto se creó/)
+    expect(create).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: 'Intentar de nuevo' }))
+    expect(await screen.findByRole('heading', { name: 'Tu reto está listo' })).toBeInTheDocument()
+    expect(create).toHaveBeenCalledTimes(2)
+  })
+
+  it('translates a stored error again when the language changes', async () => {
+    const { user } = setup({ session: ANA, matches: { create: vi.fn(async () => { throw new MatchesError('server') }) } })
+    await startCreate(user)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Algo falló/)
+    await user.click(screen.getByRole('button', { name: 'English' }))
+    expect(screen.getByRole('alert')).toHaveTextContent(/Something went wrong/)
+  })
+})
+
+describe('the room entry', () => {
+  const path = `/r/${CODE}`
+  const joinWith = async (socket: FakeSocket, result: unknown) => {
+    act(() => socket.open())
+    await waitFor(() => expect(socket.emitsOf('room:join')).toHaveLength(1))
+    act(() => socket.emitsOf('room:join')[0]!.ack!(result))
+  }
+
+  it('lets a seated player re-enter a full challenge ("Volver a la sala")', async () => {
+    const { user, socket } = setup({ session: ANA, path, preview: { difficulty: 'easy', creatorNickname: 'Zorro', status: 'full', expiresAt: '2026-12-16T12:00:00.000Z' } })
+    expect(await screen.findByText(/ya tiene rival/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Volver a la sala' }))
+    expect(await screen.findByRole('heading', { name: 'Sala del reto' })).toBeInTheDocument()
+    await joinWith(socket, { ok: true, seat: 0 })
+    act(() => socket.serverEmit('room:state', roomView('playing')))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('does not offer "Volver a la sala" without an identity', async () => {
+    setup({ session: null, path, preview: { difficulty: 'easy', creatorNickname: 'Zorro', status: 'full', expiresAt: '2026-12-16T12:00:00.000Z' } })
+    expect(await screen.findByText(/ya tiene rival/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Volver a la sala' })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['full', /ya tiene rival/],
+    ['expired', /venció/],
+    ['cancelled', /canceló/],
+    ['not-found', /No encontramos/],
+  ])('shows the specific message when the join answers %s (a race after the preview)', async (error, message) => {
+    const { user, socket } = setup({ session: ANA, path })
+    await user.click(await screen.findByRole('button', { name: 'Aceptar reto' }))
+    await joinWith(socket, { ok: false, error })
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+  })
+
+  it('keeps the share panel and the cancel action while the creator waits in the room', async () => {
+    const { user, socket, matchesApi } = setup({ session: ANA })
+    await startCreate(user)
+    await user.click(await screen.findByRole('button', { name: 'Esperar en la sala' }))
+    await joinWith(socket, { ok: true, seat: 0 })
+    act(() => socket.serverEmit('room:state', roomView('waiting')))
+    expect(await screen.findByText('Esperando a tu rival…')).toBeInTheDocument()
+    expect(screen.getByLabelText('Enlace del reto')).toHaveValue(URL_OF_CODE)
+    await user.click(screen.getByRole('button', { name: 'Cancelar reto' }))
+    expect(matchesApi.cancel).toHaveBeenCalledWith(CODE)
+  })
+})
+
+describe('screen layout and focus', () => {
+  it('renders every screen inside the shared styled container', async () => {
+    const { user } = setup({ session: ANA })
+    expect(screen.getByRole('button', { name: 'Jugar solo' }).closest('[data-screen]')).not.toBeNull()
+    await user.click(await createButton())
+    expect(screen.getByRole('button', { name: 'Crear reto' }).closest('[data-screen]')).not.toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Crear reto' }))
+    expect((await screen.findByRole('button', { name: 'Copiar enlace' })).closest('[data-screen]')).not.toBeNull()
+  })
+
+  it('renders the preview and the room inside the shared container', async () => {
+    setup({ session: ANA, path: `/r/${CODE}` })
+    expect((await screen.findByRole('button', { name: 'Aceptar reto' })).closest('[data-screen]')).not.toBeNull()
+  })
+
+  it('moves focus to the heading when entering solo and on back/forward', async () => {
+    const { user } = setup({ session: ANA })
+    await user.click(screen.getByRole('button', { name: 'Jugar solo' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Solo' })).toHaveFocus())
+    act(() => window.history.back())
+    await waitFor(() => expect(screen.getByRole('heading', { name: '¿Cómo quieres jugar?' })).toHaveFocus())
+    act(() => window.history.forward())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Solo' })).toHaveFocus())
   })
 })
 

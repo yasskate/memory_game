@@ -1,6 +1,6 @@
 import styled from 'styled-components'
 import { secondaryButton, segmentedControl } from './controls'
-import { colors, radii, spacing, typography } from './tokens'
+import { colors, focus, radii, spacing, typography } from './tokens'
 
 export const AppContainer = styled.main`
   width: min(100%, 72rem);
@@ -74,6 +74,18 @@ export const AppContainer = styled.main`
 
   .back-home {
     ${secondaryButton}
+  }
+
+  .solo-nav h2 {
+    color: ${colors.text};
+    font-family: ${typography.display};
+    font-size: ${typography.size.subtitle};
+    font-weight: ${typography.weight.extrabold};
+
+    &:focus-visible {
+      outline: ${focus.width} solid ${focus.color};
+      outline-offset: ${focus.offset};
+    }
   }
 
   .solo-nav,

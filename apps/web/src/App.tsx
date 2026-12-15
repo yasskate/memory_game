@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import Board from './components/board/board'
 import BoardControllers from './components/board/boardControllers'
 import GameStats from './components/board/GameStats'
 import ChallengePreview from './components/challenge/ChallengePreview'
 import CreateChallenge from './components/challenge/CreateChallenge'
+import ShareScreen from './components/challenge/ShareScreen'
 import IdentityGate from './components/challenge/IdentityGate'
 import Home from './components/home/Home'
 import NicknameForm from './components/nicknameForm/NicknameForm'
@@ -16,6 +17,7 @@ import { createServices, type AppServices } from './services'
 import { translations, type Language, type TranslationStrings } from './i18n/translations'
 import { formatElapsed } from './utils/formatElapsed'
 import { AppContainer } from './styles/app'
+import { ScreenContainer } from './styles/screens'
 import { StatusLine } from './styles/gameControls'
 import { colors } from './styles/tokens'
 
@@ -54,10 +56,9 @@ function App({ services: injected }: AppProps) {
   const [services] = useState(() => injected ?? createServices())
   const { identityApi, matchesApi, socket } = services
   const identity = useIdentity(identityApi)
-  const [route, navigate] = useRoute()
+  const { route, navigate, replace, navigated } = useRoute()
   const [versusAvailable, setVersusAvailable] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  const navigatedRef = useRef(false)
   const {
     bestMoves,
     cards,
@@ -86,8 +87,9 @@ function App({ services: injected }: AppProps) {
 
   const checkAvailability = identityApi ? (nickname: string) => identityApi.checkAvailability(nickname) : undefined
 
+  const soloHeadingRef = useScreenFocus(route.name === 'solo', navigated)
+
   const go = (next: Route) => {
-    navigatedRef.current = true
     navigate(next)
   }
   const goHome = (message: string | null = null) => {
@@ -171,7 +173,7 @@ function App({ services: injected }: AppProps) {
           difficulties={strings.difficulties}
           difficulty={difficulty}
           versusAvailable={versusAvailable && matchesApi !== null}
-          focusHeading={navigatedRef.current}
+          focusHeading={navigated}
           notice={notice}
           onChangeDifficulty={changeDifficulty}
           onSolo={() => go({ name: 'solo' })}
@@ -180,46 +182,59 @@ function App({ services: injected }: AppProps) {
       )}
 
       {route.name === 'nickname' && (
-        <NicknameScreen
-          strings={strings}
-          language={language}
-          identity={identity}
-          onSaved={() => goHome()}
-        />
+        <ScreenContainer as='div'>
+          <NicknameScreen strings={strings} language={language} identity={identity} onSaved={() => goHome()} />
+        </ScreenContainer>
       )}
 
-      {route.name === 'create' &&
-        (matchesApi ? (
-          <IdentityGate strings={strings} language={language} identity={identity} checkAvailability={checkAvailability}>
-            {() => (
-              <CreateChallenge
-                strings={strings}
-                difficulty={difficulty}
-                matches={matchesApi}
-                socket={socket}
-                onExit={cancelled => goHome(cancelled ? strings.challenge.cancelled : null)}
-                onSessionLost={() => void identity.start()}
-              />
-            )}
-          </IdentityGate>
-        ) : null)}
+      {route.name === 'create' && (
+        <ScreenContainer as='div'>
+          {matchesApi ? (
+            <IdentityGate strings={strings} language={language} identity={identity} checkAvailability={checkAvailability}>
+              {() => (
+                <CreateChallenge
+                  strings={strings}
+                  difficulty={difficulty}
+                  matches={matchesApi}
+                  onCreated={challenge => replace({ name: 'share', challenge })}
+                  onExit={() => goHome()}
+                  onSessionLost={() => void identity.start()}
+                />
+              )}
+            </IdentityGate>
+          ) : null}
+        </ScreenContainer>
+      )}
+
+      {route.name === 'share' && (
+        <ScreenContainer as='div'>
+          {matchesApi ? (
+            <ShareScreen strings={strings} challenge={route.challenge} matches={matchesApi} socket={socket} onExit={cancelled => goHome(cancelled ? strings.challenge.cancelled : null)} />
+          ) : null}
+        </ScreenContainer>
+      )}
 
       {route.name === 'challenge' && (
-        <ChallengePreview
-          strings={strings}
-          language={language}
-          code={route.code}
-          matches={matchesApi}
-          socket={socket}
-          identity={identity}
-          checkAvailability={checkAvailability}
-          onHome={() => goHome()}
-        />
+        <ScreenContainer as='div'>
+          <ChallengePreview
+            strings={strings}
+            language={language}
+            code={route.code}
+            matches={matchesApi}
+            socket={socket}
+            identity={identity}
+            checkAvailability={checkAvailability}
+            onHome={() => goHome()}
+          />
+        </ScreenContainer>
       )}
 
       {route.name === 'solo' && (
         <>
           <div className='solo-nav'>
+            <h2 ref={soloHeadingRef} tabIndex={-1}>
+              {strings.home.solo.title}
+            </h2>
             <button type='button' className='back-home' onClick={() => goHome()}>
               {strings.home.backHome}
             </button>

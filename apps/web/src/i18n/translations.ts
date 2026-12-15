@@ -45,6 +45,8 @@ export interface ChallengeErrorStrings {
   versionNew: string
   reload: string
   retry: string
+  /** A lost response on creation: the challenge may exist. */
+  createUncertain: string
 }
 
 export interface HomeStrings {
@@ -60,6 +62,9 @@ export interface HomeStrings {
 }
 
 export interface ChallengeStrings {
+  createIntro: (difficulty: string) => string
+  create: string
+  returnToRoom: string
   creating: string
   shareTitle: string
   shareHint: (difficulty: string) => string
@@ -201,6 +206,9 @@ export const translations: Record<Language, TranslationStrings> = {
       loading: 'Cargando…',
     },
     challenge: {
+      createIntro: difficulty => `Nivel ${difficulty}. Se creará un enlace para compartir.`,
+      create: 'Crear reto',
+      returnToRoom: 'Volver a la sala',
       creating: 'Creando tu reto…',
       shareTitle: 'Tu reto está listo',
       shareHint: difficulty => `Nivel ${difficulty}. Comparte el enlace: vence en 24 horas.`,
@@ -241,7 +249,8 @@ export const translations: Record<Language, TranslationStrings> = {
         versionOld: 'Hay una versión nueva, recarga la página.',
         versionNew: 'Estamos actualizando, intenta en un minuto.',
         reload: 'Recargar la página',
-        retry: 'Reintentar',
+        retry: 'Intentar de nuevo',
+        createUncertain: 'No pudimos conectar y no sabemos si tu reto se creó. Inténtalo de nuevo; si quedó uno repetido, puedes cancelarlo después.',
       },
     },
   },
@@ -320,6 +329,9 @@ export const translations: Record<Language, TranslationStrings> = {
       loading: 'Loading…',
     },
     challenge: {
+      createIntro: difficulty => `${difficulty} level. A link to share will be created.`,
+      create: 'Create challenge',
+      returnToRoom: 'Back to the room',
       creating: 'Creating your challenge…',
       shareTitle: 'Your challenge is ready',
       shareHint: difficulty => `${difficulty} level. Share the link: it expires in 24 hours.`,
@@ -361,6 +373,7 @@ export const translations: Record<Language, TranslationStrings> = {
         versionNew: "We're updating, try again in a minute.",
         reload: 'Reload the page',
         retry: 'Try again',
+        createUncertain: "We couldn't connect and don't know whether your challenge was created. Try again; if a duplicate remains, you can cancel it later.",
       },
     },
   },
