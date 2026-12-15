@@ -1,4 +1,4 @@
-import { act, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MATCH_ID, mountRoom, NEXT_ID, OFFER_ID, roomView, SERVER_NOW } from './test/versusRoom'
@@ -98,6 +98,49 @@ describe('room states', () => {
     ] }))
     expect(screen.getByText('El retador salió de la sala. Esperemos 1 minuto a ver si tiene el valor de enfrentarte')).toBeInTheDocument()
     expect(container.querySelector('[data-countdown]')).toHaveTextContent('60')
+  })
+
+  describe('when the absent challenger minute is over', () => {
+    const absent = (waitingEndsAt: string) =>
+      roomView({ phase: 'waiting', you: 1, deadlines: { absentSeat: 0, waitingEndsAt }, players: [
+        { seat: 0, nickname: 'Ana', isGuest: true, moves: 0, pairs: 0, connected: false },
+        { seat: 1, nickname: 'Zorro', isGuest: true, moves: 0, pairs: 0, connected: true },
+      ] })
+    const fakeClock = () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+      vi.setSystemTime(Date.parse(SERVER_NOW))
+    }
+    const endsAt = new Date(Date.parse(SERVER_NOW) + 60_000).toISOString()
+
+    it('offers to keep waiting or create my own challenge only at zero, and "Seguir esperando" dismisses the prompt', async () => {
+      fakeClock()
+      await mountRoom('es', absent(endsAt))
+      expect(screen.queryByRole('button', { name: 'Seguir esperando' })).not.toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(60_000))
+      expect(screen.getByText(/El retador no volvió/)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Seguir esperando' }))
+      expect(screen.queryByRole('button', { name: 'Seguir esperando' })).not.toBeInTheDocument()
+      expect(screen.getByText('Esperando a tu rival…')).toBeInTheDocument()
+    })
+
+    it('creates my own challenge through the callback, and shows its failure instead of leaving', async () => {
+      fakeClock()
+      const onCreateOwnChallenge = vi.fn().mockRejectedValueOnce({ kind: 'network' }).mockResolvedValue(undefined)
+      await mountRoom('es', absent(endsAt), undefined, { onCreateOwnChallenge })
+      act(() => vi.advanceTimersByTime(60_000))
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Crear mi propio reto' })))
+      expect(screen.getByRole('alert')).toHaveTextContent(/conectar/)
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Crear mi propio reto' })))
+      expect(onCreateOwnChallenge).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not offer creating a challenge when the screen has no way to do it', async () => {
+      fakeClock()
+      await mountRoom('en', absent(endsAt))
+      act(() => vi.advanceTimersByTime(60_000))
+      expect(screen.getByRole('button', { name: 'Keep waiting' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Create my own challenge' })).not.toBeInTheDocument()
+    })
   })
 
   it('tells the creator the rival left before the start', async () => {

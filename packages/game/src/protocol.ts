@@ -53,7 +53,7 @@ export const boardCardViewSchema = z.discriminatedUnion('state', [
   // Unknown keys are stripped (additive changes, ADR-0014), but a face on a hidden card is an error.
   z.object({ state: z.literal('down'), pairId: z.never().optional() }),
   z.object({ state: z.literal('up'), pairId: z.number().int().positive() }),
-  z.object({ state: z.literal('matched'), pairId: z.number().int().positive() }),
+  z.object({ state: z.literal('matched'), pairId: z.number().int().positive(), by: seatSchema }),
 ]) satisfies z.ZodType<BoardCardView>
 
 export const versusResultSchema = z.discriminatedUnion('kind', [

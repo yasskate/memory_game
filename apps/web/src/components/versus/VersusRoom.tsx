@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { useMatchOwners } from '../../hooks/useMatchOwners'
 import { useRoomAnnouncements } from '../../hooks/useRoomAnnouncements'
 import { useScreenFocus } from '../../hooks/useScreenFocus'
 import { useServerNow } from '../../hooks/useServerNow'
 import { useVersusGame } from '../../hooks/useVersusGame'
 import type { TranslationStrings } from '../../i18n/translations'
 import { RoomLayout } from '../../styles/versus'
-import { describeFailure, fromVersusFailure, type Failure } from '../../versus/failureMessage'
+import { describeFailure, fromVersusFailure, toFailure, type Failure } from '../../versus/failureMessage'
 import type { VersusSocket } from '../../versus/socketClient'
 import ResultPanel from './ResultPanel'
 import { isActivePhase, nicknameOf, pickCountdown, secondsUntil } from './roomLogic'
@@ -23,6 +22,11 @@ interface VersusRoomProps {
    * after a failed join and while the room waits, and goes away once the room reports another phase.
    */
   waitingExtras?: ReactNode
+  /**
+   * Offered to a guest whose absent challenger did not come back: frees the reservation and goes to the
+   * create screen. Rejects when it cannot, and the room stays. Without it only "keep waiting" is offered.
+   */
+  onCreateOwnChallenge?: () => Promise<void>
 }
 
 /**
@@ -30,19 +34,21 @@ interface VersusRoomProps {
  * scoreboard, pause, result and rematch). Failures are kept as data and translated at render, so a language
  * switch updates them. Time comes from absolute server deadlines and `clockSkewMs`.
  */
-const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras }: VersusRoomProps) => {
+const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, onCreateOwnChallenge }: VersusRoomProps) => {
   const t = strings.versus
   const versus = useVersusGame({ socket })
   const [joinFailure, setJoinFailure] = useState<Failure | null>(null)
   const [rematchFailure, setRematchFailure] = useState<Failure | null>(null)
   const [rematchBusy, setRematchBusy] = useState(false)
+  const [createFailure, setCreateFailure] = useState<Failure | null>(null)
+  /** `endsAt` of the absent-challenger minute whose prompt the player dismissed. */
+  const [keptWaitingFor, setKeptWaitingFor] = useState<number | null>(null)
   const [attempt, setAttempt] = useState(0)
   const { join, leave, flip, requestRematch, respondRematch, room, connection } = versus
   const headingRef = useScreenFocus()
   const resultRef = useScreenFocus<HTMLHeadingElement>(room?.phase === 'finished')
   const boardRef = useRef<HTMLElement>(null)
   const lostConnection = useRef(false)
-  const owners = useMatchOwners(room)
 
   useEffect(() => {
     setJoinFailure(null)
@@ -64,7 +70,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras }: VersusRoo
     room,
     t,
     cardNames: strings.cardNames,
-    countdown: countdown && seconds !== null ? { key: `${countdown.kind}:${countdown.endsAt}`, seconds } : null,
+    countdown: countdown && seconds !== null ? { key: `${countdown.kind}:${countdown.endsAt}`, kind: countdown.kind, seconds } : null,
     reconnecting,
   })
 
@@ -77,13 +83,20 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras }: VersusRoo
     }
   }, [connection, room])
 
-  const failure = versus.error ? describeFailure(strings.challenge.errors, fromVersusFailure(versus.error)) : joinFailure ? describeFailure(strings.challenge.errors, joinFailure) : null
+  const shownFailure = versus.error ? fromVersusFailure(versus.error) : (joinFailure ?? createFailure)
+  const failure = shownFailure ? describeFailure(strings.challenge.errors, shownFailure) : null
+  const challengerGone = countdown?.kind === 'challenger' && seconds === 0 && keptWaitingFor !== countdown.endsAt
   const replaced = versus.error?.kind === 'replaced'
   const canFlip = versus.myTurn && connection === 'connected' && !replaced && versus.pendingFlip === null
 
   const leaveRoom = () => {
     leave()
     onLeave()
+  }
+
+  const createOwn = () => {
+    setCreateFailure(null)
+    onCreateOwnChallenge?.().catch(error => setCreateFailure(toFailure(error)))
   }
 
   const command = (run: () => ReturnType<typeof requestRematch>) => {
@@ -112,7 +125,9 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras }: VersusRoo
   else if (room.phase === 'waiting') {
     const rival = room.players.find(player => player.seat !== room.you)
     status =
-      countdown?.kind === 'challenger' ? inline(t.challengerAbsent, true)
+      challengerGone ? inline(t.challengerStillAway)
+      : countdown?.kind === 'challenger' && seconds === 0 ? inline(strings.challenge.roomWaiting)
+      : countdown?.kind === 'challenger' ? inline(t.challengerAbsent, true)
       : rival && !rival.connected ? inline(t.rivalLeft)
       : inline(strings.challenge.roomWaiting)
     if (room.startBlockedReason) alert = t.catalogInsufficient
@@ -159,6 +174,18 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras }: VersusRoo
               {strings.challenge.errors.reload}
             </button>
           )}
+          {challengerGone && (
+            <>
+              <button type='button' className='primary' onClick={() => setKeptWaitingFor(countdown.endsAt)}>
+                {t.keepWaiting}
+              </button>
+              {onCreateOwnChallenge && (
+                <button type='button' className='secondary' onClick={createOwn}>
+                  {t.createOwn}
+                </button>
+              )}
+            </>
+          )}
           {failure?.retryable && !failure.reload && (
             <button type='button' className='primary' onClick={() => setAttempt(n => n + 1)}>
               {strings.challenge.errors.retry}
@@ -188,7 +215,6 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras }: VersusRoo
           difficulty={room.difficulty}
           t={t}
           cardNames={strings.cardNames}
-          owners={owners}
           canFlip={canFlip}
           boardRef={boardRef}
           onFlip={index => void flip(index)}

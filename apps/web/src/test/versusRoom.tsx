@@ -1,4 +1,5 @@
 import { vi } from 'vitest'
+import type { ComponentProps } from 'react'
 import { act, render } from '@testing-library/react'
 import type { RoomView } from '@memory-game/game'
 import VersusRoom from '../components/versus/VersusRoom'
@@ -27,10 +28,15 @@ export const roomView = (overrides: Partial<RoomView> = {}): RoomView => ({
 export const withCards = (cards: Record<number, RoomView['board'][number]>, base = roomView().board) =>
   base.map((card, index) => cards[index] ?? card)
 
-export const mountRoom = async (language: Language = 'es', view: RoomView | null = roomView(), socket = new FakeSocket()) => {
+export const mountRoom = async (
+  language: Language = 'es',
+  view: RoomView | null = roomView(),
+  socket = new FakeSocket(),
+  props: Partial<ComponentProps<typeof VersusRoom>> = {},
+) => {
   socket.open()
   const onLeave = vi.fn()
-  const utils = render(<VersusRoom strings={translations[language]} code={CODE} socket={socket} onLeave={onLeave} />)
+  const utils = render(<VersusRoom strings={translations[language]} code={CODE} socket={socket} onLeave={onLeave} {...props} />)
   await act(async () => {})
   socket.emitsOf('room:join')[0]?.ack?.({ ok: true, seat: 0 })
   await act(async () => {})

@@ -6,7 +6,7 @@ import { translations } from './i18n/translations'
 import { MATCH_ID, mountRoom, roomView, withCards } from './test/versusRoom'
 
 const card = (n: number) => screen.getByRole('button', { name: new RegExp(`^(Carta|Card) ${n}[,:]`) })
-const pair = (pairId: number) => ({ state: 'matched' as const, pairId })
+const pair = (pairId: number, by: 0 | 1) => ({ state: 'matched' as const, pairId, by })
 
 describe('the 1v1 board', () => {
   it('labels hidden cards by position and carries no face information', async () => {
@@ -43,19 +43,21 @@ describe('the 1v1 board', () => {
     expect(within(mine).getByText(/3 movimientos/)).toBeInTheDocument()
   })
 
-  it('colors a matched pair by whoever found it, and says so in the label', async () => {
-    const players = (a: number, b: number): RoomView['players'] => [
-      { seat: 0, nickname: 'Ana', isGuest: true, moves: a, pairs: a, connected: true },
-      { seat: 1, nickname: 'Zorro', isGuest: true, moves: b, pairs: b, connected: true },
+  it('colors each matched pair by the seat the server says found it, even on a first view after missed updates', async () => {
+    const players: RoomView['players'] = [
+      { seat: 0, nickname: 'Ana', isGuest: true, moves: 1, pairs: 1, connected: true },
+      { seat: 1, nickname: 'Zorro', isGuest: true, moves: 2, pairs: 2, connected: true },
     ]
-    const { push } = await mountRoom('es', roomView())
-    push(roomView({ version: 2, players: players(1, 0), board: withCards({ 0: pair(4), 5: pair(4) }) }))
+    // Reload: the very first view already has pairs of both players.
+    const { push } = await mountRoom('es', roomView({ players, board: withCards({ 0: pair(4, 0), 5: pair(4, 0), 2: pair(7, 1), 9: pair(7, 1), 3: pair(8, 1), 4: pair(8, 1) }) }))
     expect(card(1)).toHaveAttribute('data-owner', 'you')
     expect(card(1)).toHaveAccessibleName('Carta 1: Zorro, pareja de Ana')
-    push(roomView({ version: 3, turn: 1, players: players(1, 1), board: withCards({ 0: pair(4), 5: pair(4), 2: pair(7), 9: pair(7) }) }))
     expect(card(3)).toHaveAttribute('data-owner', 'rival')
     expect(card(3)).toHaveAccessibleName('Carta 3: Foca, pareja de Zorro')
-    expect(card(1)).toHaveAttribute('data-owner', 'you') // earlier ownership is kept
+    // Several pairs found by both players between two views.
+    push(roomView({ version: 2, players, board: withCards({ 0: pair(4, 0), 5: pair(4, 0), 2: pair(7, 1), 9: pair(7, 1), 3: pair(8, 1), 4: pair(8, 1), 6: pair(9, 0), 7: pair(9, 0) }) }))
+    expect(card(7)).toHaveAttribute('data-owner', 'you')
+    expect(card(4)).toHaveAttribute('data-owner', 'rival')
   })
 
   it('marks the two face-up cards of a failed pair while the room resolves it', async () => {

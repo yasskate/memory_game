@@ -227,6 +227,7 @@ function App({ services: injected }: AppProps) {
             identity={identity}
             checkAvailability={checkAvailability}
             onHome={() => goHome()}
+            onCreateOwn={() => go({ name: 'create' })}
           />
         </ScreenContainer>
       )}

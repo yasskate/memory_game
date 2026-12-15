@@ -90,6 +90,9 @@ export interface VersusStrings {
   secondsLeft: (seconds: number) => string
   seconds: (seconds: number) => string
   challengerAbsent: string
+  challengerStillAway: string
+  keepWaiting: string
+  createOwn: string
   rivalLeft: string
   inactivityYou: string
   inactivityOther: (nickname: string) => string
@@ -283,6 +286,9 @@ export const translations: Record<Language, TranslationStrings> = {
       secondsLeft: s => (s === 0 ? 'Se acabó el plazo.' : `Quedan ${s} segundos.`),
       seconds: s => `${s} s`,
       challengerAbsent: 'El retador salió de la sala. Esperemos 1 minuto a ver si tiene el valor de enfrentarte',
+      challengerStillAway: 'El retador no volvió. Puedes seguir esperando (el reto vence a las 24 horas) o crear tu propio reto.',
+      keepWaiting: 'Seguir esperando',
+      createOwn: 'Crear mi propio reto',
       rivalLeft: 'Tu rival salió de la sala. La partida empieza en cuanto vuelva.',
       inactivityYou: 'Llevas un rato sin jugar. Voltea una carta o perderás por abandono.',
       inactivityOther: nickname => `${nickname} lleva un rato sin jugar. Si no juega a tiempo, perderá por abandono.`,
@@ -467,6 +473,9 @@ export const translations: Record<Language, TranslationStrings> = {
       secondsLeft: s => (s === 0 ? "Time's up." : `${s} seconds left.`),
       seconds: s => `${s} s`,
       challengerAbsent: "The challenger left the room. Let's wait 1 minute to see if they have the guts to face you",
+      challengerStillAway: "The challenger didn't come back. You can keep waiting (the challenge lasts 24 hours) or create your own challenge.",
+      keepWaiting: 'Keep waiting',
+      createOwn: 'Create my own challenge',
       rivalLeft: 'Your opponent left the room. The match starts as soon as they return.',
       inactivityYou: "You haven't played for a while. Flip a card or you will forfeit.",
       inactivityOther: nickname => `${nickname} hasn't played for a while. If they don't play in time, they forfeit.`,

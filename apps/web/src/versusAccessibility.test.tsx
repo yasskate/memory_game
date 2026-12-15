@@ -1,4 +1,5 @@
-import { act, screen } from '@testing-library/react'
+import type { RoomView } from '@memory-game/game'
+import { act, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { liveRegion, mountRoom, roomView, SERVER_NOW, withCards } from './test/versusRoom'
@@ -14,10 +15,13 @@ describe('announcements', () => {
     expect(container.querySelectorAll('[aria-live]')).toHaveLength(1)
     expect(live).toHaveTextContent('Tu turno')
     push(roomView({ version: 2, board: withCards({ 3: { state: 'up', pairId: 4 } }) }))
-    expect(live).toHaveTextContent('Ana volteó la carta 4: Zorro')
+    expect(live).not.toHaveTextContent('volteó') // my own flip: the focused card already says it
     push(roomView({ version: 3, turn: 1 }))
     expect(live).toHaveTextContent('Turno de Zorro')
-    push(roomView({ version: 4, turn: 1, phase: 'paused', deadlines: { absentSeat: 1, graceEndsAt: at(60) }, players: [
+    push(roomView({ version: 4, turn: 1, board: withCards({ 5: { state: 'up', pairId: 7 } }) }))
+    expect(live).toHaveTextContent('Zorro volteó la carta 6: Foca')
+    push(roomView({ version: 5, turn: 1 }))
+    push(roomView({ version: 6, turn: 1, phase: 'paused', deadlines: { absentSeat: 1, graceEndsAt: at(60) }, players: [
       { seat: 0, nickname: 'Ana', isGuest: true, moves: 0, pairs: 0, connected: true },
       { seat: 1, nickname: 'Zorro', isGuest: true, moves: 0, pairs: 0, connected: false },
     ] }))
@@ -27,7 +31,7 @@ describe('announcements', () => {
   it('announces a found pair and the result, in English too', async () => {
     const { container, push } = await mountRoom('en', roomView())
     push(roomView({
-      version: 2, board: withCards({ 0: { state: 'matched', pairId: 4 }, 1: { state: 'matched', pairId: 4 } }),
+      version: 2, board: withCards({ 0: { state: 'matched', pairId: 4, by: 0 }, 1: { state: 'matched', pairId: 4, by: 0 } }),
       players: [
         { seat: 0, nickname: 'Ana', isGuest: true, moves: 1, pairs: 1, connected: true },
         { seat: 1, nickname: 'Zorro', isGuest: true, moves: 0, pairs: 0, connected: true },
@@ -68,6 +72,39 @@ describe('announcements', () => {
   })
 })
 
+describe('announcements after mount', () => {
+  const opponentWithWarning = { inactivityWarningAt: at(-1), inactivityForfeitAt: at(60) }
+
+  it('announces the inactivity warning when it begins', async () => {
+    const { container, push } = await mountRoom('es', roomView({ turn: 1 }))
+    push(roomView({ version: 2, turn: 1, deadlines: opponentWithWarning }))
+    expect(liveRegion(container)).toHaveTextContent('Zorro lleva un rato sin jugar')
+  })
+
+  it('announces a rematch offer and each later rematch state when it begins', async () => {
+    const finished = (version: number, rematch: RoomView['rematch'], deadlines = {}) =>
+      roomView({ version, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1000, totalMoves: 2 }, rematch, deadlines })
+    const { container, push } = await mountRoom('es', finished(1, { state: 'none' }))
+    const live = liveRegion(container)
+    push(finished(2, { state: 'offered', offeredBy: 1, offerId: '9c2d4f0e-3c1c-4d52-8d5f-0c8e9b1a2b3e' }, { rematchExpiresAt: at(30) }))
+    expect(live).toHaveTextContent('Zorro quiere la revancha.')
+    push(finished(3, { state: 'expired' }))
+    expect(live).toHaveTextContent('La oferta de revancha venció.')
+    push(finished(4, { state: 'cancelled' }))
+    expect(live).toHaveTextContent('La revancha se canceló porque alguien salió.')
+  })
+
+  it('announces my own rematch offer as waiting, and a rejection', async () => {
+    const finished = (version: number, rematch: RoomView['rematch'], deadlines = {}) =>
+      roomView({ version, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1000, totalMoves: 2 }, rematch, deadlines })
+    const { container, push } = await mountRoom('en', finished(1, { state: 'none' }))
+    push(finished(2, { state: 'offered', offeredBy: 0, offerId: '9c2d4f0e-3c1c-4d52-8d5f-0c8e9b1a2b3e' }, { rematchExpiresAt: at(30) }))
+    expect(liveRegion(container)).toHaveTextContent('Waiting for your opponent to answer')
+    push(finished(3, { state: 'rejected' }))
+    expect(liveRegion(container)).toHaveTextContent('The rematch was declined.')
+  })
+})
+
 describe('focus and keyboard', () => {
   it('moves focus to the result when the match ends', async () => {
     const { push } = await mountRoom('es', roomView())
@@ -99,9 +136,9 @@ describe('focus and keyboard', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     vi.setSystemTime(Date.parse(SERVER_NOW))
     const deadlines = { inactivityWarningAt: at(-1), inactivityForfeitAt: at(60) }
-    await mountRoom('es', roomView({ turn: 1, deadlines }))
-    expect(screen.getByText(/Zorro lleva un rato sin jugar/)).toBeInTheDocument()
-    await mountRoom('es', roomView({ turn: 0, deadlines }))
-    expect(screen.getByText(/Llevas un rato sin jugar/)).toBeInTheDocument()
+    const other = await mountRoom('es', roomView({ turn: 1, deadlines }))
+    expect(within(other.container.querySelector<HTMLElement>('.panel')!).getByText(/Zorro lleva un rato sin jugar/)).toBeInTheDocument()
+    const mine = await mountRoom('es', roomView({ turn: 0, deadlines }))
+    expect(within(mine.container.querySelector<HTMLElement>('.panel')!).getByText(/Llevas un rato sin jugar/)).toBeInTheDocument()
   })
 })

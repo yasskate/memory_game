@@ -11,8 +11,6 @@ interface VersusBoardProps {
   difficulty: Difficulty
   t: VersusStrings
   cardNames: Record<number, string>
-  /** Seat of whoever found each matched card, by index. */
-  owners: ReadonlyMap<number, number>
   /** It is my turn, the connection is up and no flip is in flight. */
   canFlip: boolean
   boardRef: Ref<HTMLElement>
@@ -23,7 +21,7 @@ interface VersusBoardProps {
  * Renders `BoardCardView` as the server sent it. A face-down card has no `pairId` here, so there is nothing
  * to look up or leak: only revealed and matched cards get a name and an image.
  */
-const VersusBoard = ({ room, difficulty, t, cardNames, owners, canFlip, boardRef, onFlip }: VersusBoardProps) => (
+const VersusBoard = ({ room, difficulty, t, cardNames, canFlip, boardRef, onFlip }: VersusBoardProps) => (
   <BoardContainer ref={boardRef} tabIndex={-1} aria-label={t.boardLabel}>
     <div className='deck-wrapper' data-difficulty={difficulty}>
       {room.board.map((card, index) => {
@@ -32,7 +30,8 @@ const VersusBoard = ({ room, difficulty, t, cardNames, owners, canFlip, boardRef
           return <CardView key={index} label={t.hiddenCard(position)} state='hidden' ariaDisabled={!canFlip} onClick={() => canFlip && onFlip(index)} />
         }
         const name = cardNames[card.pairId] ?? ''
-        const seat = card.state === 'matched' ? owners.get(index) : undefined
+        // The server says who found a matched pair, so a client that missed updates colors it right.
+        const seat = card.state === 'matched' ? card.by : undefined
         const finder = seat === undefined ? null : nicknameOf(room, seat)
         return (
           <CardView

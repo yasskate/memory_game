@@ -17,6 +17,8 @@ export type VersusResult =
 
 export interface VersusState {
   cards: GameCard[]
+  /** Per deck index, the seat that found the pair; `null` while the card is not matched. */
+  matchedBy: (Seat | null)[]
   /** Deck indices flipped during the current turn. */
   selected: number[]
   players: [PlayerScore, PlayerScore]
@@ -37,6 +39,7 @@ export const otherSeat = (seat: Seat): Seat => (seat === 0 ? 1 : 0)
 /** The deck and the first turn come from the caller, so the reducer never calls `Math.random`. */
 export const createVersusGame = (cards: GameCard[], firstTurn: Seat): VersusState => ({
   cards: cards.map(card => ({ ...card, isFaceUp: false, isMatched: false })),
+  matchedBy: cards.map(() => null),
   selected: [],
   players: [
     { moves: 0, pairs: 0 },
@@ -82,15 +85,17 @@ const flip = (state: VersusState, seat: Seat, cardIndex: number): VersusState =>
 
   const matchedCards = cards.map((current, index) => (selected.includes(index) ? { ...current, isMatched: true } : current))
   const scoredPlayers = updatePlayer(players, seat, score => ({ ...score, pairs: score.pairs + 1 }))
+  const matchedBy = state.matchedBy.map((finder, index) => (selected.includes(index) ? seat : finder))
 
   // A match keeps the turn with the same player.
   if (!matchedCards.every(current => current.isMatched)) {
-    return { ...state, cards: matchedCards, selected: [], players: scoredPlayers }
+    return { ...state, cards: matchedCards, matchedBy, selected: [], players: scoredPlayers }
   }
 
   return {
     ...state,
     cards: matchedCards,
+    matchedBy,
     selected: [],
     players: scoredPlayers,
     status: 'finished',
@@ -131,11 +136,15 @@ export const versusReducer = (state: VersusState, action: VersusAction): VersusS
  * What a player may see of a card. A face-down card carries no `pairId`, so the
  * board sent to clients never reveals where the pairs are.
  */
-export type BoardCardView = { state: 'down'; pairId?: never } | { state: 'up' | 'matched'; pairId: number }
+export type BoardCardView =
+  | { state: 'down'; pairId?: never }
+  | { state: 'up'; pairId: number }
+  /** `by` is the seat that found the pair, so a client that missed updates still colors it right. */
+  | { state: 'matched'; pairId: number; by: Seat }
 
-export const toBoardView = (cards: readonly GameCard[]): BoardCardView[] =>
-  cards.map(card => {
-    if (card.isMatched) return { state: 'matched', pairId: card.pairId }
+export const toBoardView = ({ cards, matchedBy }: Pick<VersusState, 'cards' | 'matchedBy'>): BoardCardView[] =>
+  cards.map((card, index) => {
+    if (card.isMatched) return { state: 'matched', pairId: card.pairId, by: matchedBy[index] ?? 0 }
     if (card.isFaceUp) return { state: 'up', pairId: card.pairId }
     return { state: 'down' }
   })
