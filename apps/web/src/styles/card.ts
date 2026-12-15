@@ -24,7 +24,10 @@ export const CardContainer = styled.div`
       transform: translateY(-0.15rem);
     }
 
-    &:hover:not(:disabled) .card-face {
+    /* Gold accent on the cover for hover and keyboard focus; the global 3px text-color
+       outline from global.ts stays on top, so focus remains distinguishable from the border. */
+    &:hover:not(:disabled) .card-face--back,
+    &:focus-visible .card-face--back {
       border-color: ${colors.accent};
     }
 
@@ -32,8 +35,23 @@ export const CardContainer = styled.div`
       cursor: default;
     }
 
-    &:disabled .card-image {
+    /* Plain disabled cards (board resolving) dim slightly; matched and mismatch keep full contrast
+       so their state border stays readable. */
+    &:disabled:not([data-state='matched']):not([data-state='mismatch']) .card-image {
       opacity: 0.85;
+    }
+
+    /* State borders live on the visible front face, so they show during and after the flip. */
+    &[data-state='matched'] .card-face--front {
+      border-color: ${colors.success};
+    }
+
+    &[data-state='mismatch'] .card-face--front {
+      border-color: ${colors.danger};
+    }
+
+    &[data-state='mismatch'] {
+      animation: card-shake ${motion.shake} ease-in-out;
     }
   }
 
@@ -75,10 +93,36 @@ export const CardContainer = styled.div`
     transition: opacity ${motion.fast} ease;
   }
 
+  @keyframes card-shake {
+    0%,
+    100% {
+      transform: translateX(0);
+    }
+    20% {
+      transform: translateX(-4px);
+    }
+    40% {
+      transform: translateX(4px);
+    }
+    60% {
+      transform: translateX(-3px);
+    }
+    80% {
+      transform: translateX(3px);
+    }
+  }
+
+  /* Final states stay visible (borders are static); only motion is removed. */
   @media (prefers-reduced-motion: reduce) {
     .card-button,
-    .card-inner {
+    .card-inner,
+    .card-face,
+    .card-image {
       transition: none;
+    }
+
+    .card-button[data-state='mismatch'] {
+      animation: none;
     }
   }
 `

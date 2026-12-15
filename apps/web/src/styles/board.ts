@@ -9,7 +9,7 @@ export const BoardContainer = styled.section`
 
   .deck-wrapper {
     display: grid;
-    gap: clamp(0.4rem, 1.4vw, 0.9rem);
+    gap: ${spacing[2]};
     /* Phones and tablets use four columns at every difficulty; cards scale with the viewport.
        On a 375px phone each card is about 73 x 97px, above the 44px touch target minimum. */
     grid-template-columns: repeat(4, minmax(0, 1fr));
