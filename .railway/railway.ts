@@ -77,7 +77,8 @@ export default defineRailway((ctx) => {
     build,
     start: "node dist/cleanup.js",
     replicas: { [REGION]: 1 },
-    deploy: { cronSchedule: "0 9 * * *" }, // UTC
+    // NEVER: a cron run that fails is not retried; the next run is the next day (Railway sets this for crons).
+    deploy: { cronSchedule: "0 9 * * *", restartPolicyType: "NEVER" }, // UTC
     env: {
       DATABASE_URL: Postgres.env.DATABASE_URL,
       LOG_LEVEL: "info",
