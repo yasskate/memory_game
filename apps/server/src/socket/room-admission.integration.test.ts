@@ -389,4 +389,57 @@ describe('review round 1', () => {
     expect(typeof entry.connectionId).toBe('string')
     expect(lines.join('')).not.toContain('SECRETCODE')
   })
+
+  it('a state built before a newer one commits never carries a higher version', async () => {
+    const server = await boot()
+    const [creator, other] = [await guest(server, 'Cris'), await guest(server, 'Otro')]
+    const { code, matchId } = await challenge(server, creator)
+    const host = await connect(server, creator)
+    const visitor = await connect(server, other)
+    await join(host.socket, code)
+    await join(visitor.socket, code)
+    // Another writer holds the match row and commits a newer state (a cancel) while this process builds its own.
+    const holder = await lockHolder(database, 'select 1 from matches where id = $1 for update', [matchId])
+    try {
+      const { rows } = await holder.query(
+        `update matches set status = 'cancelled', cancel_reason = 'creator-cancelled', state_version = state_version + 1 where id = $1 returning state_version`,
+        [matchId],
+      )
+      const newer = Number(rows[0].state_version)
+      host.socket.close()
+      await holder.blocked()
+      await holder.commit()
+      await until('a state newer than the cancel', () => visitor.rec.states().some(state => (state as unknown as { version: number }).version > newer))
+      for (const state of visitor.rec.states() as unknown as { phase: string; version: number }[]) {
+        if (state.phase === 'waiting') expect(state.version).toBeLessThan(newer)
+      }
+      expect(visitor.rec.states().at(-1)).toMatchObject({ phase: 'cancelled' })
+    } finally {
+      await holder.release()
+    }
+  })
+
+  it('switching rooms during an HTTP refresh keeps the new membership', async () => {
+    const server = await boot()
+    const [creator, visitor] = [await guest(server, 'Cris'), await guest(server, 'Visita')]
+    const [a, b] = [await challenge(server, creator), await challenge(server, visitor)]
+    const host = await connect(server, creator)
+    const walker = await connect(server, visitor)
+    await join(host.socket, a.code)
+    expect(await join(walker.socket, a.code)).toEqual({ ok: true, seat: 1 })
+    await until('the creator sees both', () => host.rec.states().at(-1)?.players.length === 2)
+    const holder = await lockHolder(database, 'select 1 from matches where id = $1 for update', [a.matchId])
+    try {
+      await holder.query('delete from match_players where match_id = $1 and seat = 1', [a.matchId])
+      // The refresh queues in room A and waits for the match row; meanwhile the socket moves to room B.
+      server.roomEvents.emit(a.code)
+      await holder.blocked()
+      expect(await join(walker.socket, b.code)).toEqual({ ok: true, seat: 0 })
+      await holder.commit()
+      await until('the refresh published room A', () => host.rec.states().at(-1)?.players.length === 1)
+      expect(await walker.socket.emitWithAck('room:leave', { matchId: b.matchId })).toEqual({ ok: true })
+    } finally {
+      await holder.release()
+    }
+  })
 })

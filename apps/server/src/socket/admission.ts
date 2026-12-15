@@ -12,7 +12,8 @@ import { authorize, clock, lockMatch, type Tx } from '../matches/repository'
 // TODO(PR 5b): waiting rooms have no cross-process owner yet. They live in Postgres and each process rebuilds
 // them, so during a deploy overlap two processes can both hold occupants of one waiting match. PR 5b adds the
 // ownership lease (owner and expiry on waiting matches, renewed by the heartbeat). Until it merges the
-// multiplayer switch must stay closed.
+// multiplayer switch must stay closed. The ownership must also fence an old owner's pending publications: a
+// process that lost its lease must not emit a state (or bump `state_version`) after the new owner took over.
 
 type Db = Database['db']
 
@@ -137,13 +138,25 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       return { ok: true } as const
     })
 
-  /** Next version of the match's published state: atomic in the database, so it grows across processes and rebuilds. */
-  const nextVersion = async (matchId: string) => {
-    const [row] = await db.update(matches).set({ stateVersion: sql`${matches.stateVersion} + 1` }).where(eq(matches.id, matchId)).returning({ version: matches.stateVersion })
-    return row?.version ?? 0
-  }
+  /**
+   * The state to publish and its version, from ONE transaction: the version bump takes the match row lock, and the
+   * snapshot is read under it. Every state change locks that row, so version order is commit order of the state a
+   * version describes: a snapshot built early can never carry a higher version than a newer one. Clients discard
+   * lower versions, so a late emission of an older state is harmless.
+   */
+  const publishable = (code: string): Promise<{ snapshot: RoomSnapshot; version: number } | undefined> =>
+    db.transaction(async (tx: Tx) => {
+      const [row] = await tx
+        .update(matches)
+        .set({ stateVersion: sql`${matches.stateVersion} + 1` })
+        .where(and(eq(matches.code, code), eq(matches.mode, 'versus')))
+        .returning({ id: matches.id, version: matches.stateVersion })
+      if (!row) return undefined
+      const snapshot = await loadSnapshot(tx, eq(matches.id, row.id))
+      return snapshot && { snapshot, version: row.version }
+    })
 
-  return { snapshot, admit, claimStart, nextVersion }
+  return { snapshot, admit, claimStart, publishable }
 }
 
 export type AdmissionRepository = ReturnType<typeof createAdmissionRepository>

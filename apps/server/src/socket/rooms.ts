@@ -56,7 +56,7 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
     if (current?.socket === socket) return { replaced: null, generation: current.generation }
     const generation = room.nextGeneration++
     room.seats[seat] = { socket, generation }
-    return { replaced: current?.socket ?? null, generation }
+    return { replaced: current ? { socket: current.socket, generation: current.generation } : null, generation }
   }
 
   /** Frees the seat if this generation still holds it. False means a newer connection owns it: ignore the event. */

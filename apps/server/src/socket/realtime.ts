@@ -98,10 +98,17 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     })
   }
 
-  /** Publishes the current state: one new version from the database, then each seat's own view. */
-  const publish = async (snapshot: RoomSnapshot) => {
-    if (registry.occupants(snapshot.code).length === 0) return
-    registry.broadcast(snapshot, await admission.nextVersion(snapshot.matchId))
+  /**
+   * Publishes the current state: it is read and versioned in one transaction (see `publishable`), then each seat
+   * gets its own view. `review` runs on that snapshot, after the last await, so decisions that touch sockets use
+   * the same state that is sent.
+   */
+  const publish = async (code: string, review?: (snapshot: RoomSnapshot) => void) => {
+    if (registry.occupants(code).length === 0) return
+    const published = await admission.publishable(code)
+    if (!published) return
+    review?.(published.snapshot)
+    registry.broadcast(published.snapshot, published.version)
   }
   const sameMembership = (a: SocketData['membership'], b: NonNullable<SocketData['membership']>) =>
     a !== undefined && a.matchId === b.matchId && a.seat === b.seat && a.generation === b.generation
@@ -114,8 +121,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         // Generations count per room: only the same match, seat and generation is this membership.
         if (sameMembership(socket.data.membership, expected)) delete socket.data.membership
         if (!registry.hasPeer(expected.code, expected.seat)) return
-        const snapshot = await admission.snapshot(expected.code)
-        if (snapshot) await publish(snapshot)
+        await publish(expected.code)
       })
       .catch((error: unknown) => app.log.error({ err: sanitizeError(error) }, 'room departure failed'))
 
@@ -123,14 +129,15 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
   roomEvents?.subscribe(code => {
     void registry
       .enqueue(code, async () => {
-        const snapshot = await admission.snapshot(code)
-        if (!snapshot) return
-        for (const occupant of registry.occupants(code)) {
-          if (snapshot.players.find(player => player.seat === occupant.seat)?.userId === occupant.socket.data.userId) continue
-          registry.vacate(code, occupant.seat, occupant.generation)
-          delete occupant.socket.data.membership
-        }
-        await publish(snapshot)
+        await publish(code, snapshot => {
+          for (const occupant of registry.occupants(code)) {
+            if (snapshot.players.find(player => player.seat === occupant.seat)?.userId === occupant.socket.data.userId) continue
+            registry.vacate(code, occupant.seat, occupant.generation)
+            // The socket may have moved to another room while this waited: only its own membership goes.
+            const held = { code, matchId: snapshot.matchId, seat: occupant.seat, generation: occupant.generation }
+            if (sameMembership(occupant.socket.data.membership, held)) delete occupant.socket.data.membership
+          }
+        })
       })
       .catch((error: unknown) => app.log.error({ err: sanitizeError(error) }, 'room refresh failed'))
   })
@@ -166,12 +173,16 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         socket.data.membership = { code, matchId: result.snapshot.matchId, seat: result.seat, generation }
         if (replaced) {
           // ADR-0011, section 4: the older connection learns why, then closes; its disconnect is a stale generation.
-          delete replaced.data.membership
-          replaced.emit('connection:replaced', { matchId: result.snapshot.matchId })
-          replaced.disconnect(true)
+          // Only if it still holds this seat: it may have moved to another room since.
+          const was = { code, matchId: result.snapshot.matchId, seat: result.seat, generation: replaced.generation }
+          if (sameMembership(replaced.socket.data.membership, was)) {
+            delete replaced.socket.data.membership
+            replaced.socket.emit('connection:replaced', { matchId: result.snapshot.matchId })
+            replaced.socket.disconnect(true)
+          }
         }
         log('room.joined', { matchId: result.snapshot.matchId, seat: result.seat, connectionId, replaced: replaced !== null })
-        await publish(result.snapshot)
+        await publish(code)
         return { ok: true, seat: result.seat } as const
       })
     })
@@ -193,9 +204,9 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         }
         // The creator only goes away: the challenge stays open for them to come back.
         registry.vacate(held.code, held.seat, held.generation)
-        delete socket.data.membership
-        const fresh = await admission.snapshot(held.code)
-        if (fresh) await publish(fresh)
+        // The release above awaited: only delete the membership that is still this one.
+        if (sameMembership(socket.data.membership, held)) delete socket.data.membership
+        await publish(held.code)
         return { ok: true } as const
       })
     })

@@ -32,7 +32,7 @@ export const startServer = async (database: Database, options: { versusEnabled?:
   })
   await app.listen({ port: 0, host: '127.0.0.1' })
   const url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
-  return { app, url, realtime, instanceId: realtime.instanceId, close: () => app.close() }
+  return { app, url, realtime, roomEvents, instanceId: realtime.instanceId, close: () => app.close() }
 }
 export type TestServer = Awaited<ReturnType<typeof startServer>>
 
@@ -101,6 +101,15 @@ export const lockHolder = async (database: Database, lockQuery: string, params: 
       until(`${count} backend(s) blocked by ${pid}`, async () =>
         (await database.pool.query('select count(*)::int as n from pg_stat_activity where $1 = any(pg_blocking_pids(pid)) or (cardinality(pg_blocking_pids(pid)) > 0 and pid <> $1)', [pid])).rows[0].n >= count,
       ),
+    /** Runs more statements inside the holder's transaction. */
+    query: (text: string, values: unknown[] = []) => client.query(text, values),
+    /** Commits what the holder did and lets the waiters go. */
+    commit: async () => {
+      if (released) return
+      released = true
+      await client.query('commit')
+      client.release()
+    },
     release: async () => {
       if (released) return
       released = true
