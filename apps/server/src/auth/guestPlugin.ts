@@ -1,7 +1,7 @@
 import { nicknameKey } from '@memory-game/game'
 import type { BetterAuthPlugin } from 'better-auth'
-import { APIError, createAuthEndpoint } from 'better-auth/api'
-import { setSessionCookie } from 'better-auth/cookies'
+import { APIError, createAuthEndpoint, isAPIError } from 'better-auth/api'
+import { deleteSessionCookie, setSessionCookie } from 'better-auth/cookies'
 import { sql } from 'drizzle-orm'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -37,8 +37,11 @@ type Current = { session: Session; user: User }
  * Unlike Better Auth's getSessionFromCtx, a database failure is thrown, not turned into null: "could not check"
  * must never look like "no session", or a transient error would mint a second identity over the first.
  */
+const readToken = (ctx: EndpointContext) =>
+  ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret)
+
 const readSession = async (ctx: EndpointContext): Promise<Current | null> => {
-  const token = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret)
+  const token = await readToken(ctx)
   if (!token) return null
   const found = await ctx.context.internalAdapter.findSession(token)
   if (!found || found.session.expiresAt.getTime() <= Date.now()) return null
@@ -53,6 +56,11 @@ type Trx = Parameters<Parameters<EndpointContext['context']['adapter']['transact
  * session throws 401, which rolls the write back: authorization lost is never reported as success.
  * Returns the renewed session; the caller sets its cookie only after the commit.
  */
+const isRenewalDue = (ctx: EndpointContext, expiresAt: Date) => {
+  const { expiresIn, updateAge } = ctx.context.sessionConfig
+  return expiresAt.getTime() - expiresIn * 1000 + updateAge * 1000 <= Date.now()
+}
+
 const confirmAndRenew = async (ctx: EndpointContext, trx: Trx, { session }: Current): Promise<Session | null> => {
   const locked = await currentTransaction().execute<{ expires_at: Date | string }>(
     sql`select expires_at from session where token = ${session.token} for update`,
@@ -62,8 +70,8 @@ const confirmAndRenew = async (ctx: EndpointContext, trx: Trx, { session }: Curr
   // Drizzle's raw results may carry timestamps as strings.
   const expiresAt = lockedExpiry === undefined ? undefined : new Date(lockedExpiry)
   if (!expiresAt || expiresAt.getTime() <= Date.now()) throw APIError.from('UNAUTHORIZED', UNAUTHORIZED)
-  const { expiresIn, updateAge } = ctx.context.sessionConfig
-  if (expiresAt.getTime() - expiresIn * 1000 + updateAge * 1000 > Date.now()) return null
+  if (!isRenewalDue(ctx, expiresAt)) return null
+  const { expiresIn } = ctx.context.sessionConfig
   const renewed = await trx.update<Session>({
     model: 'session',
     where: [{ field: 'token', value: session.token }],
@@ -86,6 +94,31 @@ export const UNAUTHORIZED = { code: 'UNAUTHORIZED', message: 'unauthorized' } as
 export const guestIdentity = () => ({
   id: 'guest-identity',
   endpoints: {
+    // The session as the public identity. Renewal goes through confirmAndRenew, not Better Auth's getSession,
+    // so a session that expired while waiting for the row lock is never renewed or returned. A database error
+    // is thrown (the route answers null without touching the cookie).
+    getIdentity: createAuthEndpoint('/guests/session', { method: 'GET' }, async ctx => {
+      if (!(await readToken(ctx))) return ctx.json({ identity: null })
+      const current = await readSession(ctx)
+      let renewed: Session | null = null
+      if (current && isRenewalDue(ctx, current.session.expiresAt)) {
+        try {
+          renewed = await ctx.context.adapter.transaction(trx => confirmAndRenew(ctx, trx, current))
+        } catch (error) {
+          if (!isAPIError(error)) throw error
+          // Expired or revoked while waiting: same as any expired session.
+          await deleteSessionCookie(ctx)
+          return ctx.json({ identity: null })
+        }
+      }
+      if (!current) {
+        await deleteSessionCookie(ctx)
+        return ctx.json({ identity: null })
+      }
+      if (renewed) await setSessionCookie(ctx, { session: renewed, user: current.user })
+      return ctx.json({ identity: toPublicIdentity(current.user) })
+    }),
+
     createGuest: createAuthEndpoint('/guests/create', { method: 'POST', body: nicknameBody }, async ctx => {
       const { nickname } = ctx.body
       const key = nicknameKey(nickname)

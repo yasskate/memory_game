@@ -404,6 +404,7 @@ describe('the Better Auth mount under /api/auth/*', () => {
     ['POST', '/api/auth/revoke-sessions'],
     ['POST', '/api/auth/guests/create'],
     ['POST', '/api/auth/guests/nickname'],
+    ['GET', '/api/auth/guests/session'],
     ['GET', '/api/auth/list-sessions'],
     ['GET', '/api/auth/ok'],
     ['GET', '/api/auth/error'],
@@ -637,5 +638,37 @@ describe('renewal is part of the write', () => {
     expect(setCookies(response)).toEqual([])
     const { rows } = await database.pool.query('select expires_at < now() as expired from session')
     expect(rows).toEqual([{ expired: true }])
+  })
+
+  it('GET get-session for a session that expires while waiting for the row lock answers null, clears the cookie and does not renew', async () => {
+    const app = createIdentityApp(database)
+    const cookie = cookieHeader(await createGuest(app, 'Ana'))
+    await database.pool.query(`update session set expires_at = now() + interval '5 seconds'`)
+    const held = await holdUntilExpired()
+
+    const racing = getSession(app, cookie)
+    expect(await settledWithin(racing, 300)).toBe(false)
+    await held.expire()
+    const response = await racing
+
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toBeNull()
+    expect(setCookies(response).length).toBeGreaterThan(0)
+    expect(setCookies(response).every(value => /max-age=0/i.test(value))).toBe(true)
+    expect((await database.pool.query('select expires_at < now() as expired from session')).rows).toEqual([{ expired: true }])
+  })
+
+  it('GET get-session on a transient database error answers null without clearing the cookie, and recovers', async () => {
+    const flaky = flakyReads(database)
+    const app = createIdentityApp(database, { db: flaky.db })
+    const created = await createGuest(app, 'Ana')
+    const cookie = cookieHeader(created)
+
+    flaky.failNextRead()
+    const response = await getSession(app, cookie)
+
+    expect(response.json()).toBeNull()
+    expect(setCookies(response)).toEqual([])
+    expect((await getSession(app, cookie)).json()).toEqual(created.json())
   })
 })

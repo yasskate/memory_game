@@ -91,13 +91,19 @@ export const registerIdentityRoutes = (app: FastifyInstance, { auth, db }: Ident
     // The session as the public identity (never Better Auth's { session, user }), or null. Also renews the
     // session by use, so its refreshed cookie travels in the response.
     scope.get('/api/auth/get-session', async (request, reply) => {
-      const { headers, response } = await auth.api.getSession({
-        headers: toWebHeaders(request.headers),
-        returnHeaders: true,
-      })
-      copyHeaders(headers, reply)
       noStore(reply).type('application/json')
-      return reply.send(response ? JSON.stringify(toPublicIdentity(response.user)) : 'null')
+      try {
+        const { headers, response } = await auth.api.getIdentity({
+          headers: toWebHeaders(request.headers),
+          returnHeaders: true,
+        })
+        copyHeaders(headers, reply)
+        return reply.send(JSON.stringify(response.identity))
+      } catch (error) {
+        // "Could not check" is not "expired": answer null and leave the browser's cookie alone.
+        request.log.error({ err: error }, 'session lookup failed')
+        return reply.send('null')
+      }
     })
 
     scope.post('/api/guests', async (request, reply) => {
