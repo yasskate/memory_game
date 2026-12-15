@@ -63,6 +63,9 @@ export interface SanitizedError {
   cause?: SanitizedError
 }
 
+// Drizzle puts the whole statement and its parameters in the message of a failed query.
+const FAILED_QUERY = /^Failed query:[^]*/
+
 /** Plain, allow-listed view of an error: no stack and no arbitrary properties (ADR-0018). */
 export const sanitizeError = (error: unknown, depth = 0): SanitizedError => {
   if (typeof error !== 'object' || error === null) {
@@ -70,7 +73,8 @@ export const sanitizeError = (error: unknown, depth = 0): SanitizedError => {
   }
   const { name, message, code, cause } = error as { name?: unknown; message?: unknown; code?: unknown; cause?: unknown }
   const type = error.constructor?.name || (typeof name === 'string' ? name : 'Object')
-  const sanitized: SanitizedError = { type, message: scrubSecrets(typeof message === 'string' ? message : '') }
+  const text = typeof message === 'string' ? message.replace(FAILED_QUERY, 'Failed query') : ''
+  const sanitized: SanitizedError = { type, message: scrubSecrets(text) }
   if (typeof code === 'string' && isDiagnosticCode(code)) sanitized.code = code
   if (cause !== undefined && cause !== null && depth < MAX_CAUSE_DEPTH) sanitized.cause = sanitizeError(cause, depth + 1)
   return sanitized

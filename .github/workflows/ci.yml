@@ -192,6 +192,21 @@ jobs:
           done
           docker logs server
           exit 1
+      # Better Auth is bundled into dist/index.js and the image has no node_modules: create a guest in the real
+      # container against the real database, then recover it with the cookie it set.
+      - name: Server creates a guest and recovers the session
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+        run: |
+          set -euo pipefail
+          curl -fsS -D "$RUNNER_TEMP/headers" -o "$RUNNER_TEMP/guest.json" \
+            -H "Origin: $WEB_ORIGIN" -H 'X-Protocol-Version: 1' -H 'Content-Type: application/json' \
+            -d '{"nickname":"CiGuest"}' localhost:3000/api/guests
+          test "$(jq -r .nickname "$RUNNER_TEMP/guest.json")" = "CiGuest"
+          cookie="$(grep -i '^set-cookie:' "$RUNNER_TEMP/headers" | tr -d '\r' | sed 's/^[^:]*: //')"
+          grep -q '^__Secure-better-auth.session_token=' <<<"$cookie"
+          for attribute in HttpOnly Secure SameSite=Lax; do grep -qi "$attribute" <<<"$cookie"; done
+          session="$(curl -fsS -H "Origin: $WEB_ORIGIN" -H "Cookie: ${cookie%%;*}" localhost:3000/api/auth/get-session)"
+          test "$(jq -r .id <<<"$session")" = "$(jq -r .id "$RUNNER_TEMP/guest.json")"
       - name: Server refuses to start without its auth settings
         if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
         run: |

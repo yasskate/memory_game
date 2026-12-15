@@ -48,6 +48,11 @@ export interface ServerConfig extends Config {
   authUrl: string
   /** The only browser origin allowed to send credentials (ADR-0010). */
   webOrigin: string
+  /**
+   * Session cookie is `Secure` with the `__Secure-` prefix (ADR-0010). False only for local development
+   * (`NODE_ENV=development` and no `RAILWAY_ENVIRONMENT_NAME`): browsers do not store Secure cookies over http.
+   */
+  secureCookies: boolean
 }
 
 const MIN_SECRET_LENGTH = 32
@@ -90,12 +95,16 @@ export const loadServerConfig = (env: NodeJS.ProcessEnv = process.env): ServerCo
   if (secret.length < MIN_SECRET_LENGTH) {
     throw new Error(`BETTER_AUTH_SECRET must be at least ${MIN_SECRET_LENGTH} characters`)
   }
-  const requireHttps = Boolean(env.RAILWAY_ENVIRONMENT_NAME)
+  // Presence, not truthiness: an empty value still means Railway.
+  const onRailway = env.RAILWAY_ENVIRONMENT_NAME !== undefined
+  const requireHttps = onRailway
 
   return {
     ...base,
     authSecret: secret,
     authUrl: parseOrigin('BETTER_AUTH_URL', authUrl, requireHttps),
     webOrigin: parseOrigin('WEB_ORIGIN', webOrigin, requireHttps),
+    // The only relaxation: never on Railway, whatever NODE_ENV says.
+    secureCookies: onRailway || env.NODE_ENV !== 'development',
   }
 }

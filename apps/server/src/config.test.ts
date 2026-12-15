@@ -63,6 +63,7 @@ describe('loadServerConfig', () => {
       authSecret: SECRET,
       authUrl: 'https://api.example.com',
       webOrigin: 'https://example.com',
+      secureCookies: true,
     })
   })
 
@@ -132,3 +133,43 @@ function catchError(run: () => unknown): Error {
   }
   throw new Error('expected the call to throw')
 }
+
+describe('secureCookies (phase 4, adjustment 4)', () => {
+  const base = {
+    DATABASE_URL,
+    BETTER_AUTH_SECRET: 's3cret-'.repeat(6),
+    BETTER_AUTH_URL: 'http://localhost:3000',
+    WEB_ORIGIN: 'http://localhost:5173',
+  }
+
+  it('is on by default and for every NODE_ENV but development', () => {
+    for (const NODE_ENV of [undefined, 'production', 'test', 'staging', 'Development']) {
+      expect(loadServerConfig({ ...base, NODE_ENV }).secureCookies).toBe(true)
+    }
+  })
+
+  it('is off only with NODE_ENV=development and no Railway environment', () => {
+    expect(loadServerConfig({ ...base, NODE_ENV: 'development' }).secureCookies).toBe(false)
+  })
+
+  it.each([undefined, 'development', 'production', 'test'])(
+    'never turns off on Railway, whatever NODE_ENV is (%s)',
+    NODE_ENV => {
+      const railway = {
+        ...base,
+        BETTER_AUTH_URL: 'https://api.example.com',
+        WEB_ORIGIN: 'https://example.com',
+        RAILWAY_ENVIRONMENT_NAME: 'staging',
+        RAILWAY_GIT_COMMIT_SHA: 'a'.repeat(40),
+      }
+      expect(loadServerConfig({ ...railway, NODE_ENV }).secureCookies).toBe(true)
+    },
+  )
+
+  it('treats an empty RAILWAY_ENVIRONMENT_NAME as Railway: presence decides, never truthiness', () => {
+    const railway = { ...base, BETTER_AUTH_URL: 'https://api.example.com', WEB_ORIGIN: 'https://example.com', RAILWAY_ENVIRONMENT_NAME: '' }
+    expect(loadServerConfig({ ...railway, NODE_ENV: 'development' }).secureCookies).toBe(true)
+    // ...and Railway's https requirement applies too.
+    expect(() => loadServerConfig({ ...base, RAILWAY_ENVIRONMENT_NAME: '', NODE_ENV: 'development' })).toThrow('BETTER_AUTH_URL')
+  })
+})
