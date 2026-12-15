@@ -102,6 +102,9 @@ describe('useVersusGame', () => {
   it('accepts a successor match even though its version restarts', () => {
     const { socket, result } = connected()
     act(() => socket.serverEmit('room:state', view({ version: 40 })))
+    act(() => {
+      void result.current.join('zY9xW8vU7t')
+    })
     act(() => socket.serverEmit('room:state', view({ matchId: B, code: 'zY9xW8vU7t', version: 1 })))
     expect(result.current.room?.matchId).toBe(B)
     expect(result.current.room?.version).toBe(1)
@@ -110,6 +113,9 @@ describe('useVersusGame', () => {
   it('ignores late states of a match it already left behind', () => {
     const { socket, result } = connected()
     act(() => socket.serverEmit('room:state', view({ version: 40 })))
+    act(() => {
+      void result.current.join('zY9xW8vU7t')
+    })
     act(() => socket.serverEmit('room:state', view({ matchId: B, code: 'zY9xW8vU7t', version: 1 })))
     act(() => socket.serverEmit('room:state', view({ version: 41 })))
     expect(result.current.room?.matchId).toBe(B)
@@ -252,9 +258,9 @@ describe('useVersusGame', () => {
       ),
     )
     act(() => {
-      void result.current.leave()
       void result.current.requestRematch()
       void result.current.respondRematch(OFFER, true)
+      void result.current.leave()
     })
     expect(socket.emitsOf('room:leave')[0].payload).toEqual({ matchId: A })
     expect(socket.emitsOf('rematch:request')[0].payload).toEqual({ matchId: A })
@@ -394,7 +400,7 @@ describe('useVersusGame', () => {
       const outcomes: unknown[] = []
       act(() => {
         void result.current.flip(1).then(r => outcomes.push(r))
-        void result.current.leave().then(r => outcomes.push(r))
+        void result.current.requestRematch().then(r => outcomes.push(r))
         void result.current.join('aB3dE6gH9k').then(r => outcomes.push(r))
       })
       unmount()
@@ -425,13 +431,13 @@ describe('useVersusGame', () => {
       act(() => socket.serverEmit('room:state', finishedWithSuccessor()))
       for (let attempt = 1; attempt <= 3; attempt += 1) {
         expect(socket.emitsOf('room:join')).toHaveLength(attempt)
-        await act(async () => socket.emitsOf('room:join')[attempt - 1].ack?.({ ok: false, error: 'not-found' }))
+        await act(async () => socket.emitsOf('room:join')[attempt - 1].ack?.({ ok: false, error: 'invalid' }))
         await act(async () => {
           await vi.advanceTimersByTimeAsync(1000)
         })
       }
       expect(socket.emitsOf('room:join')).toHaveLength(3)
-      expect(result.current.error).toEqual({ kind: 'join-failed', error: 'not-found' })
+      expect(result.current.error).toEqual({ kind: 'join-failed', error: 'invalid' })
     })
 
     it('a successor join that succeeds is not repeated, and a reconnection rejoins the successor', async () => {
@@ -493,7 +499,7 @@ describe('useVersusGame', () => {
       act(() => socket.serverEmit('room:state', view()))
       act(() => {
         void result.current.flip(3)
-        void result.current.leave()
+        void result.current.requestRematch()
       })
       await act(async () => socket.emitsOf('card:flip')[0].ack?.({ ok: true }))
       expect(result.current.pendingFlip).toBeNull()
@@ -618,7 +624,7 @@ describe('useVersusGame', () => {
       const { socket, result } = connected()
       const next = { matchId: B, code: 'zY9xW8vU7t' }
       act(() => socket.serverEmit('room:state', view({ phase: 'finished', rematch: { state: 'accepted', next }, version: 9 })))
-      await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'not-found' }))
+      await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'invalid' }))
       act(() => {
         void result.current.leave()
       })
@@ -627,6 +633,64 @@ describe('useVersusGame', () => {
       })
       expect(socket.emitsOf('room:join')).toHaveLength(1)
       expect(result.current.error).toBeNull()
+    })
+  })
+  describe('review round 4', () => {
+    const C = 'k1L2m3N4o5';
+    it('ignores the state of a room after leave and tells the server once', () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', view()))
+      act(() => {
+        void result.current.leave()
+      })
+      expect(result.current.room).toBeNull()
+      act(() => socket.serverEmit('room:state', view({ matchId: B, code: 'zY9xW8vU7t', version: 1 })))
+      act(() => socket.serverEmit('room:state', view({ matchId: B, code: 'zY9xW8vU7t', version: 2 })))
+      expect(result.current.room).toBeNull()
+      const leaves = socket.emitsOf('room:leave').map(e => e.payload)
+      expect(leaves).toEqual([{ matchId: A }, { matchId: B }])
+    })
+
+    it('join(C) supersedes a pending automatic retry to B', async () => {
+      const { socket, result } = connected()
+      const next = { matchId: B, code: 'zY9xW8vU7t' }
+      act(() => socket.serverEmit('room:state', view({ phase: 'finished', rematch: { state: 'accepted', next }, version: 9 })))
+      await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'invalid' }))
+      act(() => {
+        void result.current.join(C)
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000)
+      })
+      expect(socket.emitsOf('room:join').map(e => e.payload)).toEqual([{ code: next.code }, { code: C }])
+    })
+
+    it('a definitive rejection of join(B) restores room A for the next reconnection', async () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', view()))
+      act(() => {
+        void result.current.join('zY9xW8vU7t')
+      })
+      await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'full' }))
+      expect(result.current.error).toEqual({ kind: 'join-failed', error: 'full' })
+      act(() => socket.drop())
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join').map(e => e.payload).at(-1)).toEqual({ code: 'aB3dE6gH9k' })
+    })
+
+    it('A, then B, then A again shows A', () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', view({ version: 5 })))
+      act(() => {
+        void result.current.join('zY9xW8vU7t')
+      })
+      act(() => socket.serverEmit('room:state', view({ matchId: B, code: 'zY9xW8vU7t', version: 1 })))
+      expect(result.current.room?.matchId).toBe(B)
+      act(() => {
+        void result.current.join('aB3dE6gH9k')
+      })
+      act(() => socket.serverEmit('room:state', view({ version: 6 })))
+      expect(result.current.room?.matchId).toBe(A)
     })
   })
 })
