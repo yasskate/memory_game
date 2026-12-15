@@ -1,17 +1,22 @@
 import Fastify, { type FastifyServerOptions } from 'fastify'
+import { registerHttpSecurity } from './httpSecurity'
 
 export interface AppDependencies {
   /** Resolves when the database is reachable; rejects otherwise. */
   checkDatabase: () => Promise<void>
   /** Deployed commit reported by /health so a release can verify what runs. */
   version: string
+  /** The only browser origin allowed to call the API (ADR-0010). */
+  webOrigin: string
 }
 
 /** Request bodies are tiny; anything bigger is rejected (ADR-0018). */
 export const BODY_LIMIT_BYTES = 16 * 1024
 
-export const buildApp = ({ checkDatabase, version }: AppDependencies, options: FastifyServerOptions = {}) => {
+export const buildApp = ({ checkDatabase, version, webOrigin }: AppDependencies, options: FastifyServerOptions = {}) => {
   const app = Fastify({ bodyLimit: BODY_LIMIT_BYTES, ...options })
+
+  registerHttpSecurity(app, webOrigin)
 
   // Railway's healthcheck: a deploy only goes live once this answers 200.
   app.get('/health', async (request, reply) => {

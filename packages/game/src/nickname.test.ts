@@ -189,6 +189,7 @@ describe('apiErrorSchema', () => {
       { error: 'invalid-request' },
       { error: 'unauthorized' },
       { error: 'nickname-taken' },
+      { error: 'forbidden-origin' },
       { error: 'version-unsupported', client: 'old' },
       { error: 'version-unsupported', client: 'new' },
     ]) {

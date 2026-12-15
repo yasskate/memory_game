@@ -17,7 +17,7 @@ const captureLogs = () => {
 describe('request logging', () => {
   it('logs the route pattern and never the query string, where magic-link tokens travel', async () => {
     const { lines, stream } = captureLogs()
-    const app = buildApp({ checkDatabase: async () => {}, version: 'dev' }, { logger: loggerOptions('info', stream) })
+    const app = buildApp({ checkDatabase: async () => {}, version: 'dev', webOrigin: 'https://web.test' }, { logger: loggerOptions('info', stream) })
 
     await app.inject({ method: 'GET', url: '/health?token=secret-token-123&email=ana@example.com' })
     await app.inject({ method: 'GET', url: '/api/auth/magic-link/verify?token=secret-token-123' })
@@ -31,7 +31,7 @@ describe('request logging', () => {
 
   it('redacts cookies, authorization headers, and named secret fields', async () => {
     const { lines, stream } = captureLogs()
-    const app = buildApp({ checkDatabase: async () => {}, version: 'dev' }, { logger: loggerOptions('info', stream) })
+    const app = buildApp({ checkDatabase: async () => {}, version: 'dev', webOrigin: 'https://web.test' }, { logger: loggerOptions('info', stream) })
     await app.ready()
 
     app.log.info({ email: 'ana@example.com', token: 'abc', code: 'Ab3dEf9hIj', req: { headers: { cookie: 'session=1' } } })
@@ -94,6 +94,7 @@ describe('sanitizeError', () => {
           })
         },
         version: 'dev',
+        webOrigin: 'https://web.test',
       },
       { logger: loggerOptions('info', stream) },
     )
@@ -147,7 +148,7 @@ describe('scrubSecrets quoted values', () => {
   it('does not leak quoted values through /health logs', async () => {
     const { lines, stream } = captureLogs()
     const app = buildApp(
-      { checkDatabase: async () => { throw new Error('bad dsn password="correct horse battery staple" host=db') }, version: 'dev' },
+      { checkDatabase: async () => { throw new Error('bad dsn password="correct horse battery staple" host=db') }, version: 'dev', webOrigin: 'https://web.test' },
       { logger: loggerOptions('info', stream) },
     )
     await app.inject({ method: 'GET', url: '/health' })
@@ -160,7 +161,7 @@ describe('scrubSecrets quoted values', () => {
   it('treats doubled quotes as escapes in /health logs', async () => {
     const { lines, stream } = captureLogs()
     const app = buildApp(
-      { checkDatabase: async () => { throw new Error("bad dsn password='correct''horse battery' host=db") }, version: 'dev' },
+      { checkDatabase: async () => { throw new Error("bad dsn password='correct''horse battery' host=db") }, version: 'dev', webOrigin: 'https://web.test' },
       { logger: loggerOptions('info', stream) },
     )
     await app.inject({ method: 'GET', url: '/health' })
@@ -183,7 +184,7 @@ describe('diagnostic error codes', () => {
     const run = async (code: string) => {
       const { lines, stream } = captureLogs()
       const app = buildApp(
-        { checkDatabase: async () => { throw Object.assign(new Error('boom'), { code }) }, version: 'dev' },
+        { checkDatabase: async () => { throw Object.assign(new Error('boom'), { code }) }, version: 'dev', webOrigin: 'https://web.test' },
         { logger: loggerOptions('info', stream) },
       )
       await app.inject({ method: 'GET', url: '/health' })
