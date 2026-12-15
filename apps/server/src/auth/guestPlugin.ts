@@ -5,6 +5,7 @@ import { deleteSessionCookie, setSessionCookie } from 'better-auth/cookies'
 import { sql } from 'drizzle-orm'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import type { TransactionLike } from '../limits/limiter'
 import { currentTransaction, isRegisteredNickname, lockNickname } from './nicknameLock'
 
 /** What the web app learns about the user. Never carries tokens, emails or Better Auth internals. */
@@ -22,6 +23,14 @@ export const toPublicIdentity = (user: { id: string; nickname?: unknown; isAnony
 
 // Already validated by the route (@memory-game/game); this only types the internal call.
 const nicknameBody = z.object({ nickname: z.string() })
+// createGuest also receives the quota subject (a keyed hash computed by the route). Internal: this endpoint is not mounted over HTTP.
+const createGuestBody = nicknameBody.extend({ quotaKey: z.string().optional() })
+
+/**
+ * Takes one guest-creation slot for a subject inside the creation transaction (throws `RateLimitedError` when the
+ * quota is spent, which rolls the transaction back). Slot and guest commit or roll back together.
+ */
+export type ReserveGuestSlot = (tx: TransactionLike, subject: string) => Promise<void>
 
 type CookieArgs = Parameters<typeof setSessionCookie>[1]
 type Session = CookieArgs['session']
@@ -91,7 +100,7 @@ export const UNAUTHORIZED = { code: 'UNAUTHORIZED', message: 'unauthorized' } as
  * (phase 4 proof of concept), hence these.
  * Nicknames arrive already validated by the route; the key is recomputed here from the same shared function.
  */
-export const guestIdentity = () => ({
+export const guestIdentity = ({ reserveSlot }: { reserveSlot?: ReserveGuestSlot } = {}) => ({
   id: 'guest-identity',
   endpoints: {
     // The session as the public identity. Renewal goes through confirmAndRenew, not Better Auth's getSession,
@@ -119,8 +128,8 @@ export const guestIdentity = () => ({
       return ctx.json({ identity: toPublicIdentity(current.user) })
     }),
 
-    createGuest: createAuthEndpoint('/guests/create', { method: 'POST', body: nicknameBody }, async ctx => {
-      const { nickname } = ctx.body
+    createGuest: createAuthEndpoint('/guests/create', { method: 'POST', body: createGuestBody }, async ctx => {
+      const { nickname, quotaKey } = ctx.body
       const key = nicknameKey(nickname)
 
       // One identity per browser: a valid session wins over creating a second user.
@@ -137,6 +146,8 @@ export const guestIdentity = () => ({
         const transaction = currentTransaction()
         await lockNickname(transaction, key)
         if (await isRegisteredNickname(transaction, key)) throw APIError.from('CONFLICT', NICKNAME_TAKEN)
+        // Only a real creation attempt takes a slot (reusing a session above never does), in this same transaction.
+        if (quotaKey !== undefined) await reserveSlot?.(transaction, quotaKey)
 
         const now = new Date()
         const user = await trx.create<User>({

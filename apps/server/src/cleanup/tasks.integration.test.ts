@@ -10,7 +10,7 @@ afterAll(() => database.close())
 
 beforeEach(async () => {
   // match_players rows go with their matches (on delete cascade).
-  await pool.query('truncate matches, server_instances cascade')
+  await pool.query('truncate matches, server_instances, rate_limit_windows cascade')
 })
 
 const insertMatch = async (fields: Record<string, unknown>) => {
@@ -78,6 +78,7 @@ describe('runCleanup', () => {
       cancelledOrphans: 0,
       deletedMatches: 0,
       deletedInstances: 0,
+      expiredRateLimits: 0,
     })
   })
 })

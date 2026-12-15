@@ -202,3 +202,22 @@ export const deletionLog = pgTable('deletion_log', {
   userId: text('user_id').primaryKey(),
   deletedAt: timestamptz('deleted_at').notNull().defaultNow(),
 })
+
+/**
+ * Fixed-window counters for rate limits (phase 5 plan). One row per (key, window), upserted atomically so two
+ * processes during a deploy overlap share the same count. `key` is `<limit>:<subject>`; subjects that identify
+ * a client are keyed hashes, never raw IPs (ADR-0018). Rows past `expires_at` are removed by the cleanup job.
+ */
+export const rateLimitWindows = pgTable(
+  'rate_limit_windows',
+  {
+    key: text('key').notNull(),
+    windowStart: timestamptz('window_start').notNull(),
+    count: integer('count').notNull(),
+    expiresAt: timestamptz('expires_at').notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.key, table.windowStart] }),
+    index('rate_limit_windows_expires_idx').on(table.expiresAt),
+  ],
+)

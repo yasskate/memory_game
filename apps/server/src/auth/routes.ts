@@ -5,6 +5,8 @@ import type { IncomingHttpHeaders } from 'node:http'
 import { FORBIDDEN, NICKNAME_TAKEN, UNAUTHORIZED, toPublicIdentity } from './guestPlugin'
 import type { Identity } from './identity'
 import { isRegisteredNickname } from './nicknameLock'
+import type { HttpLimits } from '../limits/http'
+import { RateLimitedError } from '../limits/limiter'
 
 /**
  * The only Better Auth endpoints reachable over HTTP. Everything else under /api/auth/* answers 404, so no
@@ -48,11 +50,15 @@ const readNickname = (body: unknown) =>
 
 const noStore = (reply: FastifyReply) => reply.header('cache-control', 'no-store')
 
-export const registerIdentityRoutes = (app: FastifyInstance, { auth, db }: Identity) => {
+export const registerIdentityRoutes = (app: FastifyInstance, { auth, db }: Identity, limits?: HttpLimits) => {
   // A plugin scope, so its error handler only covers these routes (the root keeps Fastify's own).
   app.register(async scope => {
     // Never echo error messages: they can carry queries and parameters (ADR-0018).
     scope.setErrorHandler((error: unknown, request: FastifyRequest, reply: FastifyReply) => {
+      if (error instanceof RateLimitedError) {
+        limits?.rejections.record(error.limit)
+        return reply.code(429).header('retry-after', String(error.retryAfterSeconds)).send(error.toBody())
+      }
       if (isAPIError(error)) {
         const code = (error.body as { code?: string } | undefined)?.code
         if (code === NICKNAME_TAKEN.code) return reply.code(409).send({ error: 'nickname-taken' })
@@ -111,7 +117,7 @@ export const registerIdentityRoutes = (app: FastifyInstance, { auth, db }: Ident
       if (!nickname.ok) return invalidNickname(reply, nickname.error)
       const { headers, response } = await auth.api.createGuest({
         headers: toWebHeaders(request.headers),
-        body: { nickname: nickname.nickname },
+        body: { nickname: nickname.nickname, ...(limits && { quotaKey: limits.clientKey(request) }) },
         returnHeaders: true,
       })
       copyHeaders(headers, reply)

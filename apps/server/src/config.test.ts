@@ -67,6 +67,12 @@ describe('loadServerConfig', () => {
     })
   })
 
+  it('trusts no proxy header by default and accepts only x-real-ip (case-insensitive) when configured', () => {
+    expect(loadServerConfig(env)).not.toHaveProperty('clientIpHeader')
+    expect(loadServerConfig({ ...env, CLIENT_IP_HEADER: 'X-Real-IP' }).clientIpHeader).toBe('x-real-ip')
+    expect(() => loadServerConfig({ ...env, CLIENT_IP_HEADER: 'x-forwarded-for' })).toThrow('CLIENT_IP_HEADER')
+  })
+
   it.each(['BETTER_AUTH_SECRET', 'BETTER_AUTH_URL', 'WEB_ORIGIN'])('fails closed without %s', name => {
     expect(() => loadServerConfig({ ...env, [name]: undefined })).toThrow(`${name} is required`)
     expect(() => loadServerConfig({ ...env, [name]: '' })).toThrow(`${name} is required`)

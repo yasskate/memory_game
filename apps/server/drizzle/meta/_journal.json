@@ -15,6 +15,13 @@
       "when": 1797360560617,
       "tag": "0001_better_auth_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797374756033,
+      "tag": "0002_rate_limit_windows",
+      "breakpoints": true
     }
   ]
 }

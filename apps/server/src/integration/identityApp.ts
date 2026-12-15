@@ -2,6 +2,7 @@ import type { LightMyRequestResponse } from 'fastify'
 import { buildApp } from '../app'
 import { createIdentity } from '../auth/identity'
 import type { Database } from '../db/client'
+import type { HttpLimits } from '../limits/http'
 
 export const WEB = 'https://web.test'
 export const API = 'https://api.test'
@@ -9,10 +10,11 @@ export const API = 'https://api.test'
 /** Builds the real app (real Better Auth over the test database) the way index.ts does. */
 export const createIdentityApp = (
   database: Database,
-  options: { secureCookies?: boolean; logger?: Parameters<typeof buildApp>[1]; db?: Database['db'] } = {},
+  options: { secureCookies?: boolean; logger?: Parameters<typeof buildApp>[1]; db?: Database['db']; limits?: HttpLimits } = {},
 ) => {
   const identity = createIdentity({
     db: options.db ?? database.db,
+    ...(options.limits && { reserveGuestSlot: options.limits.reserveGuestSlot }),
     config: {
       authSecret: 'integration-test-secret-0123456789abcdef',
       authUrl: API,
@@ -21,7 +23,7 @@ export const createIdentityApp = (
     },
   })
   return buildApp(
-    { checkDatabase: database.ping, version: 'dev', webOrigin: WEB, identity },
+    { checkDatabase: database.ping, version: 'dev', webOrigin: WEB, identity, ...(options.limits && { limits: options.limits }) },
     options.logger ?? {},
   )
 }

@@ -1,3 +1,5 @@
+import type { ClientIpHeader } from './limits/clientIp'
+
 export interface Config {
   port: number
   host: string
@@ -53,6 +55,8 @@ export interface ServerConfig extends Config {
    * (`NODE_ENV=development` and no `RAILWAY_ENVIRONMENT_NAME`): browsers do not store Secure cookies over http.
    */
   secureCookies: boolean
+  /** Header carrying the real client IP behind the proxy; absent = use the socket address. See limits/clientIp.ts. */
+  clientIpHeader?: ClientIpHeader
 }
 
 const MIN_SECRET_LENGTH = 32
@@ -82,6 +86,12 @@ const parseOrigin = (name: string, value: string, requireHttps: boolean): string
   return url.origin
 }
 
+const parseClientIpHeader = (value: string | undefined): { clientIpHeader?: ClientIpHeader } => {
+  if (value === undefined || value === '') return {}
+  if (value.toLowerCase() !== 'x-real-ip') throw new Error('CLIENT_IP_HEADER must be unset or x-real-ip')
+  return { clientIpHeader: 'x-real-ip' }
+}
+
 /**
  * Configuration of the long-running server: the base settings plus the auth ones. migrate and cleanup use
  * loadConfig and must start without these (they hold no auth secret). Fails closed; messages never include values.
@@ -106,5 +116,6 @@ export const loadServerConfig = (env: NodeJS.ProcessEnv = process.env): ServerCo
     webOrigin: parseOrigin('WEB_ORIGIN', webOrigin, requireHttps),
     // The only relaxation: never on Railway, whatever NODE_ENV says.
     secureCookies: onRailway || env.NODE_ENV !== 'development',
+    ...parseClientIpHeader(env.CLIENT_IP_HEADER),
   }
 }

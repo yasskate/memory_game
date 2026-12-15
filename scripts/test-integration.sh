@@ -5,7 +5,7 @@
 # cleanup fail.
 set -euo pipefail
 
-project=memo-clash-test
+project="${INTEGRATION_PROJECT:-memo-clash-test}"
 export POSTGRES_PORT=0
 
 cleanup() {

@@ -68,6 +68,9 @@ export default defineRailway((ctx) => {
       // Set a distinct random secret per environment in the dashboard before phase 4;
       // preserve() keeps an existing value and does not create one.
       BETTER_AUTH_SECRET: preserve(),
+      // Optional (`x-real-ip`), set per environment only after the staging check in docs/operations/manual.md.
+      // preserve() keeps whatever is set in Railway, so a config apply never removes it.
+      CLIENT_IP_HEADER: preserve(),
       WEB_ORIGIN: isProduction ? "https://memo-clash.eyasser-batas.dev" : "https://staging.memo-clash.eyasser-batas.dev",
     },
   });
