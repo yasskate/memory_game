@@ -516,3 +516,77 @@ describe('PATCH /api/me for registered users', () => {
     expect((await database.pool.query('select nickname from "user"')).rows).toEqual([{ nickname: 'Ana' }])
   })
 })
+
+describe('renewal is part of the write', () => {
+  const nearlyStale = () => database.pool.query(`update session set expires_at = now() + interval '100 days'`)
+  const patch = (app: ReturnType<typeof createIdentityApp>, cookie: string) =>
+    app.inject({ method: 'PATCH', url: '/api/me', headers: writeHeaders(cookie), payload: { nickname: 'Luis' } })
+
+  it('PATCH /api/me does not commit the nickname when the renewal fails: 500, no cookie, nothing changed', async () => {
+    const app = createIdentityApp(database)
+    const cookie = cookieHeader(await createGuest(app, 'Ana'))
+    await nearlyStale()
+    await database.pool.query(`
+      create or replace function test_fail_session_update() returns trigger language plpgsql as $$ begin raise exception 'boom'; end $$;
+      create trigger test_fail_session_update before update on session for each row execute function test_fail_session_update();`)
+    try {
+      const response = await patch(app, cookie)
+
+      expect(response.statusCode).toBe(500)
+      expect(setCookies(response)).toEqual([])
+      expect((await database.pool.query('select nickname, nickname_key from "user"')).rows).toEqual([{ nickname: 'Ana', nickname_key: 'ana' }])
+    } finally {
+      await database.pool.query('drop trigger test_fail_session_update on session')
+    }
+  })
+
+  /** Holds the session row, as a concurrent sign-out would, until `signOut()` deletes it and commits. */
+  const holdSessionRow = async () => {
+    const client = await database.pool.connect()
+    await client.query('begin')
+    await client.query('select 1 from session for update')
+    return {
+      signOut: async () => {
+        await client.query('delete from session')
+        await client.query('commit')
+        client.release()
+      },
+    }
+  }
+  const settledWithin = (promise: Promise<unknown>, ms: number) =>
+    Promise.race([promise.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), ms))])
+
+  it.each([[false], [true]])('PATCH /api/me for a session deleted after the read (renewal due: %s) rolls back and answers 401', async due => {
+    const app = createIdentityApp(database)
+    const cookie = cookieHeader(await createGuest(app, 'Ana'))
+    if (due) await nearlyStale()
+    const held = await holdSessionRow()
+
+    const racing = patch(app, cookie)
+    expect(await settledWithin(racing, 300)).toBe(false)
+    await held.signOut()
+    const response = await racing
+
+    expect(response.statusCode).toBe(401)
+    expect(response.json()).toEqual({ error: 'unauthorized' })
+    expect(setCookies(response)).toEqual([])
+    expect((await database.pool.query('select nickname from "user"')).rows).toEqual([{ nickname: 'Ana' }])
+  })
+
+  it.each([[false], [true]])('a repeated POST /api/guests for a session deleted after the read (renewal due: %s) answers 401, not the old identity', async due => {
+    const app = createIdentityApp(database)
+    const cookie = cookieHeader(await createGuest(app, 'Ana'))
+    if (due) await nearlyStale()
+    const held = await holdSessionRow()
+
+    const racing = createGuest(app, 'Ana', cookie)
+    expect(await settledWithin(racing, 300)).toBe(false)
+    await held.signOut()
+    const response = await racing
+
+    expect(response.statusCode).toBe(401)
+    expect(response.json()).toEqual({ error: 'unauthorized' })
+    expect(setCookies(response)).toEqual([])
+    expect(await count('session')).toBe(0)
+  })
+})

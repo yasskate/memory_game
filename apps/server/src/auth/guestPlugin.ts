@@ -2,6 +2,7 @@ import { nicknameKey } from '@memory-game/game'
 import type { BetterAuthPlugin } from 'better-auth'
 import { APIError, createAuthEndpoint } from 'better-auth/api'
 import { setSessionCookie } from 'better-auth/cookies'
+import { sql } from 'drizzle-orm'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { currentTransaction, isRegisteredNickname, lockNickname } from './nicknameLock'
@@ -44,18 +45,26 @@ const readSession = async (ctx: EndpointContext): Promise<Current | null> => {
   return { session: found.session as Session, user: found.user as User }
 }
 
+type Trx = Parameters<Parameters<EndpointContext['context']['adapter']['transaction']>[0]>[0]
+
 /**
- * Sliding renewal (ADR-0019), done together with its cookie and only once the request has succeeded, so an
- * error response never leaves the database and the browser disagreeing about the expiry.
+ * Inside the write's transaction: confirms the session still exists (row lock, so a concurrent sign-out waits
+ * for the commit or has already won) and, when it is due, extends it (sliding renewal, ADR-0019). Losing the
+ * session throws 401, which rolls the write back: authorization lost is never reported as success.
+ * Returns the renewed session; the caller sets its cookie only after the commit.
  */
-const renewSession = async (ctx: EndpointContext, { session, user }: Current): Promise<void> => {
+const confirmAndRenew = async (ctx: EndpointContext, trx: Trx, { session }: Current): Promise<Session | null> => {
+  const locked = await currentTransaction().execute(sql`select 1 from session where token = ${session.token} for update`)
+  if (locked.rows.length === 0) throw APIError.from('UNAUTHORIZED', UNAUTHORIZED)
   const { expiresIn, updateAge } = ctx.context.sessionConfig
-  if (session.expiresAt.getTime() - expiresIn * 1000 + updateAge * 1000 > Date.now()) return
-  const renewed = await ctx.context.internalAdapter.updateSession(session.token, {
-    expiresAt: new Date(Date.now() + expiresIn * 1000),
-    updatedAt: new Date(),
+  if (session.expiresAt.getTime() - expiresIn * 1000 + updateAge * 1000 > Date.now()) return null
+  const renewed = await trx.update<Session>({
+    model: 'session',
+    where: [{ field: 'token', value: session.token }],
+    update: { expiresAt: new Date(Date.now() + expiresIn * 1000), updatedAt: new Date() },
   })
-  if (renewed) await setSessionCookie(ctx, { session: renewed as Session, user })
+  if (!renewed) throw APIError.from('UNAUTHORIZED', UNAUTHORIZED)
+  return renewed
 }
 
 export const NICKNAME_TAKEN = { code: 'NICKNAME_TAKEN', message: 'nickname-taken' } as const
@@ -78,7 +87,8 @@ export const guestIdentity = () => ({
       // One identity per browser: a valid session wins over creating a second user.
       const existing = await readSession(ctx)
       if (existing) {
-        await renewSession(ctx, existing)
+        const renewed = await ctx.context.adapter.transaction(trx => confirmAndRenew(ctx, trx, existing))
+        if (renewed) await setSessionCookie(ctx, { session: renewed, user: existing.user })
         return ctx.json({ identity: toPublicIdentity(existing.user), created: false })
       }
 
@@ -129,18 +139,20 @@ export const guestIdentity = () => ({
       const { nickname } = ctx.body
       const key = nicknameKey(nickname)
 
-      const user = await ctx.context.adapter.transaction(async trx => {
+      const { user, renewed } = await ctx.context.adapter.transaction(async trx => {
         const transaction = currentTransaction()
         await lockNickname(transaction, key)
         if (await isRegisteredNickname(transaction, key, current.user.id)) throw APIError.from('CONFLICT', NICKNAME_TAKEN)
-        return trx.update<User>({
+        const renewed = await confirmAndRenew(ctx, trx, current)
+        const user = await trx.update<User>({
           model: 'user',
           where: [{ field: 'id', value: current.user.id }],
           update: { nickname, nicknameKey: key, updatedAt: new Date() },
         })
+        if (!user) throw APIError.from('UNAUTHORIZED', UNAUTHORIZED)
+        return { user, renewed }
       })
-      if (!user) throw APIError.from('UNAUTHORIZED', UNAUTHORIZED)
-      await renewSession(ctx, current)
+      if (renewed) await setSessionCookie(ctx, { session: renewed, user })
       return ctx.json({ identity: toPublicIdentity(user) })
     }),
   },
