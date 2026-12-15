@@ -589,4 +589,53 @@ describe('renewal is part of the write', () => {
     expect(setCookies(response)).toEqual([])
     expect(await count('session')).toBe(0)
   })
+
+  /** Holds the session row until the session has expired in the holding transaction itself, then commits. */
+  const holdUntilExpired = async () => {
+    const client = await database.pool.connect()
+    await client.query('begin')
+    await client.query('select 1 from session for update')
+    return {
+      expire: async () => {
+        await client.query(`update session set expires_at = now() - interval '1 second'`)
+        await client.query('commit')
+        client.release()
+      },
+    }
+  }
+
+  it('PATCH /api/me for a session that expires while waiting for the row lock answers 401 and changes nothing', async () => {
+    const app = createIdentityApp(database)
+    const cookie = cookieHeader(await createGuest(app, 'Ana'))
+    await database.pool.query(`update session set expires_at = now() + interval '5 seconds'`)
+    const held = await holdUntilExpired()
+
+    const racing = patch(app, cookie)
+    expect(await settledWithin(racing, 300)).toBe(false)
+    await held.expire()
+    const response = await racing
+
+    expect(response.statusCode).toBe(401)
+    expect(setCookies(response)).toEqual([])
+    expect((await database.pool.query('select nickname from "user"')).rows).toEqual([{ nickname: 'Ana' }])
+    const { rows } = await database.pool.query('select expires_at < now() as expired from session')
+    expect(rows).toEqual([{ expired: true }])
+  })
+
+  it('a repeated POST /api/guests for a session that expires while waiting for the row lock answers 401 and does not renew it', async () => {
+    const app = createIdentityApp(database)
+    const cookie = cookieHeader(await createGuest(app, 'Ana'))
+    await database.pool.query(`update session set expires_at = now() + interval '5 seconds'`)
+    const held = await holdUntilExpired()
+
+    const racing = createGuest(app, 'Ana', cookie)
+    expect(await settledWithin(racing, 300)).toBe(false)
+    await held.expire()
+    const response = await racing
+
+    expect(response.statusCode).toBe(401)
+    expect(setCookies(response)).toEqual([])
+    const { rows } = await database.pool.query('select expires_at < now() as expired from session')
+    expect(rows).toEqual([{ expired: true }])
+  })
 })

@@ -49,15 +49,21 @@ type Trx = Parameters<Parameters<EndpointContext['context']['adapter']['transact
 
 /**
  * Inside the write's transaction: confirms the session still exists (row lock, so a concurrent sign-out waits
- * for the commit or has already won) and, when it is due, extends it (sliding renewal, ADR-0019). Losing the
+ * for the commit or has already won) and, when it is due (by the locked row's expiry), extends it (sliding renewal, ADR-0019). Losing the
  * session throws 401, which rolls the write back: authorization lost is never reported as success.
  * Returns the renewed session; the caller sets its cookie only after the commit.
  */
 const confirmAndRenew = async (ctx: EndpointContext, trx: Trx, { session }: Current): Promise<Session | null> => {
-  const locked = await currentTransaction().execute(sql`select 1 from session where token = ${session.token} for update`)
-  if (locked.rows.length === 0) throw APIError.from('UNAUTHORIZED', UNAUTHORIZED)
+  const locked = await currentTransaction().execute<{ expires_at: Date | string }>(
+    sql`select expires_at from session where token = ${session.token} for update`,
+  )
+  // Judge the locked row, not the copy read before waiting: the session may have expired meanwhile.
+  const lockedExpiry = locked.rows[0]?.expires_at
+  // Drizzle's raw results may carry timestamps as strings.
+  const expiresAt = lockedExpiry === undefined ? undefined : new Date(lockedExpiry)
+  if (!expiresAt || expiresAt.getTime() <= Date.now()) throw APIError.from('UNAUTHORIZED', UNAUTHORIZED)
   const { expiresIn, updateAge } = ctx.context.sessionConfig
-  if (session.expiresAt.getTime() - expiresIn * 1000 + updateAge * 1000 > Date.now()) return null
+  if (expiresAt.getTime() - expiresIn * 1000 + updateAge * 1000 > Date.now()) return null
   const renewed = await trx.update<Session>({
     model: 'session',
     where: [{ field: 'token', value: session.token }],
