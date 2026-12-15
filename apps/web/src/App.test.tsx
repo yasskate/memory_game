@@ -1,10 +1,17 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { PROGRESS_STORAGE_KEY } from './utils/progressStorage'
 
 type User = ReturnType<typeof userEvent.setup>
+
+/** The app opens on the home; these tests play the solo game, so they enter it first. */
+const renderSolo = () => {
+  const view = render(<App />)
+  fireEvent.click(screen.getByRole('button', { name: /^(Jugar solo|Play solo)$/ }))
+  return view
+}
 
 const storedProgress = () => JSON.parse(window.localStorage.getItem(PROGRESS_STORAGE_KEY) ?? 'null')
 
@@ -44,7 +51,7 @@ const winGame = async (user: User, beforeLastPair?: () => void) => {
 
 describe('App header', () => {
   it('shows the Memo Clash wordmark with a gold "Clash" and a decorative logo', () => {
-    render(<App />)
+    renderSolo()
 
     const heading = screen.getByRole('heading', { level: 1, name: 'Memo Clash' })
     expect(within(heading).getByText('Clash')).toBeInTheDocument()
@@ -56,7 +63,7 @@ describe('App header', () => {
 
   it('switches language with ES/EN buttons that keep a full accessible name and lang', async () => {
     const user = userEvent.setup()
-    render(<App />)
+    renderSolo()
 
     const es = screen.getByRole('button', { name: 'Español' })
     const en = screen.getByRole('button', { name: 'English' })
@@ -76,7 +83,7 @@ describe('App header', () => {
 
 describe('App', () => {
   it('renders a complete, playable board at the default medium difficulty', () => {
-    render(<App />)
+    renderSolo()
 
     expect(screen.getByRole('heading', { name: 'Memo Clash' })).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'Carta oculta' })).toHaveLength(24)
@@ -95,7 +102,7 @@ describe('App', () => {
     ['Difícil', 32],
   ])('deals the right number of cards for %s and remembers the choice', async (label, cardCount) => {
     const user = userEvent.setup()
-    const { unmount } = render(<App />)
+    const { unmount } = renderSolo()
 
     await user.click(screen.getByRole('button', { name: label }))
 
@@ -103,6 +110,7 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: label })).toHaveAttribute('aria-pressed', 'true')
 
     unmount()
+    // A reload keeps the screen (history state), so the game is still on.
     render(<App />)
 
     expect(screen.getAllByRole('button', { name: 'Carta oculta' })).toHaveLength(cardCount)
@@ -112,7 +120,7 @@ describe('App', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       const user = userEvent.setup()
-      render(<App />)
+      renderSolo()
       const buttons = screen.getAllByRole('button', { name: 'Carta oculta' })
       const faceOf = (button: HTMLElement) => button.querySelector('.card-face--front img')?.getAttribute('src')
       const second = buttons.find(button => faceOf(button) !== faceOf(buttons[0]))!
@@ -134,7 +142,7 @@ describe('App', () => {
 
   it('shows a win dialog with the moves and saves the first result as the best', async () => {
     const user = userEvent.setup()
-    render(<App />)
+    renderSolo()
     await user.click(screen.getByRole('button', { name: 'Fácil' }))
 
     const pairCount = await winGame(user)
@@ -156,7 +164,7 @@ describe('App', () => {
       JSON.stringify({ difficulty: 'easy', bestMoves: { easy: 8, medium: null, hard: null } }),
     )
     const user = userEvent.setup()
-    render(<App />)
+    renderSolo()
 
     expect(stat('Récord')).toHaveTextContent('8')
 
@@ -172,7 +180,7 @@ describe('App', () => {
     const spy = vi.spyOn(performance, 'now').mockImplementation(() => now)
     try {
       const user = userEvent.setup()
-      render(<App />)
+      renderSolo()
       await user.click(screen.getByRole('button', { name: 'Fácil' }))
       await winGame(user, () => {
         now = 84000
@@ -200,7 +208,7 @@ describe('App', () => {
     const spy = vi.spyOn(performance, 'now').mockImplementation(() => now)
     try {
       const user = userEvent.setup()
-      render(<App />)
+      renderSolo()
       await user.click(screen.getByRole('button', { name: 'English' }))
       await user.click(screen.getByRole('button', { name: 'Easy' }))
       await winGame(user, () => {
@@ -214,7 +222,7 @@ describe('App', () => {
 
   it('lets the player view the board, then shows the dialog again after the next win', async () => {
     const user = userEvent.setup()
-    render(<App />)
+    renderSolo()
     await user.click(screen.getByRole('button', { name: 'Fácil' }))
     await winGame(user)
 
@@ -236,7 +244,7 @@ describe('App', () => {
 
   it('switches the game interface and document metadata to English', async () => {
     const user = userEvent.setup()
-    render(<App />)
+    renderSolo()
 
     await user.click(screen.getByRole('button', { name: 'English' }))
 
@@ -263,7 +271,7 @@ describe('App', () => {
   describe('stats and status line', () => {
     it('counts a found pair and announces it', async () => {
       const user = userEvent.setup()
-      render(<App />)
+      renderSolo()
       const [first, second] = pairsOnBoard()[0]
 
       await user.click(first)
@@ -279,7 +287,7 @@ describe('App', () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
       try {
         const user = userEvent.setup()
-        render(<App />)
+        renderSolo()
         const [a, b] = pairsOnBoard()
 
         await user.click(a[0])
@@ -300,7 +308,7 @@ describe('App', () => {
 
     it('re-announces two equal results in a row by emptying the same status node between them', async () => {
       const user = userEvent.setup()
-      render(<App />)
+      renderSolo()
       const status = screen.getByRole('status')
       const [pairA, pairB] = pairsOnBoard()
       const sequence = [status.textContent]
@@ -322,7 +330,7 @@ describe('App', () => {
 
     it('leaves the status line empty when the game is won', async () => {
       const user = userEvent.setup()
-      render(<App />)
+      renderSolo()
       await user.click(screen.getByRole('button', { name: 'Fácil' }))
 
       await winGame(user)
@@ -333,7 +341,7 @@ describe('App', () => {
 
     it('resets stats and message on a new game', async () => {
       const user = userEvent.setup()
-      render(<App />)
+      renderSolo()
       const [first, second] = pairsOnBoard()[0]
       await user.click(first)
       await user.click(second)
@@ -348,7 +356,7 @@ describe('App', () => {
 
     it('shows the clock and the messages in English and keeps the clock out of the live region', async () => {
       const user = userEvent.setup()
-      render(<App />)
+      renderSolo()
       await user.click(screen.getByRole('button', { name: 'English' }))
       const [first, second] = pairsOnBoard()[0]
       await user.click(first)
@@ -362,7 +370,7 @@ describe('App', () => {
 
     it('shows the mismatch message in English', async () => {
       const user = userEvent.setup()
-      render(<App />)
+      renderSolo()
       await user.click(screen.getByRole('button', { name: 'English' }))
       const [a, b] = pairsOnBoard()
       await user.click(a[0])

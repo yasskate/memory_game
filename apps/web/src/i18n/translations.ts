@@ -27,6 +27,65 @@ export interface NicknameStrings {
   versionExhausted: string
 }
 
+export interface ChallengeErrorStrings {
+  openChallenges: (max: number) => string
+  activeMatch: string
+  rateLimited: string
+  unauthorized: string
+  network: string
+  server: string
+  invalid: string
+  notFound: string
+  full: string
+  expired: string
+  cancelled: string
+  unavailable: string
+  replaced: string
+  versionOld: string
+  versionNew: string
+  reload: string
+  retry: string
+}
+
+export interface HomeStrings {
+  heading: string
+  comingSoon: string
+  solo: { title: string; description: string; action: string }
+  versus: { title: string; description: string; action: string }
+  rooms: { title: string; description: string }
+  backHome: string
+  goHome: string
+  nicknameChip: (nickname: string) => string
+  loading: string
+}
+
+export interface ChallengeStrings {
+  creating: string
+  shareTitle: string
+  shareHint: (difficulty: string) => string
+  linkLabel: string
+  share: string
+  whatsapp: string
+  telegram: string
+  copy: string
+  copied: string
+  copyFailed: string
+  shareMessage: string
+  cancel: string
+  cancelled: string
+  enterRoom: string
+  previewLoading: string
+  previewFrom: (nickname: string) => string
+  previewLevel: (difficulty: string) => string
+  accept: string
+  roomTitle: string
+  roomConnecting: string
+  roomWaiting: string
+  roomJoined: string
+  leaveRoom: string
+  errors: ChallengeErrorStrings
+}
+
 export interface TranslationStrings {
   title: string
   intro: string
@@ -59,6 +118,8 @@ export interface TranslationStrings {
   documentTitle: string
   description: string
   nickname: NicknameStrings
+  home: HomeStrings
+  challenge: ChallengeStrings
 }
 
 const spanishMoves = (moves: number) => `${moves} ${moves === 1 ? 'movimiento' : 'movimientos'}`
@@ -128,6 +189,61 @@ export const translations: Record<Language, TranslationStrings> = {
       versionNew: 'Estamos actualizando, intenta en un minuto.',
       versionExhausted: 'No pudimos conectar. Intenta más tarde.',
     },
+    home: {
+      heading: '¿Cómo quieres jugar?',
+      comingSoon: 'Próximamente',
+      solo: { title: 'Solo', description: 'Encuentra todas las parejas a tu ritmo.', action: 'Jugar solo' },
+      versus: { title: 'Reto 1 contra 1', description: 'Reta a alguien con un enlace y jueguen en tiempo real.', action: 'Crear reto' },
+      rooms: { title: 'Salas', description: 'Juega con más personas en una sala.' },
+      backHome: 'Volver al inicio',
+      goHome: 'Ir al inicio',
+      nicknameChip: nickname => `Apodo: ${nickname}. Cambiar`,
+      loading: 'Cargando…',
+    },
+    challenge: {
+      creating: 'Creando tu reto…',
+      shareTitle: 'Tu reto está listo',
+      shareHint: difficulty => `Nivel ${difficulty}. Comparte el enlace: vence en 24 horas.`,
+      linkLabel: 'Enlace del reto',
+      share: 'Compartir',
+      whatsapp: 'WhatsApp',
+      telegram: 'Telegram',
+      copy: 'Copiar enlace',
+      copied: 'Enlace copiado.',
+      copyFailed: 'No pudimos copiarlo solo. Selecciona el enlace y cópialo.',
+      shareMessage: 'Te reto a una partida de Memo Clash:',
+      cancel: 'Cancelar reto',
+      cancelled: 'Reto cancelado.',
+      enterRoom: 'Esperar en la sala',
+      previewLoading: 'Cargando el reto…',
+      previewFrom: nickname => `${nickname} te reta a una partida 1 contra 1.`,
+      previewLevel: difficulty => `Nivel ${difficulty}`,
+      accept: 'Aceptar reto',
+      roomTitle: 'Sala del reto',
+      roomConnecting: 'Conectando con la sala…',
+      roomWaiting: 'Esperando a tu rival…',
+      roomJoined: 'Ya estás en la sala.',
+      leaveRoom: 'Salir de la sala',
+      errors: {
+        openChallenges: max => `Ya tienes ${max} retos abiertos. Cancela uno o espera a que venza.`,
+        activeMatch: 'Ya tienes una partida en curso. Termínala antes de empezar otra.',
+        rateLimited: 'Vas muy rápido. Espera un momento e inténtalo de nuevo.',
+        unauthorized: 'Tu sesión venció. Elige un apodo para continuar.',
+        network: 'No pudimos conectar. Revisa tu conexión e inténtalo de nuevo.',
+        server: 'Algo falló en el servidor. Inténtalo de nuevo en un momento.',
+        invalid: 'Ese enlace no es válido. Pídele uno nuevo a quien te retó.',
+        notFound: 'No encontramos este reto. Revisa que el enlace esté completo.',
+        full: 'Este reto ya tiene rival. Pídele a quien te lo mandó que cree otro.',
+        expired: 'Este reto venció. Pídele uno nuevo a quien te retó.',
+        cancelled: 'Quien te retó canceló este reto.',
+        unavailable: 'Los retos 1 contra 1 no están disponibles por ahora. Puedes jugar solo.',
+        replaced: 'La partida continúa en otra pestaña o dispositivo.',
+        versionOld: 'Hay una versión nueva, recarga la página.',
+        versionNew: 'Estamos actualizando, intenta en un minuto.',
+        reload: 'Recargar la página',
+        retry: 'Reintentar',
+      },
+    },
   },
   en: {
     title: 'Memo Clash',
@@ -191,6 +307,61 @@ export const translations: Record<Language, TranslationStrings> = {
       versionOld: 'A new version is available, reload the page.',
       versionNew: "We're updating, try again in a minute.",
       versionExhausted: "We couldn't connect. Try again later.",
+    },
+    home: {
+      heading: 'How do you want to play?',
+      comingSoon: 'Coming soon',
+      solo: { title: 'Solo', description: 'Find every pair at your own pace.', action: 'Play solo' },
+      versus: { title: '1 vs 1 challenge', description: 'Challenge someone with a link and play in real time.', action: 'Create challenge' },
+      rooms: { title: 'Rooms', description: 'Play with more people in a room.' },
+      backHome: 'Back to home',
+      goHome: 'Go to home',
+      nicknameChip: nickname => `Nickname: ${nickname}. Change`,
+      loading: 'Loading…',
+    },
+    challenge: {
+      creating: 'Creating your challenge…',
+      shareTitle: 'Your challenge is ready',
+      shareHint: difficulty => `${difficulty} level. Share the link: it expires in 24 hours.`,
+      linkLabel: 'Challenge link',
+      share: 'Share',
+      whatsapp: 'WhatsApp',
+      telegram: 'Telegram',
+      copy: 'Copy link',
+      copied: 'Link copied.',
+      copyFailed: "We couldn't copy it automatically. Select the link and copy it.",
+      shareMessage: 'I challenge you to a Memo Clash game:',
+      cancel: 'Cancel challenge',
+      cancelled: 'Challenge cancelled.',
+      enterRoom: 'Wait in the room',
+      previewLoading: 'Loading the challenge…',
+      previewFrom: nickname => `${nickname} challenges you to a 1 vs 1 game.`,
+      previewLevel: difficulty => `${difficulty} level`,
+      accept: 'Accept challenge',
+      roomTitle: 'Challenge room',
+      roomConnecting: 'Connecting to the room…',
+      roomWaiting: 'Waiting for your opponent…',
+      roomJoined: "You're in the room.",
+      leaveRoom: 'Leave the room',
+      errors: {
+        openChallenges: max => `You already have ${max} open challenges. Cancel one or wait for it to expire.`,
+        activeMatch: 'You already have a game in progress. Finish it before starting another.',
+        rateLimited: "You're going too fast. Wait a moment and try again.",
+        unauthorized: 'Your session expired. Choose a nickname to continue.',
+        network: "Could not connect. Check your connection and try again.",
+        server: 'Something went wrong on the server. Try again in a moment.',
+        invalid: 'That link is not valid. Ask for a new one.',
+        notFound: "We couldn't find this challenge. Check that the link is complete.",
+        full: 'This challenge already has an opponent. Ask whoever sent it to create another.',
+        expired: 'This challenge expired. Ask for a new one.',
+        cancelled: 'The challenger cancelled this challenge.',
+        unavailable: '1 vs 1 challenges are not available right now. You can play solo.',
+        replaced: 'The game continues in another tab or device.',
+        versionOld: 'A new version is available, reload the page.',
+        versionNew: "We're updating, try again in a minute.",
+        reload: 'Reload the page',
+        retry: 'Try again',
+      },
     },
   },
 }
