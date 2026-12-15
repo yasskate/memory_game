@@ -60,6 +60,9 @@ export const user = pgTable(
     nickname: text('nickname'),
     // NFC + lowercase of nickname, computed by nicknameKey() in @memory-game/game; never depends on collation.
     nicknameKey: text('nickname_key'),
+    // Durable "last seen" for guest deletion (ADR-0017): bumped by identity and match writes through
+    // touchUserActivity. Sessions and terminal matches get deleted, so they cannot serve as the evidence.
+    lastActiveAt: timestamptz('last_active_at').defaultNow().notNull(),
   },
   table => [
     // Registered users cannot share a nickname; anonymous users can (ADR-0009).
@@ -166,6 +169,8 @@ export const matches = pgTable(
   table => [
     unique('matches_created_by_client_game_id').on(table.createdBy, table.clientGameId),
     index('matches_finished_at_id_idx').on(table.finishedAt, table.id),
+    // Guest deletion (ADR-0017) looks up a user's matches by creator.
+    index('matches_created_by_idx').on(table.createdBy),
     index('matches_status_expires_at_idx').on(table.status, table.expiresAt),
     check('matches_versus_has_code', sql`${table.mode} = 'solo' or ${table.code} is not null`),
   ],

@@ -6,6 +6,7 @@ import { sql } from 'drizzle-orm'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { TransactionLike } from '../limits/limiter'
+import { touchUserActivity } from './activity'
 import { currentTransaction, isRegisteredNickname, lockNickname } from './nicknameLock'
 
 /** What the web app learns about the user. Never carries tokens, emails or Better Auth internals. */
@@ -80,6 +81,8 @@ const confirmAndRenew = async (ctx: EndpointContext, trx: Trx, { session }: Curr
   const expiresAt = lockedExpiry === undefined ? undefined : new Date(lockedExpiry)
   if (!expiresAt || expiresAt.getTime() <= Date.now()) throw APIError.from('UNAUTHORIZED', UNAUTHORIZED)
   if (!isRenewalDue(ctx, expiresAt)) return null
+  // Lock order: session rows (held above), then the user row.
+  await touchUserActivity(currentTransaction(), session.userId)
   const { expiresIn } = ctx.context.sessionConfig
   const renewed = await trx.update<Session>({
     model: 'session',
@@ -194,6 +197,7 @@ export const guestIdentity = ({ reserveSlot }: { reserveSlot?: ReserveGuestSlot 
         await lockNickname(transaction, key)
         if (await isRegisteredNickname(transaction, key, current.user.id)) throw APIError.from('CONFLICT', NICKNAME_TAKEN)
         const renewed = await confirmAndRenew(ctx, trx, current)
+        await touchUserActivity(transaction, current.user.id)
         const user = await trx.update<User>({
           model: 'user',
           where: [{ field: 'id', value: current.user.id }],

@@ -1,7 +1,8 @@
 import type pg from 'pg'
+import { deleteInactiveGuests } from './deleteGuest'
 
 // Daily cleanup (ADR-0017). Each step is one idempotent statement, so a failed run can simply be retried.
-// Deleting inactive guests and anonymizing their matches arrives with the auth tables (phase 4/8).
+// Inactive guests are deleted by deleteGuest.ts, before expired sessions are purged (a session is evidence of activity).
 
 /** Instances that own matches but stopped sending heartbeats this long ago are presumed dead (ADR-0011). */
 export const OWNER_LOST_AFTER = '2 minutes'
@@ -22,6 +23,11 @@ export interface CleanupResult {
   deletedMatches: number
   deletedInstances: number
   expiredRateLimits: number
+  deletedGuests: number
+  skippedGuests: number
+  failedGuests: number
+  purgedSessions: number
+  purgedVerifications: number
 }
 
 export const runCleanup = async (pool: pg.Pool): Promise<CleanupResult> => {
@@ -38,6 +44,11 @@ export const runCleanup = async (pool: pg.Pool): Promise<CleanupResult> => {
                                   where heartbeat_at < now() - $1::interval))`,
     [OWNER_LOST_AFTER],
   )
+
+  const guests = await deleteInactiveGuests(pool, OWNER_LOST_AFTER)
+
+  const purgedSessions = await pool.query('delete from session where expires_at <= now()')
+  const purgedVerifications = await pool.query('delete from verification where expires_at <= now()')
 
   const deletedMatches = await pool.query(
     `delete from matches
@@ -63,5 +74,10 @@ export const runCleanup = async (pool: pg.Pool): Promise<CleanupResult> => {
     deletedMatches: deletedMatches.rowCount ?? 0,
     deletedInstances: deletedInstances.rowCount ?? 0,
     expiredRateLimits: expiredRateLimits.rowCount ?? 0,
+    deletedGuests: guests.deleted,
+    skippedGuests: guests.skipped,
+    failedGuests: guests.failed,
+    purgedSessions: purgedSessions.rowCount ?? 0,
+    purgedVerifications: purgedVerifications.rowCount ?? 0,
   }
 }

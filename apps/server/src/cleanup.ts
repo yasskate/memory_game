@@ -12,7 +12,10 @@ const database = createDatabase(databaseUrl, { maxConnections: 1, statementTimeo
 try {
   const result = await runCleanup(database.pool)
   console.log(JSON.stringify({ level: 'info', msg: 'cleanup.finished', ...result }))
-  if (healthcheckUrl) {
+  // A guest that could not be deleted is retried tomorrow, but the run must not look healthy.
+  if (result.failedGuests > 0) {
+    process.exitCode = 1
+  } else if (healthcheckUrl) {
     await fetch(healthcheckUrl, { method: 'POST', signal: AbortSignal.timeout(10_000) }).catch(error => {
       console.error(JSON.stringify({ level: 'warn', msg: 'healthcheck ping failed', error: sanitizeError(error) }))
     })
