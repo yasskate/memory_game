@@ -1,0 +1,280 @@
+# Manual operativo de Memo Clash
+
+Guía por tareas para operar los entornos, publicar versiones y recuperarse de fallos (fase 3b). Solo registra hechos contrastados con GitHub, Railway y Vercel, o con el código del repo. Lo que no se pudo comprobar está marcado **a verificar**. Nunca se escriben secretos: solo el nombre de la variable y dónde se define.
+
+Decisiones de fondo: ADR-0016 (entornos y releases), ADR-0017 (retención y respaldos), ADR-0018 (validación, logs, monitoreo), ADR-0019 (sesiones) y ADR-0020 (alerta de gasto).
+
+## 1. Mapa de entornos
+
+| Entorno | Web | API | Rama de git | Entorno de Railway |
+|---|---|---|---|---|
+| Producción | `memo-clash.eyasser-batas.dev` | `api.memo-clash.eyasser-batas.dev` | `production` | `production` |
+| Staging | `staging.memo-clash.eyasser-batas.dev` | `api.staging.memo-clash.eyasser-batas.dev` | `main` | `staging` |
+
+Las demás ramas generan previews de Vercel (solo modo solitario; no comparten sitio con el API).
+
+### Vercel
+
+- Proyecto `yb-memory-game`, *Root Directory* `apps/web`.
+- *Production Branch* = `production` (`link.productionBranch`). Se cambia en *Settings → Environments → Production → Branch Tracking*, no en *Settings → Git*.
+- *Vercel Authentication* desactivada (`ssoProtection` es `null`), para que staging y los previews sean públicos (ADR-0016).
+- `memo-clash.eyasser-batas.dev` es el dominio de producción y `staging.memo-clash...` está asignado a la rama `main` (`gitBranch`) como dominio de Preview.
+- Verificado por API (2026-12): los tres puntos anteriores. Para comprobarlos, solo lectura:
+
+  ```bash
+  vercel api /v9/projects/yb-memory-game --scope yasser-batas-projects          # link.productionBranch, ssoProtection
+  vercel api /v9/projects/yb-memory-game/domains --scope yasser-batas-projects  # dominios y gitBranch
+  ```
+- La web publica `version.json` con `VERCEL_GIT_COMMIT_SHA`.
+
+### Railway
+
+- Proyecto `memo-clash`, con los entornos `production` y `staging`.
+- Servicios:
+  - `server` (verificado en Railway con `get-service-config`): Dockerfile `apps/server/Dockerfile`, pre-deploy `node dist/migrate.js`, healthcheck `/health`. El `server` de staging **duerme cuando está inactivo** (`sleepApplication`); la primera petición tras dormir tarda más. Producción siempre encendido.
+  - `cleanup`: cron `0 9 * * *` (UTC), ejecuta `node dist/cleanup.js` y termina. Railway puede retrasar unos minutos la ejecución.
+  - `Postgres`: imagen `postgres-ssl:18`, región `us-east4-eqdc4a` (Virginia). Cada entorno tiene el suyo, con su volumen. Sin acceso público.
+- Verificado en Railway: en staging `sleepApplication` es `true`; los watch patterns, el pre-deploy `node dist/migrate.js`, el healthcheck `/health` y la región `us-east4-eqdc4a` coinciden con `railway.ts`. Producción: `server` y `cleanup` desplegaron `fcdc71d` y las migraciones se aplicaron. La programación del cron de `cleanup` sale de `railway.ts` (no se leyó aparte en la plataforma).
+- La fuente (rama, watch paths, "Wait for CI") está en `.railway/railway.ts`.
+- `GET /health` devuelve `version` con el SHA desplegado (de `RAILWAY_GIT_COMMIT_SHA`).
+
+### DNS
+
+- La zona `eyasser-batas.dev` vive en **Vercel DNS** (nameservers `ns1.vercel-dns.com` y `ns2.vercel-dns.com`).
+- Los subdominios del API son CNAME hacia Railway, cada uno con un TXT `_railway-verify.<host>`. Los valores exactos los muestra Railway (`railway domain status <dominio>`).
+- Los subdominios web son CNAME hacia el destino Vercel del proyecto.
+
+### Agregar un dominio web asociado a una rama
+
+El dashboard no permite asignar un dominio a una rama, así que se hace con la API de Vercel:
+
+```bash
+vercel api /v10/projects/yb-memory-game/domains -X POST \
+  -f name=<dominio> -f gitBranch=<rama> --scope yasser-batas-projects
+```
+
+- Falla con `400` si la rama es la *Production Branch* (`production`): el dominio de producción se agrega sin `gitBranch`.
+- El registro DNS requerido sale de:
+
+  ```bash
+  vercel api /v6/domains/<dominio>/config -q projectIdOrName=yb-memory-game --scope yasser-batas-projects
+  ```
+
+  y se crea con la CLI (verificado: así se crearon los CNAME y TXT de `api.staging.memo-clash`, `api.memo-clash`, `memo-clash` y `staging.memo-clash`, comprobados con `dig @ns1.vercel-dns.com`):
+
+  ```bash
+  vercel dns add eyasser-batas.dev <nombre> CNAME <valor> --scope yasser-batas-projects
+  vercel dns add eyasser-batas.dev <nombre> TXT <valor> --scope yasser-batas-projects
+  vercel dns ls eyasser-batas.dev --scope yasser-batas-projects   # listar registros
+  vercel dns rm <rec_id> --scope yasser-batas-projects            # borrar uno
+  ```
+
+  Mantén `--scope yasser-batas-projects` en todos los comandos `vercel api`.
+- Este comando cambia Vercel: ejecútalo solo con aprobación del propietario.
+
+### Gotcha: caché del resolvedor local
+
+El resolvedor DNS de tu máquina puede servir respuestas viejas (por ejemplo, un dominio recién creado que "no existe"). Comprueba contra un servidor autoritativo o público:
+
+```bash
+dig @ns1.vercel-dns.com staging.memo-clash.eyasser-batas.dev
+dig @1.1.1.1 api.memo-clash.eyasser-batas.dev
+```
+
+## 2. Secretos y variables
+
+Ningún valor secreto vive en el repo. `.railway/railway.ts` los declara con `preserve()`: conserva lo que haya en Railway y no crea nada.
+
+| Nombre | Dónde se define | Estado |
+|---|---|---|
+| `BETTER_AUTH_SECRET` | Dashboard de Railway, servicio `server`, **un valor aleatorio distinto por entorno** | **Pendiente.** Obligatorio antes de la fase 4 |
+| `HEALTHCHECK_URL` | Dashboard de Railway, servicio `cleanup`, por entorno | **Pendiente** (falta la cuenta de Healthchecks.io) |
+| `PRODUCTION_DEPLOY_KEY` | Secreto del GitHub Environment `production-release` | Configurado |
+
+Las demás variables (`DATABASE_URL`, `BETTER_AUTH_URL`, `WEB_ORIGIN`, `HOST`, `LOG_LEVEL`) las declara `railway.ts`. `VITE_API_URL` de la web aún no está definida en Vercel; la web no la consume hasta la fase 4 (ver pendientes).
+
+### Rotar la llave de despliegue
+
+Regla: el repo debe tener **exactamente una** deploy key con escritura (`gh repo deploy-key list`). El bypass `DeployKey` del ruleset no está atado a una llave (`actor_id` nulo): cualquier deploy key con escritura salta la regla de `production`. Por eso rotarla no requiere cambiar el ruleset, y una llave vieja con escritura debe borrarse.
+
+La llave pública está registrada como *deploy key* "release workflow: production branch", con escritura, y es el único bypass de la regla de `production`.
+
+1. Genera el par en un directorio temporal:
+
+   ```bash
+   d=$(mktemp -d) && ssh-keygen -t ed25519 -N "" -C "release workflow: production branch" -f "$d/key"
+   ```
+
+2. Registra la pública con escritura, con un título distinto del actual mientras conviven:
+
+   ```bash
+   gh repo deploy-key add "$d/key.pub" --repo yasskate/memory_game --title "release workflow: production branch (new)" --allow-write
+   ```
+
+3. Guarda la privada como secreto del Environment:
+
+   ```bash
+   gh secret set PRODUCTION_DEPLOY_KEY --env production-release --repo yasskate/memory_game < "$d/key"
+   ```
+
+4. Borra la llave vieja (no hay que tocar el ruleset): `gh repo deploy-key list` y luego `gh repo deploy-key delete <id>`.
+5. Borra los archivos locales: `rm -rf "$d"`.
+6. Comprueba con un release o rollback real que el workflow sigue pudiendo empujar (o espera al siguiente).
+
+Estos pasos cambian GitHub: requieren aprobación del propietario.
+
+## 3. Protecciones de GitHub (rulesets)
+
+Estado aplicado, leído con `gh api` (repo `yasskate/memory_game`):
+
+| Ruleset | Rama o tag | Reglas | Bypass |
+|---|---|---|---|
+| `main: PR + green CI` | `refs/heads/main` | `deletion`, `non_fast_forward`, `pull_request` (0 aprobaciones), `required_status_checks`: `verify`, `server-integration`, `docker` (GitHub Actions) | Rol de administrador del repo |
+| `production: release deploy key only` | `refs/heads/production` | `update`, `deletion`, `non_fast_forward` | Solo la deploy key |
+| `v* tags: admin-only creation` | `refs/tags/v*` | `creation` | Rol de administrador |
+| `v* tags: immutable` | `refs/tags/v*` | `update`, `deletion`, `non_fast_forward` | Ninguno |
+
+Consecuencia: nadie, ni el administrador, mueve `production` a mano; los tags `v*` solo los crea un administrador y nunca se modifican ni se borran.
+
+Verificación de solo lectura:
+
+```bash
+gh api repos/yasskate/memory_game/rulesets --jq '.[]|[.id,.name,.enforcement]|@tsv'
+gh api repos/yasskate/memory_game/rules/branches/production
+gh api repos/yasskate/memory_game/rulesets/<id> --jq .current_user_can_bypass
+```
+
+`current_user_can_bypass` devuelve `always` si tu identidad puede saltarse el ruleset y `never` si no (por ejemplo, para tu usuario en `production`).
+
+## 4. Publicar una versión
+
+Precondiciones:
+
+- La CI de `main` está en verde para el commit que vas a publicar (`verify`, `server-integration`, `docker`).
+- Staging sirve contenido equivalente a ese commit. Staging despliega en los push a `main` que tocan las rutas vigiladas (`WATCH_PATHS` de `.railway/railway.ts`), y "Wait for CI" de Railway espera a que pasen los checks. Un commit solo de documentación no redespliega staging, y no hace falta.
+- El commit **ya contiene `release.yml`**: en un push de tag, GitHub ejecuta el YAML del commit etiquetado.
+
+Comandos (tags anotados, versión semver estricta `vX.Y.Z`):
+
+```bash
+git fetch origin
+git tag -a vX.Y.Z <sha> -m "Release vX.Y.Z"
+git push origin vX.Y.Z
+```
+
+Debes ser administrador del repo (regla de creación de tags).
+
+Qué comprueba el workflow (`.github/workflows/release.yml`, lógica en `scripts/release/`, siempre ejecutada desde `main`), en este orden y sin mover nada hasta el final:
+
+1. el tag tiene el formato `vX.Y.Z` y resuelve al commit empujado;
+2. ese commit está en `main`;
+3. la CI de ese commit pasó los tres checks requeridos;
+4. calcula el movimiento de `production` (fast-forward en promoción);
+5. staging sirve contenido equivalente: compara el SHA de `/health` y de `version.json` de staging con el tag, solo en las rutas del servidor y de la web (no exige SHA idéntico);
+6. mueve `production` con la deploy key (`--force-with-lease` sobre el SHA comprobado);
+7. recomprueba el tag remoto y crea el GitHub Release con notas generadas.
+
+Cómo leer el resultado: abre la ejecución en *Actions → Release* y el **Summary** del job. Éxito: `production moved (...) from <sha> to <sha>`, o `did not move production: it was already at <sha>` si ya estaba ahí. Si falla, ver la sección 6.
+
+Después, verifica producción:
+
+- `https://api.memo-clash.eyasser-batas.dev/health` responde sano (200, Postgres accesible).
+- El SHA desplegado (`version` de `/health`) tiene el mismo contenido que el tag en las rutas vigiladas del servidor: `git diff --stat <desplegado> <tag> -- <rutas del servidor>; echo "exit=$?"` (las mismas rutas de la sección 6). Salida vacía y `exit=0` significan contenido igual; cualquier salida de archivos o un `exit` distinto de 0 significa que no se puede dar por equivalente (un error de git también cuenta como fallo). Producción usa los mismos watch paths que staging: si la promoción solo cambia archivos fuera de ellos, Railway conserva el deployment anterior y `version` no será el SHA del tag; es normal.
+- Solo si el tag cambió rutas vigiladas se espera un deployment nuevo y `version` igual al SHA exacto del tag.
+- Web: compara `https://memo-clash.eyasser-batas.dev/version.json` con el tag de la misma forma, sobre las rutas de la web. Vercel construye cada push, así que normalmente coincide con el SHA del tag.
+
+## 5. Rollback
+
+Desde una versión anterior, ejecuta el workflow a mano desde `main`:
+
+```bash
+gh workflow run release.yml --ref main -f tag=vX.Y.Z
+```
+
+(o *Actions → Release → Run workflow*, rama `main`). Con otra rama el job se omite. El rollback valida el tag, que esté en `main` y que su CI esté en verde; mueve `production` a ese commit y **no crea Release**.
+
+- Las migraciones son aditivas (ADR-0006) y **no se revierten**: el servidor antiguo debe tolerar el esquema actual. El Summary lo recuerda.
+- La cola usa `concurrency.queue: max`: ninguna ejecución se cancela. Aun así, tras encolar un rollback revisa la lista de Actions (`gh run list --workflow release.yml`) para confirmar que se ejecutó.
+- Tras el rollback, verifica los deploys de Railway y Vercel y el `version` de `/health` de producción.
+
+## 6. Recuperación de releases fallidos
+
+Si el job falla, el Summary (función `summarize` de `scripts/release/lib.mjs`) dice en qué estado quedó `production`:
+
+| Mensaje del Summary | Significado | Qué hacer |
+|---|---|---|
+| `Failed BEFORE moving production` | Falló una validación; no se tocó nada | Corrige la causa que muestra el paso fallido y vuelve a ejecutar |
+| `production IS at <sha>` (*moved*) | La rama ya está en el destino, pero falló un paso posterior | No repitas la promoción: vuelve a ejecutar el workflow; el movimiento es un no-op y solo termina el Release |
+| `production was NOT moved` (*unchanged*) | El push no ocurrió | Es seguro volver a ejecutar |
+| `production is at an unexpected SHA` (*unexpected*) | Alguien movió la rama | Inspecciónala en GitHub antes de reintentar |
+| `production state is UNKNOWN` | No se pudo leer el remoto | Revisa la rama en GitHub antes de reintentar |
+| `GitHub Release: UNKNOWN` | La respuesta pudo perderse después de que GitHub creara el Release | Revisa *Releases*; si existe, vuelve a ejecutar (se omite la creación) |
+
+Casos concretos:
+
+- Si `production` ya está en el tag pero falta el Release y staging ya no coincide, el job **falla cerrado**. No crees el Release a mano: espera a que staging sirva contenido equivalente (que despierte o se redespliegue) y vuelve a ejecutar.
+- **Staging ya se adelantó al tag** (`production` está en el tag, falta el Release, y `main` avanzó con cambios relevantes): esperar o redesplegar no lo arregla. No rebobines staging. Camino recomendado: cuando la CI de `main` esté en verde y staging despliegue ese HEAD, crea un nuevo tag de parche (`vX.Y.Z+1`) sobre el HEAD actual de `main`. Ese tag promueve hacia adelante y crea su propio Release. El Release del tag viejo no se crea nunca: déjalo anotado en las notas del Release nuevo (editándolas con `gh release edit`).
+  Para comparar lo desplegado en staging con el tag:
+
+  ```bash
+  curl -s https://api.staging.memo-clash.eyasser-batas.dev/health     # "version" del servidor
+  curl -s https://staging.memo-clash.eyasser-batas.dev/version.json    # SHA de la web
+  git diff --stat <sha-desplegado> <tag> -- apps/server packages/game apps/web/package.json package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json .tool-versions .dockerignore .railway   # servidor
+  git diff --stat <sha-desplegado> <tag> -- apps/web packages/game package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json .tool-versions                                          # web
+  ```
+
+  Cómo leerlo: salida vacía y `exit=0` (añade `; echo "exit=$?"` a cada comando) en cada lista de rutas significan contenido equivalente; cualquier archivo listado o un `exit` distinto de 0 es una diferencia o un error y cuenta como fallo. Son las rutas de `.railway/railway.ts` y `scripts/release/lib.mjs`.
+- Un rollback fallido que quedó *moved* no crea Release: confirma que la rama llegó al destino y revisa los deploys.
+
+## 7. Railway
+
+Todo cambio de infraestructura pasa por `.railway/railway.ts` (necesita Railway CLI 5.42.1 o posterior y el proyecto enlazado; `pnpm install` en la raíz):
+
+```bash
+railway config plan --environment staging --out <archivo>
+# El propietario revisa y aprueba ese plan exacto. Postgres y su volumen no deben aparecer con cambios.
+railway config apply --environment staging --plan <archivo> --yes
+```
+
+Repite para `production`. Reglas:
+
+- Nunca apliques sin la aprobación explícita del propietario del plan exacto, y nunca desde CI.
+- No uses `--confirm-destructive` de forma rutinaria; un plan que borra algo se detiene y se consulta.
+- Lo no declarable se hace en el dashboard: dominios personalizados del servicio `server` (*Service → Settings → Networking*; luego `railway config plan --environment <entorno>` para detectar deriva), `BETTER_AUTH_SECRET` y `HEALTHCHECK_URL`.
+
+**Deriva:** `railway config plan --environment <entorno>` compara `railway.ts` con la plataforma; si muestra cambios, hay deriva (alguien cambió algo en el dashboard o el archivo está atrasado). Para inspeccionar el estado importado sin escribir nada, usa `railway config pull --json --environment <entorno>` (solo lectura, verificado con `--help`). **No** uses `railway config pull` sin `--json`: escribe archivos y puede sobrescribir `.railway/railway.ts` (hace falta `--force` si ya existe, pero no lo uses). Evita también `--include-variables`, que inserta valores de variables en el archivo.
+
+Operación diaria (solo lectura salvo `redeploy`):
+
+```bash
+railway logs --service server --environment production        # logs del servicio
+railway redeploy --service server --environment staging       # redespliega el último deployment (cambia el servicio: pedir aprobación)
+railway domain status api.memo-clash.eyasser-batas.dev --service server --environment production
+curl -s https://api.memo-clash.eyasser-batas.dev/health        # status, Postgres y "version" (SHA desplegado)
+curl -s https://memo-clash.eyasser-batas.dev/version.json      # SHA de la web
+```
+
+`railway logs` transmite en vivo por defecto; con `--lines` o `--since` trae historial. No pegues en tickets ni chats logs con URLs, correos, cookies, tokens o códigos de invitación (ADR-0018; el servidor ya los omite).
+
+Staging duerme cuando no hay tráfico: si `/health` tarda, vuelve a pedirlo antes de concluir que falló.
+
+## 8. Monitoreo y gasto
+
+- **Healthchecks.io** avisará si `cleanup` deja de correr (aviso diario, ADR-0018). Pendiente: crear la cuenta y definir `HEALTHCHECK_URL` en `cleanup`. Hasta entonces `cleanup` funciona sin aviso.
+- **Gasto:** alerta por correo de **8 USD** al mes en el workspace de Railway, **sin límite duro** (ADR-0020). El workspace se comparte con otro proyecto, así que la alerta cubre ambos y nada se apaga solo. Para revisar el consumo: `railway usage` y `railway usage limit`. Si llega la alerta, el propietario decide qué apagar.
+- **Respaldos:** diferidos a la fase 8 (ADR-0017). Hasta entonces la base de producción no tiene respaldo propio y el plan Hobby no incluye respaldos de volumen: no hay datos de jugadores que proteger todavía.
+
+## 9. Pendientes conocidos
+
+- Ensayo de rollback: publicar `v0.1.1` y volver a `v0.1.0`, sin tags de prueba.
+- Probar el ruleset de tags como actor sin bypass (intentar mover y borrar un tag `v*`, y crear uno sin ser administrador). Hoy solo se verificó la configuración.
+- Healthchecks.io: cuenta, aviso diario y `HEALTHCHECK_URL` en `cleanup`.
+- `BETTER_AUTH_SECRET` distinto en cada entorno, antes de la fase 4.
+- Respaldos y restauración (fase 8), incluido el registro de borrados fuera de la base.
+- Fase 4: definir `VITE_API_URL` en Vercel por entorno (Production y rama `main`); hoy no está definida y la web no la usa.
+
+## 10. Problemas conocidos
+
+- **"Wait for CI" de Railway** necesita que se acepten los permisos actualizados de la app de GitHub de Railway en `github.com/settings/installations`. Mientras no se aceptaron, los push a `main` no disparaban deploys de staging, ni siquiera se registraba un deploy SKIPPED.
+- **Al agregar un dominio en el dashboard de Vercel, escribe el nombre completo** (`staging.memo-clash.eyasser-batas.dev`). Escribir solo `staging.memo-clash` creó un dominio inválido en el proyecto, que hubo que quitar con `vercel api /v9/projects/yb-memory-game/domains/<nombre> -X DELETE --scope yasser-batas-projects`.
+- **Dominio asociado a una rama:** devuelve `DEPLOYMENT_NOT_FOUND` hasta que esa rama recibe un nuevo deployment en Vercel.

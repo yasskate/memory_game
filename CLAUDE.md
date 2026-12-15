@@ -13,6 +13,8 @@ AGENTS.md holds the project's working agreement; the essentials are repeated her
 
 ## Commands
 
+Operations (environments, secrets, rulesets, releases, rollback, Railway): `docs/operations/manual.md`.
+
 From the repo root:
 
 ```bash
