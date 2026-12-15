@@ -347,7 +347,8 @@ describe('useIdentity', () => {
       await started
       expect(result.current.state).toMatchObject({ status: 'error', retry: 'exhausted' })
       const calls = getSession.mock.calls.length
-      expect(calls).toBe(1 + RETRY_WINDOW_MS / RETRY_INTERVAL_MS)
+      // The attempt that would start exactly at the deadline is not made.
+      expect(calls).toBe(RETRY_WINDOW_MS / RETRY_INTERVAL_MS)
       await act(() => vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS))
       expect(getSession).toHaveBeenCalledTimes(calls)
 
@@ -394,6 +395,45 @@ describe('useIdentity', () => {
       expect(lastSignal?.aborted).toBe(true)
       expect(await started).toMatchObject({ ok: false, error: { kind: 'version-unsupported' } })
       expect(result.current.state).toMatchObject({ status: 'error', retry: 'exhausted' })
+    })
+
+    it('settles at the deadline even when the api ignores the abort signal and never settles', async () => {
+      let calls = 0
+      const getSession = vi.fn<IdentityApi['getSession']>(() => {
+        calls += 1
+        if (calls === 1) return new Promise((_, reject) => setTimeout(() => reject(versionError('new')), 9_000))
+        if (calls < 20) return Promise.reject(versionError('new'))
+        return new Promise(() => {}) // ignores the signal
+      })
+      const { result } = renderHook(() => useIdentity(fakeApi({ getSession })))
+      const started = begin(() => result.current.start())
+      await act(() => vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS))
+      expect(await started).toMatchObject({ ok: false, error: { kind: 'version-unsupported' } })
+      expect(result.current.state).toMatchObject({ status: 'error', retry: 'exhausted' })
+      expect(getSession).toHaveBeenCalledTimes(20)
+    })
+
+    it('does not start a new attempt when the deadline has been reached', async () => {
+      const getSession = vi.fn<IdentityApi['getSession']>(async () => {
+        throw versionError('new')
+      })
+      const { result } = renderHook(() => useIdentity(fakeApi({ getSession })))
+      const started = begin(() => result.current.start())
+      await act(() => vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS))
+      await started
+      expect(getSession).toHaveBeenCalledTimes(RETRY_WINDOW_MS / RETRY_INTERVAL_MS)
+      expect(result.current.state).toMatchObject({ status: 'error', retry: 'exhausted' })
+    })
+
+    it('a request that ignores the signal still ends as network after the timeout, outside the retry loop', async () => {
+      const getSession = vi.fn<IdentityApi['getSession']>(() => new Promise(() => {}))
+      const { result } = renderHook(() => useIdentity(fakeApi({ getSession })))
+      const started = begin(() => result.current.start())
+      await act(() => vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1))
+      expect(result.current.state.status).toBe('loading')
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      expect(await started).toMatchObject({ ok: false, error: { kind: 'network' } })
+      expect(result.current.state).toMatchObject({ status: 'error', error: { kind: 'network' }, retry: 'none' })
     })
 
     it('a request is aborted after the request timeout when the deadline is far', async () => {

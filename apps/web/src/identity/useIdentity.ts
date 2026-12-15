@@ -99,24 +99,26 @@ export function useIdentity(api: IdentityApi | null): UseIdentity {
       const deadline = Date.now() + RETRY_WINDOW_MS
       let lastVersionError: IdentityError | null = null
 
-      /** One request, capped by `min(request timeout, time left to the deadline)` and by the operation's own abort. */
+      /**
+       * One request, capped by `min(request timeout, time left to the deadline)`. The cap is a race, so it
+       * settles even when the api ignores the abort signal; the signal is aborted when the cap wins.
+       */
       const attempt = async (): Promise<Identity | null> => {
         const request = new AbortController()
         const abort = () => request.abort()
-        let timedOut = false
-        const timer = setTimeout(
-          () => {
-            timedOut = true
-            abort()
-          },
-          Math.max(0, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now())),
-        )
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => {
+              reject(new IdentityError('network')) // first, so an abort error from the api cannot win the race
+              abort()
+            },
+            Math.max(0, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now())),
+          )
+        })
         controller.signal.addEventListener('abort', abort, { once: true })
         try {
-          return await call(request.signal)
-        } catch (error) {
-          if (timedOut) throw new IdentityError('network')
-          throw error
+          return await Promise.race([call(request.signal), timeout])
         } finally {
           clearTimeout(timer)
           controller.signal.removeEventListener('abort', abort)
@@ -126,6 +128,12 @@ export function useIdentity(api: IdentityApi | null): UseIdentity {
       return (async (): Promise<IdentityResult> => {
         if (kind === 'session') commit({ status: 'loading' })
         for (;;) {
+          if (lastVersionError && deadline - Date.now() <= 0) {
+            // The window is over: no new attempt.
+            failedRef.current = again
+            commit({ status: 'error', error: lastVersionError, retry: 'exhausted' })
+            return { ok: false, error: lastVersionError }
+          }
           try {
             const identity = await attempt()
             failedRef.current = null
