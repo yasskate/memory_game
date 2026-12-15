@@ -52,3 +52,28 @@ describe('unknown routes and large bodies', () => {
     expect(response.statusCode).toBe(413)
   })
 })
+
+describe('GET /api/features', () => {
+  const build = (versusEnabled?: boolean) =>
+    buildApp({ checkDatabase: async () => {}, version: 'dev', webOrigin: 'https://web.test', ...(versusEnabled !== undefined && { versusEnabled }) })
+  const get = (app: ReturnType<typeof build>, headers: Record<string, string> = { 'x-protocol-version': '1' }) =>
+    app.inject({ method: 'GET', url: '/api/features', headers })
+
+  it('reports versus closed unless the switch is open, without a session and uncached', async () => {
+    for (const versusEnabled of [undefined, false]) {
+      const response = await get(build(versusEnabled))
+      expect(response.statusCode).toBe(200)
+      expect(response.json()).toEqual({ versus: false })
+      expect(response.headers['cache-control']).toBe('no-store')
+    }
+    const open = await get(build(true))
+    expect(open.json()).toEqual({ versus: true })
+    expect(open.headers['cache-control']).toBe('no-store')
+  })
+
+  it('sits behind the protocol version check', async () => {
+    const response = await get(build(true), {})
+    expect(response.statusCode).toBe(426)
+    expect(response.json()).toEqual({ error: 'version-unsupported', client: 'old' })
+  })
+})

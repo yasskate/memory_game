@@ -20,7 +20,7 @@ const OWNED_HEADERS = new Set(['vary', 'access-control-allow-origin', 'access-co
 /** Framing headers that describe Better Auth's body, not the one Fastify sends. */
 const FRAMING_HEADERS = new Set(['content-length', 'content-encoding', 'transfer-encoding', 'connection'])
 
-const toWebHeaders = (headers: IncomingHttpHeaders): Headers => {
+export const toWebHeaders = (headers: IncomingHttpHeaders): Headers => {
   const result = new Headers()
   for (const [name, value] of Object.entries(headers)) {
     if (value === undefined) continue
@@ -30,7 +30,7 @@ const toWebHeaders = (headers: IncomingHttpHeaders): Headers => {
 }
 
 /** Copies a Better Auth response's headers onto the reply: every Set-Cookie, without touching the CORS ones. */
-const copyHeaders = (headers: Headers, reply: FastifyReply) => {
+export const copyHeaders = (headers: Headers, reply: FastifyReply) => {
   headers.forEach((value, name) => {
     if (name === 'set-cookie' || OWNED_HEADERS.has(name) || FRAMING_HEADERS.has(name)) return
     reply.header(name, value)
