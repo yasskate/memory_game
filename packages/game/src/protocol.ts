@@ -237,13 +237,16 @@ export const roomDeadlinesSchema = z.object({
   rematchExpiresAt: isoDateSchema.optional(),
 })
 
-export const rematchViewSchema = z.object({
-  state: z.enum(['none', 'offered', 'accepted', 'rejected', 'expired', 'cancelled']),
-  offeredBy: seatSchema.optional(),
-  offerId: offerIdSchema.optional(),
-  /** Once accepted: the successor, recoverable by a client that missed `rematch:started`. */
-  next: rematchNextSchema.nullable().optional(),
-})
+/** Each state carries exactly what a client needs to act on it; other keys are stripped. */
+export const rematchViewSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('none') }),
+  z.object({ state: z.literal('offered'), offeredBy: seatSchema, offerId: offerIdSchema }),
+  /** The successor, so a client that missed `rematch:started` can still join it. */
+  z.object({ state: z.literal('accepted'), next: rematchNextSchema }),
+  z.object({ state: z.literal('rejected') }),
+  z.object({ state: z.literal('expired') }),
+  z.object({ state: z.literal('cancelled') }),
+])
 
 /**
  * Everything a player needs to render a match, personalized and sent whole on every change, so
@@ -271,6 +274,9 @@ export const roomViewSchema = z.object({
   serverNow: isoDateSchema,
   /** Grows within a `matchId`; clients only compare versions of the same match. */
   version: versionSchema,
+}).refine(view => view.rematch.state !== 'offered' || view.deadlines.rematchExpiresAt !== undefined, {
+  message: 'an open rematch offer needs deadlines.rematchExpiresAt',
+  path: ['deadlines', 'rematchExpiresAt'],
 })
 
 export type RoomPhase = (typeof ROOM_PHASES)[number]

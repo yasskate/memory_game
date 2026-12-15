@@ -287,6 +287,37 @@ describe('rematch acks', () => {
   })
 })
 
+describe('rematch state', () => {
+  const finished = (rematch: unknown, deadlines: unknown = { rematchExpiresAt: NOW }) =>
+    ({ ...validView(), phase: 'finished', rematch, deadlines }) as unknown as RoomView
+  const next = { matchId: OFFER_ID, code: CODE }
+
+  it('serializeRoomView rejects incomplete accepted and offered states', () => {
+    const incomplete = [
+      { state: 'accepted' },
+      { state: 'accepted', next: null },
+      { state: 'offered' },
+      { state: 'offered', offerId: OFFER_ID },
+      { state: 'offered', offeredBy: 1 },
+    ]
+    for (const rematch of incomplete) expect(() => serializeRoomView(finished(rematch)), JSON.stringify(rematch)).toThrow()
+  })
+
+  it('requires the expiry deadline while an offer is open', () => {
+    const offered = { state: 'offered', offerId: OFFER_ID, offeredBy: 1 }
+    expect(() => serializeRoomView(finished(offered, {}))).toThrow()
+    expect(serializeRoomView(finished(offered)).rematch).toEqual(offered)
+  })
+
+  it('serializeRoomView accepts complete states and strips data that does not belong', () => {
+    expect(serializeRoomView(finished({ state: 'accepted', next })).rematch).toEqual({ state: 'accepted', next })
+    for (const state of ['none', 'rejected', 'expired', 'cancelled']) {
+      const out = serializeRoomView(finished({ state, offerId: OFFER_ID, next }, {})).rematch
+      expect(out).toEqual({ state })
+    }
+  })
+})
+
 describe('outgoing boundary', () => {
   it('serializeRoomView strips unknown keys, including on summary and rematch', () => {
     const dirty = {
@@ -349,7 +380,7 @@ describe('RoomView', () => {
     expect(roomViewSchema.parse(view)).toEqual(view)
     const accepted = { ...view, rematch: { state: 'accepted', next: { matchId: MATCH_ID, code: CODE } } }
     expect(roomViewSchema.safeParse(accepted).success).toBe(true)
-    expect(roomViewSchema.parse(accepted).rematch.next).toEqual({ matchId: MATCH_ID, code: CODE })
+    expect(roomViewSchema.parse(accepted).rematch).toEqual({ state: 'accepted', next: { matchId: MATCH_ID, code: CODE } })
     expect(roomViewSchema.safeParse({ ...view, rematch: { state: 'accepted', next: { matchId: MATCH_ID } } }).success).toBe(false)
     expect(roomViewSchema.safeParse({ ...view, result: { kind: 'draw' } }).success).toBe(true)
     expect(roomViewSchema.safeParse({ ...view, result: { kind: 'win', winner: 2, reason: 'completed' } }).success).toBe(false)
@@ -358,8 +389,8 @@ describe('RoomView', () => {
 
   it('lets a client that missed rematch:started recover the successor from the view', () => {
     const view = { ...validView(), phase: 'finished', rematch: { state: 'accepted', next: { matchId: OFFER_ID, code: CODE } } }
-    expect(roomViewSchema.parse(view).rematch.next?.code).toBe(CODE)
-    expect(roomViewSchema.parse({ ...validView(), rematch: { state: 'none' } }).rematch.next ?? null).toBeNull()
+    expect(roomViewSchema.parse(view).rematch).toEqual({ state: 'accepted', next: { matchId: OFFER_ID, code: CODE } })
+    expect(roomViewSchema.parse({ ...validView(), rematch: { state: 'none' } }).rematch).toEqual({ state: 'none' })
   })
 
   it('rejects malformed views', () => {
