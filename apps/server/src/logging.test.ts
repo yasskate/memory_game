@@ -75,6 +75,17 @@ describe('sanitizeError', () => {
     expect(result).not.toHaveProperty('stack')
   })
 
+  it('drops the query and parameters that drizzle puts in its message, keeping the cause', () => {
+    const cause = Object.assign(new Error('duplicate key value violates unique constraint "user_email_unique"'), { code: '23505' })
+    const error = new Error('Failed query: insert into "user" ("id", "email") values ($1, $2)\nparams: abc,ana@x.io', { cause })
+
+    const result = sanitizeError(error)
+
+    expect(result.message).toBe('Failed query')
+    expect(JSON.stringify(result)).not.toMatch(/insert into|params|abc|x\.io/)
+    expect(result.cause).toMatchObject({ code: '23505' })
+  })
+
   it('stops recursing after three causes', () => {
     let error: Error = new Error('root')
     for (let i = 0; i < 6; i++) error = new Error(`level ${i}`, { cause: error })

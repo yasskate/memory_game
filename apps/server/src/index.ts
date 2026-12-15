@@ -1,11 +1,21 @@
 import { buildApp } from './app'
+import { createIdentity } from './auth/identity'
 import { loadServerConfig } from './config'
 import { createDatabase } from './db/client'
 import { loggerOptions } from './logging'
 
 const config = loadServerConfig()
 const database = createDatabase(config.databaseUrl)
-const app = buildApp({ checkDatabase: database.ping, version: config.version, webOrigin: config.webOrigin }, { logger: loggerOptions(config.logLevel) })
+const identity = createIdentity({
+  db: database.db,
+  config,
+  // Better Auth's own messages, already scrubbed (ADR-0018). `app` exists by the time anything is logged.
+  log: (level, message) => app.log[level](message),
+})
+const app = buildApp(
+  { checkDatabase: database.ping, version: config.version, webOrigin: config.webOrigin, identity },
+  { logger: loggerOptions(config.logLevel) },
+)
 
 // Railway sends SIGTERM before replacing an instance; finish in-flight requests, then close the pool.
 const shutdown = async (signal: NodeJS.Signals) => {

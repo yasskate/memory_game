@@ -1,4 +1,6 @@
 import Fastify, { type FastifyServerOptions } from 'fastify'
+import { registerIdentityRoutes } from './auth/routes'
+import type { Identity } from './auth/identity'
 import { registerHttpSecurity } from './httpSecurity'
 
 export interface AppDependencies {
@@ -8,15 +10,18 @@ export interface AppDependencies {
   version: string
   /** The only browser origin allowed to call the API (ADR-0010). */
   webOrigin: string
+  /** Guest sessions and nicknames (Better Auth + routes). Omitted by tests that exercise only the transport. */
+  identity?: Identity
 }
 
 /** Request bodies are tiny; anything bigger is rejected (ADR-0018). */
 export const BODY_LIMIT_BYTES = 16 * 1024
 
-export const buildApp = ({ checkDatabase, version, webOrigin }: AppDependencies, options: FastifyServerOptions = {}) => {
+export const buildApp = ({ checkDatabase, version, webOrigin, identity }: AppDependencies, options: FastifyServerOptions = {}) => {
   const app = Fastify({ bodyLimit: BODY_LIMIT_BYTES, ...options })
 
   registerHttpSecurity(app, webOrigin)
+  if (identity) registerIdentityRoutes(app, identity)
 
   // Railway's healthcheck: a deploy only goes live once this answers 200.
   app.get('/health', async (request, reply) => {

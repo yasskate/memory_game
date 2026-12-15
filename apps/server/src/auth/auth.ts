@@ -1,0 +1,54 @@
+import { betterAuth } from 'better-auth'
+import { drizzleAdapter } from 'better-auth/adapters/drizzle'
+import { anonymous } from 'better-auth/plugins'
+import type { ServerConfig } from '../config'
+import type { Database } from '../db/client'
+import * as schema from '../db/schema'
+import { scrubSecrets } from '../logging'
+import { guestIdentity } from './guestPlugin'
+import { withTransactionScope } from './nicknameLock'
+
+/** 184 days: the longest six calendar months, so the agreed period is never shortened (phase 4, adjustment 5). */
+export const SESSION_EXPIRES_IN_SECONDS = 184 * 24 * 60 * 60
+/** Sliding renewal: a session used after more than a day is extended to a full period again. */
+export const SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60
+
+export type AuthConfig = Pick<ServerConfig, 'authSecret' | 'authUrl' | 'webOrigin' | 'secureCookies'>
+export type AuthLog = (level: 'error' | 'warn', message: string) => void
+
+export const createAuth = ({ db, config, log }: { db: Database['db']; config: AuthConfig; log?: AuthLog }) =>
+  betterAuth({
+    secret: config.authSecret,
+    baseURL: config.authUrl,
+    basePath: '/api/auth',
+    // The only browser origin; Better Auth's own origin check on writes uses it (ADR-0010).
+    trustedOrigins: [config.webOrigin],
+    database: drizzleAdapter(withTransactionScope(db), { provider: 'pg', schema, transaction: true }),
+    session: { expiresIn: SESSION_EXPIRES_IN_SECONDS, updateAge: SESSION_UPDATE_AGE_SECONDS },
+    user: {
+      additionalFields: {
+        // Property names of src/db/schema.ts. Never accepted from request bodies.
+        nickname: { type: 'string', required: false, input: false },
+        nicknameKey: { type: 'string', required: false, input: false },
+      },
+    },
+    emailAndPassword: { enabled: false },
+    advanced: {
+      // true: `__Secure-` prefix and Secure. false only in local development (config.ts).
+      useSecureCookies: config.secureCookies,
+      defaultCookieAttributes: { httpOnly: true, sameSite: 'lax', secure: config.secureCookies },
+      // Host-only cookie: no Domain, so no cross-subdomain sharing (ADR-0010).
+      crossSubDomainCookies: { enabled: false },
+    },
+    telemetry: { enabled: false },
+    // ADR-0018: its logger receives arguments with queries, request data and errors; only the scrubbed message goes out.
+    logger: {
+      level: 'warn',
+      log: (level, message) => {
+        if (level === 'error' || level === 'warn') log?.(level, scrubSecrets(String(message)))
+      },
+    },
+    plugins: [anonymous({ disableDeleteAnonymousUser: true }), guestIdentity()],
+  })
+
+export type Auth = ReturnType<typeof createAuth>
