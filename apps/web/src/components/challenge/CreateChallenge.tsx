@@ -26,22 +26,29 @@ type Phase = { name: 'idle' } | { name: 'creating' } | { name: 'failed'; failure
 const CreateChallenge = ({ strings, difficulty, matches, onCreated, onExit, onSessionLost }: CreateChallengeProps) => {
   const [phase, setPhase] = useState<Phase>({ name: 'idle' })
   const headingRef = useScreenFocus()
-  const controllerRef = useRef<AbortController | null>(null)
+  const mountedRef = useRef(true)
   const errors = strings.challenge.errors
 
-  useEffect(() => () => controllerRef.current?.abort(), [])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const create = () => {
     if (phase.name === 'creating') return
-    const controller = new AbortController()
-    controllerRef.current = controller
     setPhase({ name: 'creating' })
-    matches.create(difficulty, controller.signal).then(
+    // The request is never aborted: leaving mid-flight would discard a challenge the server may create.
+    // The screen blocks leaving while it runs; browser back during the request is an accepted residual
+    // risk (the challenge then simply expires on its own after 24 hours). A late answer after the
+    // screen is gone changes nothing.
+    matches.create(difficulty).then(
       challenge => {
-        if (!controller.signal.aborted) onCreated({ ...challenge, difficulty })
+        if (mountedRef.current) onCreated({ ...challenge, difficulty })
       },
       error => {
-        if (!controller.signal.aborted) setPhase({ name: 'failed', failure: toFailure(error) })
+        if (mountedRef.current) setPhase({ name: 'failed', failure: toFailure(error) })
       },
     )
   }
@@ -73,7 +80,7 @@ const CreateChallenge = ({ strings, difficulty, matches, onCreated, onExit, onSe
             {failure ? errors.retry : strings.challenge.create}
           </button>
         )}
-        <button type='button' className='secondary' onClick={onExit}>
+        <button type='button' className='secondary' disabled={phase.name === 'creating'} onClick={onExit}>
           {strings.home.backHome}
         </button>
       </div>

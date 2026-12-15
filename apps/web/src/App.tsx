@@ -190,7 +190,7 @@ function App({ services: injected }: AppProps) {
       {route.name === 'create' && (
         <ScreenContainer as='div'>
           {matchesApi ? (
-            <IdentityGate strings={strings} language={language} identity={identity} checkAvailability={checkAvailability}>
+            <IdentityGate strings={strings} language={language} identity={identity} checkAvailability={checkAvailability} onBack={() => goHome()} backLabel={strings.home.backHome}>
               {() => (
                 <CreateChallenge
                   strings={strings}

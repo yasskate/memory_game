@@ -48,7 +48,7 @@ const ChallengePreview = ({ strings, language, code, matches, socket, identity, 
 
   if (accepting) {
     return (
-      <IdentityGate strings={strings} language={language} identity={identity} checkAvailability={checkAvailability}>
+      <IdentityGate strings={strings} language={language} identity={identity} checkAvailability={checkAvailability} onBack={() => setAccepting(false)} backLabel={strings.challenge.backToChallenge}>
         {() => <RoomPlaceholder strings={strings.challenge} code={code} socket={socket} onLeave={onHome} />}
       </IdentityGate>
     )

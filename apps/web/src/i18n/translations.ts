@@ -65,6 +65,7 @@ export interface ChallengeStrings {
   createIntro: (difficulty: string) => string
   create: string
   returnToRoom: string
+  backToChallenge: string
   creating: string
   shareTitle: string
   shareHint: (difficulty: string) => string
@@ -209,6 +210,7 @@ export const translations: Record<Language, TranslationStrings> = {
       createIntro: difficulty => `Nivel ${difficulty}. Se creará un enlace para compartir.`,
       create: 'Crear reto',
       returnToRoom: 'Volver a la sala',
+      backToChallenge: 'Volver al reto',
       creating: 'Creando tu reto…',
       shareTitle: 'Tu reto está listo',
       shareHint: difficulty => `Nivel ${difficulty}. Comparte el enlace: vence en 24 horas.`,
@@ -250,7 +252,7 @@ export const translations: Record<Language, TranslationStrings> = {
         versionNew: 'Estamos actualizando, intenta en un minuto.',
         reload: 'Recargar la página',
         retry: 'Intentar de nuevo',
-        createUncertain: 'No pudimos conectar y no sabemos si tu reto se creó. Inténtalo de nuevo; si quedó uno repetido, puedes cancelarlo después.',
+        createUncertain: 'No pudimos conectar y no sabemos si tu reto se creó. Si existe y no lo usas, vence solo a las 24 horas y cuenta entre tus 3 retos abiertos hasta entonces. Puedes intentarlo de nuevo.',
       },
     },
   },
@@ -332,6 +334,7 @@ export const translations: Record<Language, TranslationStrings> = {
       createIntro: difficulty => `${difficulty} level. A link to share will be created.`,
       create: 'Create challenge',
       returnToRoom: 'Back to the room',
+      backToChallenge: 'Back to the challenge',
       creating: 'Creating your challenge…',
       shareTitle: 'Your challenge is ready',
       shareHint: difficulty => `${difficulty} level. Share the link: it expires in 24 hours.`,
@@ -373,7 +376,7 @@ export const translations: Record<Language, TranslationStrings> = {
         versionNew: "We're updating, try again in a minute.",
         reload: 'Reload the page',
         retry: 'Try again',
-        createUncertain: "We couldn't connect and don't know whether your challenge was created. Try again; if a duplicate remains, you can cancel it later.",
+        createUncertain: "We couldn't connect and don't know whether your challenge was created. If it exists and goes unused, it expires on its own after 24 hours and counts toward your 3 open challenges until then. You can try again.",
       },
     },
   },

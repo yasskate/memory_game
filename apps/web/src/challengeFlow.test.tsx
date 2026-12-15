@@ -18,14 +18,19 @@ interface Setup {
   preview?: MatchPreview
   path?: string
   noApi?: boolean
+  /** The session lookup fails (server error). */
+  sessionError?: boolean
   /** Keep the history entry (a reload or a return to the page). */
   keepHistory?: boolean
 }
 
-const setup = ({ session = null, features = { versus: true }, matches = {}, preview, path = '/', noApi, keepHistory }: Setup = {}) => {
+const setup = ({ session = null, features = { versus: true }, matches = {}, preview, path = '/', noApi, keepHistory, sessionError }: Setup = {}) => {
   if (!keepHistory) window.history.replaceState(null, '', path)
   const identityApi: IdentityApi = {
-    getSession: vi.fn(async () => session),
+    getSession: vi.fn(async () => {
+      if (sessionError) throw new IdentityError('server')
+      return session
+    }),
     createGuest: vi.fn(async (nickname: string) => ({ id: 'u2', nickname, isGuest: true })),
     checkAvailability: vi.fn(async () => true),
     updateNickname: vi.fn(async (nickname: string) => ({ ...ANA, nickname })),
@@ -120,7 +125,7 @@ describe('home modes', () => {
     const { user, matchesApi } = setup({ session: ANA })
     await user.click(screen.getByRole('button', { name: 'Difícil' }))
     await startCreate(user)
-    await waitFor(() => expect(matchesApi.create).toHaveBeenCalledWith('hard', expect.anything()))
+    await waitFor(() => expect(matchesApi.create).toHaveBeenCalledWith('hard'))
   })
 })
 
@@ -129,7 +134,7 @@ describe('creating a challenge', () => {
     const { user, matchesApi, identityApi } = setup({ session: ANA })
     await startCreate(user)
     const heading = await screen.findByRole('heading', { name: 'Tu reto está listo' })
-    expect(matchesApi.create).toHaveBeenCalledWith('medium', expect.anything())
+    expect(matchesApi.create).toHaveBeenCalledWith('medium')
     expect(identityApi.createGuest).not.toHaveBeenCalled()
     expect(screen.getByLabelText('Enlace del reto')).toHaveValue(URL_OF_CODE)
     await waitFor(() => expect(heading).toHaveFocus())
@@ -330,6 +335,24 @@ describe('a challenge is created only by an explicit action', () => {
     expect(create).toHaveBeenCalledTimes(2)
   })
 
+  it('disables leaving and creating again while the request is in flight', async () => {
+    let resolve!: (value: { matchId: string; code: string; url: string; expiresAt: string }) => void
+    const create = vi.fn(() => new Promise<{ matchId: string; code: string; url: string; expiresAt: string }>(r => (resolve = r)))
+    const { user } = setup({ session: ANA, matches: { create } })
+    await startCreate(user)
+    expect(await screen.findByRole('button', { name: 'Volver al inicio' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Crear reto' })).toBeDisabled()
+    await act(async () => resolve({ matchId: ROOM_ID, code: CODE, url: URL_OF_CODE, expiresAt: '2026-12-16T12:00:00.000Z' }))
+    expect(await screen.findByRole('heading', { name: 'Tu reto está listo' })).toBeInTheDocument()
+  })
+
+  it('says an unused uncertain challenge expires on its own after 24 hours', async () => {
+    const { user } = setup({ session: ANA, matches: { create: vi.fn(async () => { throw new MatchesError('network') }) } })
+    await startCreate(user)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/vence solo a las 24 horas/)
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/cancelarlo/)
+  })
+
   it('translates a stored error again when the language changes', async () => {
     const { user } = setup({ session: ANA, matches: { create: vi.fn(async () => { throw new MatchesError('server') }) } })
     await startCreate(user)
@@ -385,6 +408,57 @@ describe('the room entry', () => {
     expect(screen.getByLabelText('Enlace del reto')).toHaveValue(URL_OF_CODE)
     await user.click(screen.getByRole('button', { name: 'Cancelar reto' }))
     expect(matchesApi.cancel).toHaveBeenCalledWith(CODE)
+  })
+})
+
+describe('the creator keeps the share panel without depending on the socket', () => {
+  it('shows the link and cancels over HTTP while the socket never connects', async () => {
+    const { user, matchesApi, socket } = setup({ session: ANA })
+    await startCreate(user)
+    await user.click(await screen.findByRole('button', { name: 'Esperar en la sala' }))
+    expect(await screen.findByRole('heading', { name: 'Sala del reto' })).toBeInTheDocument()
+    expect(socket.connected).toBe(false)
+    expect(screen.getByLabelText('Enlace del reto')).toHaveValue(URL_OF_CODE)
+    await user.click(screen.getByRole('button', { name: 'Cancelar reto' }))
+    expect(matchesApi.cancel).toHaveBeenCalledWith(CODE)
+    expect(await screen.findByText('Reto cancelado.')).toBeInTheDocument()
+  })
+
+  it('hides the panel once the room reports the match is being played', async () => {
+    const { user, socket } = setup({ session: ANA })
+    await startCreate(user)
+    await user.click(await screen.findByRole('button', { name: 'Esperar en la sala' }))
+    act(() => socket.open())
+    await waitFor(() => expect(socket.emitsOf('room:join')).toHaveLength(1))
+    act(() => socket.emitsOf('room:join')[0]!.ack!({ ok: true, seat: 0 }))
+    act(() => socket.serverEmit('room:state', roomView('playing')))
+    await waitFor(() => expect(screen.queryByLabelText('Enlace del reto')).not.toBeInTheDocument())
+  })
+})
+
+describe('leaving the nickname gate', () => {
+  it('goes back to the home from the nickname form of a challenge being created', async () => {
+    const { user } = setup({ session: null })
+    await user.click(await createButton())
+    await screen.findByRole('heading', { name: 'Elige tu apodo' })
+    await user.click(screen.getByRole('button', { name: 'Volver al inicio' }))
+    expect(await screen.findByRole('heading', { name: '¿Cómo quieres jugar?' })).toBeInTheDocument()
+  })
+
+  it('goes back to the preview from the nickname form of an acceptance', async () => {
+    const { user } = setup({ session: null, path: `/r/${CODE}` })
+    await user.click(await screen.findByRole('button', { name: 'Aceptar reto' }))
+    await screen.findByRole('heading', { name: 'Elige tu apodo' })
+    await user.click(screen.getByRole('button', { name: 'Volver al reto' }))
+    expect(await screen.findByRole('button', { name: 'Aceptar reto' })).toBeInTheDocument()
+  })
+
+  it('offers the way back when the session lookup fails', async () => {
+    const { user } = setup({ path: `/r/${CODE}`, sessionError: true })
+    await user.click(await screen.findByRole('button', { name: 'Aceptar reto' }))
+    await screen.findByRole('alert')
+    await user.click(screen.getByRole('button', { name: 'Volver al reto' }))
+    expect(await screen.findByRole('button', { name: 'Aceptar reto' })).toBeInTheDocument()
   })
 })
 

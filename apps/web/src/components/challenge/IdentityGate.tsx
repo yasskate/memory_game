@@ -11,6 +11,9 @@ interface IdentityGateProps {
   language: Language
   identity: UseIdentity
   checkAvailability?: (nickname: string) => Promise<boolean>
+  /** The way out of the gate (nickname form, lookup failure, loading) and its label. */
+  onBack: () => void
+  backLabel: string
   /** Rendered once there is an identity; mounting it is what carries the original intent forward. */
   children: (identity: Identity) => ReactNode
 }
@@ -19,7 +22,7 @@ interface IdentityGateProps {
  * Asks for a nickname only when the player has no identity, right when a challenge is created or
  * accepted. When the identity appears the children mount, so the original intent continues on its own.
  */
-const IdentityGate = ({ strings, language, identity, checkAvailability, children }: IdentityGateProps) => {
+const IdentityGate = ({ strings, language, identity, checkAvailability, onBack, backLabel, children }: IdentityGateProps) => {
   const { state } = identity
   const ref = useScreenFocus<HTMLDivElement>(state.status, state.status !== 'identified')
 
@@ -61,6 +64,11 @@ const IdentityGate = ({ strings, language, identity, checkAvailability, children
   return (
     <div ref={ref} tabIndex={-1} className='identity-gate'>
       {body}
+      <div className='actions'>
+        <button type='button' className='secondary' onClick={onBack}>
+          {backLabel}
+        </button>
+      </div>
     </div>
   )
 }

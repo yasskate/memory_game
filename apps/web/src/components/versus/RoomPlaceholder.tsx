@@ -10,7 +10,10 @@ interface RoomPlaceholderProps {
   code: string
   socket: VersusSocket | null
   onLeave: () => void
-  /** Shown while the room is waiting for the rival (the creator keeps the share panel and "Cancelar reto"). */
+  /**
+   * The creator's share panel and cancel action. It does not depend on the socket: it shows while connecting,
+   * after a failed join and while the room waits, and goes away once the room reports another phase.
+   */
   waitingExtras?: ReactNode
 }
 
@@ -74,7 +77,7 @@ const RoomPlaceholder = ({ strings, code, socket, onLeave, waitingExtras }: Room
           </button>
         </div>
       </section>
-      {versus.phase === 'waiting' && waitingExtras}
+      {(versus.phase === null || versus.phase === 'waiting') && waitingExtras}
     </>
   )
 }
