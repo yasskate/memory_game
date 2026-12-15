@@ -63,7 +63,8 @@ vercel api /v10/projects/yb-memory-game/domains -X POST \
   y se crea con la CLI (verificado: así se crearon los CNAME y TXT de `api.staging.memo-clash`, `api.memo-clash`, `memo-clash` y `staging.memo-clash`, comprobados con `dig @ns1.vercel-dns.com`):
 
   ```bash
-  vercel dns add eyasser-batas.dev <nombre> CNAME|TXT <valor> --scope yasser-batas-projects
+  vercel dns add eyasser-batas.dev <nombre> CNAME <valor> --scope yasser-batas-projects
+  vercel dns add eyasser-batas.dev <nombre> TXT <valor> --scope yasser-batas-projects
   vercel dns ls eyasser-batas.dev --scope yasser-batas-projects   # listar registros
   vercel dns rm <rec_id> --scope yasser-batas-projects            # borrar uno
   ```
@@ -175,7 +176,12 @@ Qué comprueba el workflow (`.github/workflows/release.yml`, lógica en `scripts
 
 Cómo leer el resultado: abre la ejecución en *Actions → Release* y el **Summary** del job. Éxito: `production moved (...) from <sha> to <sha>`, o `did not move production: it was already at <sha>` si ya estaba ahí. Si falla, ver la sección 6.
 
-Después: comprueba que Vercel y Railway desplegaron `production` y que `https://api.memo-clash.eyasser-batas.dev/health` devuelve `version` igual al SHA del tag.
+Después, verifica producción:
+
+- `https://api.memo-clash.eyasser-batas.dev/health` responde sano (200, Postgres accesible).
+- El SHA desplegado (`version` de `/health`) tiene el mismo contenido que el tag en las rutas vigiladas del servidor: `git diff --quiet <desplegado> <tag> -- <rutas del servidor>` (las mismas rutas de la sección 6). Producción usa los mismos watch paths que staging: si la promoción solo cambia archivos fuera de ellos, Railway conserva el deployment anterior y `version` no será el SHA del tag; es normal.
+- Solo si el tag cambió rutas vigiladas se espera un deployment nuevo y `version` igual al SHA exacto del tag.
+- Web: compara `https://memo-clash.eyasser-batas.dev/version.json` con el tag de la misma forma, sobre las rutas de la web. Vercel construye cada push, así que normalmente coincide con el SHA del tag.
 
 ## 5. Rollback
 
