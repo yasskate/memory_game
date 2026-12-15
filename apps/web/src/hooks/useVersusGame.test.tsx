@@ -564,4 +564,69 @@ describe('useVersusGame', () => {
       expect(socket.emitsOf('room:join').map(e => e.payload).at(-1)).toEqual({ code: 'zY9xW8vU7t' })
     })
   })
+  describe('review round 3', () => {
+    it('reconnecting after an interrupted join(B) while in room A joins B', async () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', view()))
+      await act(async () => {
+        void result.current.join('zY9xW8vU7t')
+        socket.drop()
+      })
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join').map(e => e.payload)).toEqual([{ code: 'zY9xW8vU7t' }, { code: 'zY9xW8vU7t' }])
+    })
+
+    it('once the explicit join delivers its state, recovery follows the current room', async () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', view()))
+      act(() => {
+        void result.current.join('zY9xW8vU7t')
+      })
+      act(() => socket.serverEmit('room:state', view({ matchId: B, code: 'zY9xW8vU7t', version: 1 })))
+      act(() => socket.drop())
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join').map(e => e.payload).at(-1)).toEqual({ code: 'zY9xW8vU7t' })
+      expect(socket.emitsOf('room:join')).toHaveLength(2)
+    })
+
+    it('leave abandons recovery: a reconnection does not rejoin the current room', async () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', view()))
+      act(() => {
+        void result.current.leave()
+      })
+      act(() => socket.drop())
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join')).toHaveLength(0)
+    })
+
+    it('a new join after leave resumes recovery', async () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', view()))
+      act(() => {
+        void result.current.leave()
+      })
+      act(() => {
+        void result.current.join('aB3dE6gH9k')
+      })
+      act(() => socket.drop())
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join').map(e => e.payload).at(-1)).toEqual({ code: 'aB3dE6gH9k' })
+    })
+
+    it('leave stops an automatic join that is retrying', async () => {
+      const { socket, result } = connected()
+      const next = { matchId: B, code: 'zY9xW8vU7t' }
+      act(() => socket.serverEmit('room:state', view({ phase: 'finished', rematch: { state: 'accepted', next }, version: 9 })))
+      await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'not-found' }))
+      act(() => {
+        void result.current.leave()
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000)
+      })
+      expect(socket.emitsOf('room:join')).toHaveLength(1)
+      expect(result.current.error).toBeNull()
+    })
+  })
 })

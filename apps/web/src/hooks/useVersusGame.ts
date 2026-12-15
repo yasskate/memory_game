@@ -96,6 +96,8 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   const flipTokenRef = useRef<number | null>(null)
   /** The room the player asked to join, kept until `leave`, a new `join` or unmount, so a reconnection can recover it. */
   const joinTargetRef = useRef<string | null>(null)
+  /** Set by `leave`: automatic recovery (reconnect, successor) stays off until the next explicit `join`. */
+  const abandonedRef = useRef(false)
   const stoppedRef = useRef(false)
   const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
   /** Every command awaiting its ack; each entry settles its promise. */
@@ -158,13 +160,14 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
 
   useEffect(() => {
     if (!socket) return
+    abandonedRef.current = false
     stoppedRef.current = false
     let firstVersionFailureAt: number | null = null
     const timers = timersRef.current
 
     /** Joins `code` unless that join is already in flight or done; failures are retried a bounded number of times. */
     const ensureJoined = (code: string) => {
-      if (joinRef.current?.code === code) return
+      if (abandonedRef.current || joinRef.current?.code === code) return
       const state: JoinState = { code, status: 'inflight' }
       joinRef.current = state
       const attempt = (n: number) => {
@@ -209,6 +212,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       if (sameMatch && next.version === current.version) return
       if (current && !sameMatch) retiredRef.current.add(current.matchId)
       roomRef.current = next
+      if (joinTargetRef.current === next.code) joinTargetRef.current = null // the room itself carries recovery now
       setRoom(next)
       if (next.rematch.state === 'accepted') {
         successorRef.current = next.rematch.next
@@ -231,9 +235,12 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       // A reconnection rebuilds from `room:state`: join again (the successor once accepted). Nothing else is replayed.
       joinRef.current = null
       const current = roomRef.current
-      const target =
-        successorRef.current?.code ??
-        (current ? (TERMINAL_PHASES.includes(current.phase) ? null : current.code) : joinTargetRef.current)
+      // Priority: successor of the current match > outstanding explicit join > current non-terminal room.
+      const target = abandonedRef.current
+        ? joinTargetRef.current
+        : (successorRef.current?.code ??
+          joinTargetRef.current ??
+          (current && !TERMINAL_PHASES.includes(current.phase) ? current.code : null))
       if (target) ensureJoined(target)
     }
 
@@ -325,12 +332,15 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
 
   const join = (code: string) => {
     joinTargetRef.current = code
+    abandonedRef.current = false
     return send('room:join', { code }, joinAckSchema, COMMAND_ACK_TIMEOUT_MS)
   }
   const flip = (cardIndex: number) =>
     withRoom(matchId => send('card:flip', { matchId, cardIndex }, flipAckSchema, FLIP_ACK_TIMEOUT_MS, cardIndex))
   const leave = () => {
     joinTargetRef.current = null
+    abandonedRef.current = true
+    joinRef.current = null // supersedes any automatic join still retrying
     return withRoom(matchId => send('room:leave', { matchId }, leaveAckSchema, COMMAND_ACK_TIMEOUT_MS))
   }
   const requestRematch = () => withRoom(matchId => send('rematch:request', { matchId }, rematchAckSchema, COMMAND_ACK_TIMEOUT_MS))
