@@ -58,6 +58,7 @@ function App({ services: injected }: AppProps) {
   const identity = useIdentity(identityApi)
   const { route, navigate, replace, navigated } = useRoute()
   const [versusAvailable, setVersusAvailable] = useState(false)
+  const [creating, setCreating] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const {
     bestMoves,
@@ -140,7 +141,7 @@ function App({ services: injected }: AppProps) {
         </div>
         <div className='header-actions'>
           {identity.identity && (
-            <button type='button' className='nickname-chip' aria-label={strings.home.nicknameChip(identity.identity.nickname)} onClick={() => go({ name: 'nickname' })}>
+            <button type='button' className='nickname-chip' disabled={creating} aria-label={strings.home.nicknameChip(identity.identity.nickname)} onClick={() => go({ name: 'nickname' })}>
               <span className='initial' aria-hidden='true'>
                 {[...identity.identity.nickname][0]?.toUpperCase()}
               </span>
@@ -198,6 +199,7 @@ function App({ services: injected }: AppProps) {
                   matches={matchesApi}
                   onCreated={challenge => replace({ name: 'share', challenge })}
                   onExit={() => goHome()}
+                  onBusyChange={setCreating}
                   onSessionLost={() => void identity.start()}
                 />
               )}

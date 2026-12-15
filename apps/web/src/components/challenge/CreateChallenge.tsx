@@ -12,9 +12,13 @@ interface CreateChallengeProps {
   matches: MatchesApi
   onCreated: (challenge: SharedChallenge) => void
   onExit: () => void
+  /** True while the request is in flight, so the rest of the app can block navigation. */
+  onBusyChange: (busy: boolean) => void
   /** The session is gone: look it up again, which brings the nickname form back. */
   onSessionLost: () => void
 }
+
+const DEFINITIVE = ['invalid', 'unauthorized', 'forbidden', 'quota-exceeded', 'rate-limited', 'version-unsupported']
 
 type Phase = { name: 'idle' } | { name: 'creating' } | { name: 'failed'; failure: Failure }
 
@@ -23,7 +27,7 @@ type Phase = { name: 'idle' } | { name: 'creating' } | { name: 'failed'; failure
  * forward must not create another one. A failure is never retried by itself; the player retries by hand.
  * The failure is kept as data and translated at render.
  */
-const CreateChallenge = ({ strings, difficulty, matches, onCreated, onExit, onSessionLost }: CreateChallengeProps) => {
+const CreateChallenge = ({ strings, difficulty, matches, onCreated, onExit, onBusyChange, onSessionLost }: CreateChallengeProps) => {
   const [phase, setPhase] = useState<Phase>({ name: 'idle' })
   const headingRef = useScreenFocus()
   const mountedRef = useRef(true)
@@ -33,30 +37,38 @@ const CreateChallenge = ({ strings, difficulty, matches, onCreated, onExit, onSe
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      onBusyChange(false)
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const create = () => {
     if (phase.name === 'creating') return
     setPhase({ name: 'creating' })
+    onBusyChange(true)
     // The request is never aborted: leaving mid-flight would discard a challenge the server may create.
     // The screen blocks leaving while it runs; browser back during the request is an accepted residual
     // risk (the challenge then simply expires on its own after 24 hours). A late answer after the
     // screen is gone changes nothing.
     matches.create(difficulty).then(
       challenge => {
-        if (mountedRef.current) onCreated({ ...challenge, difficulty })
+        if (!mountedRef.current) return
+        onBusyChange(false)
+        onCreated({ ...challenge, difficulty })
       },
       error => {
-        if (mountedRef.current) setPhase({ name: 'failed', failure: toFailure(error) })
+        if (!mountedRef.current) return
+        onBusyChange(false)
+        setPhase({ name: 'failed', failure: toFailure(error) })
       },
     )
   }
 
   const failure = phase.name === 'failed' ? phase.failure : null
   const described = failure ? describeFailure(errors, failure) : null
-  // A lost response may still have created the challenge: say so instead of a plain "no connection".
-  const message = failure?.kind === 'network' ? errors.createUncertain : described?.message
+  // Only a definitive rejection (the server refused before creating anything) keeps its own message; any
+  // other failure (lost response, 5xx, a malformed 2xx) leaves the outcome unknown, so say so.
+  const message = failure && !DEFINITIVE.includes(failure.kind) ? errors.createUncertain : described?.message
 
   return (
     <section className='panel' aria-labelledby='create-heading'>

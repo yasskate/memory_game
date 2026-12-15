@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { IdentityError, type Identity, type IdentityApi } from './identity/identityClient'
 import { FakeSocket } from './test/fakeSocket'
-import { MatchesError, type MatchesApi } from './versus/matchesClient'
+import { MatchesError, createHttpMatchesApi, type MatchesApi } from './versus/matchesClient'
 
 const CODE = 'aB3dE6gH9k'
 const URL_OF_CODE = `https://memo-clash.example/r/${CODE}`
@@ -206,7 +206,7 @@ describe('creating a challenge', () => {
     [new MatchesError('rate-limited', { limit: { kind: 'create-challenge', max: 5, windowSeconds: 60 }, retryAfterSeconds: 30 }), /muy rápido/],
     [new MatchesError('unauthorized'), /sesión venció/],
     [new MatchesError('network'), /no sabemos si tu reto se creó/],
-    [new MatchesError('server'), /Algo falló/],
+    [new MatchesError('server'), /no sabemos si tu reto se creó/],
     [new MatchesError('version-unsupported', { client: 'old' }), /versión nueva, recarga/],
     [new MatchesError('version-unsupported', { client: 'new' }), /actualizando/],
   ])('translates a failed creation (%#) into an actionable message', async (error, message) => {
@@ -346,6 +346,39 @@ describe('a challenge is created only by an explicit action', () => {
     expect(await screen.findByRole('heading', { name: 'Tu reto está listo' })).toBeInTheDocument()
   })
 
+  it('ignores the nickname chip while the request is in flight', async () => {
+    let resolve!: (value: { matchId: string; code: string; url: string; expiresAt: string }) => void
+    const create = vi.fn(() => new Promise<{ matchId: string; code: string; url: string; expiresAt: string }>(r => (resolve = r)))
+    const { user } = setup({ session: ANA, matches: { create } })
+    await startCreate(user)
+    const chip = await screen.findByRole('button', { name: 'Apodo: Ana. Cambiar' })
+    expect(chip).toBeDisabled()
+    await user.click(chip)
+    expect(screen.queryByRole('heading', { name: 'Elige tu apodo' })).not.toBeInTheDocument()
+    await act(async () => resolve({ matchId: ROOM_ID, code: CODE, url: URL_OF_CODE, expiresAt: '2026-12-16T12:00:00.000Z' }))
+    expect(await screen.findByRole('heading', { name: 'Tu reto está listo' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apodo: Ana. Cambiar' })).toBeEnabled()
+  })
+
+  it.each([
+    ['a 2xx with a malformed body', () => new Response(JSON.stringify({ nope: true }), { status: 200 })],
+    ['a 500', () => new Response('boom', { status: 500 })],
+  ])('treats %s as an uncertain outcome with a manual retry', async (_name, respond) => {
+    const fetchImpl = vi.fn(async () => respond())
+    const real = createHttpMatchesApi({ baseUrl: 'https://api.example', fetch: fetchImpl as unknown as typeof fetch })
+    const { user } = setup({ session: ANA, matches: { create: real.create } })
+    await startCreate(user)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/no sabemos si tu reto se creó/)
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Intentar de nuevo' })).toBeEnabled()
+  })
+
+  it('keeps definitive business errors as their own message', async () => {
+    const { user } = setup({ session: ANA, matches: { create: vi.fn(async () => { throw new MatchesError('invalid') }) } })
+    await startCreate(user)
+    expect(await screen.findByRole('alert')).not.toHaveTextContent(/no sabemos si tu reto se creó/)
+  })
+
   it('says an unused uncertain challenge expires on its own after 24 hours', async () => {
     const { user } = setup({ session: ANA, matches: { create: vi.fn(async () => { throw new MatchesError('network') }) } })
     await startCreate(user)
@@ -354,11 +387,11 @@ describe('a challenge is created only by an explicit action', () => {
   })
 
   it('translates a stored error again when the language changes', async () => {
-    const { user } = setup({ session: ANA, matches: { create: vi.fn(async () => { throw new MatchesError('server') }) } })
+    const { user } = setup({ session: ANA, matches: { create: vi.fn(async () => { throw new MatchesError('rate-limited', { limit: { kind: 'create-challenge', max: 5, windowSeconds: 60 } }) }) } })
     await startCreate(user)
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Algo falló/)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/muy rápido/)
     await user.click(screen.getByRole('button', { name: 'English' }))
-    expect(screen.getByRole('alert')).toHaveTextContent(/Something went wrong/)
+    expect(screen.getByRole('alert')).toHaveTextContent(/too fast/)
   })
 })
 
