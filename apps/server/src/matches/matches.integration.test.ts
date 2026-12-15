@@ -70,6 +70,35 @@ const makeStale = (who: Guest) =>
 const sessionOf = async (who: Guest) =>
   (await database.pool.query('select id from session where user_id = $1', [who.id])).rows[0].id as string
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+/** Bounded polling: resolves when `check` holds, fails the test (never hangs) when it does not within 5 s. */
+const until = async (what: string, check: () => Promise<boolean>) => {
+  for (let waited = 0; waited < 5000; waited += 20) {
+    if (await check()) return
+    await sleep(20)
+  }
+  throw new Error(`timed out waiting for ${what}`)
+}
+/** Observable barrier: `count` backends are waiting on a lock held by `holderPid`. */
+const waitUntilBlockedBy = (holderPid: number, count = 1) =>
+  until(`${count} backend(s) blocked by ${holderPid}`, async () => {
+    const { rows } = await database.pool.query(
+      'select count(*)::int as n from pg_stat_activity where $1 = any(pg_blocking_pids(pid))',
+      [holderPid],
+    )
+    return rows[0].n >= count
+  })
+/** The database clock (the one deadlines are judged on) has passed `instant`. */
+const waitUntilPast = (instant: string) =>
+  until(`the database clock to pass ${instant}`, async () =>
+    (await database.pool.query('select clock_timestamp() > $1::timestamptz as past', [instant])).rows[0].past,
+  )
+const startHolder = async () => {
+  const client = await database.pool.connect()
+  await client.query('begin')
+  const pid = (await client.query('select pg_backend_pid() as pid')).rows[0].pid as number
+  return { client, pid }
+}
 const error = (response: { json: () => unknown }) => httpErrorSchema.parse(response.json())
 
 describe('GET /api/features and the VERSUS_ENABLED switch', () => {
@@ -600,19 +629,41 @@ describe('authorization is re-checked inside the write (ADR-0019)', () => {
     const app = build()
     const ana = await guest(app, 'Ana')
     const sessionId = await sessionOf(ana)
-    const holder = await database.pool.connect()
+    const holder = await startHolder()
     try {
-      await holder.query('begin')
-      await holder.query('select 1 from session where id = $1 for update', [sessionId])
+      await holder.client.query('select 1 from session where id = $1 for update', [sessionId])
       const pending = repository().create({ userId: ana.id, sessionId, difficulty: 'easy' })
-      await sleep(200)
-      await holder.query('delete from session where id = $1', [sessionId])
-      await holder.query('commit')
+      await waitUntilBlockedBy(holder.pid)
+      await holder.client.query('delete from session where id = $1', [sessionId])
+      await holder.client.query('commit')
 
       expect(await pending).toEqual({ ok: false, error: 'unauthorized' })
       expect(await count('matches')).toBe(0)
     } finally {
-      holder.release()
+      holder.client.release()
+    }
+  })
+
+  it('a session that expires while the write waits for its lock no longer authorizes it', async () => {
+    const app = build()
+    const ana = await guest(app, 'Ana')
+    const sessionId = await sessionOf(ana)
+    const { rows } = await database.pool.query(
+      `update session set expires_at = clock_timestamp() + interval '1 second' where id = $1 returning expires_at`,
+      [sessionId],
+    )
+    const holder = await startHolder()
+    try {
+      await holder.client.query('select 1 from session where id = $1 for update', [sessionId])
+      const pending = repository().create({ userId: ana.id, sessionId, difficulty: 'easy' })
+      await waitUntilBlockedBy(holder.pid)
+      await waitUntilPast(rows[0].expires_at.toISOString())
+      await holder.client.query('commit')
+
+      expect(await pending).toEqual({ ok: false, error: 'unauthorized' })
+      expect(await count('matches')).toBe(0)
+    } finally {
+      holder.client.release()
     }
   })
 
@@ -638,14 +689,14 @@ describe('expiry is judged after the locks are taken', () => {
       `update matches set expires_at = clock_timestamp() + interval '1200 milliseconds' where code in ($1, $2)`,
       [forCancel, forRelease],
     )
-    const holder = await database.pool.connect()
+    const holder = await startHolder()
     try {
-      await holder.query('begin')
-      await holder.query('select 1 from matches where code in ($1, $2) for update', [forCancel, forRelease])
+      await holder.client.query('select 1 from matches where code in ($1, $2) for update', [forCancel, forRelease])
       const cancelling = cancel(app, forCancel, ana)
       const releasing = release(app, forRelease, bea)
-      await sleep(1800)
-      await holder.query('commit')
+      await waitUntilBlockedBy(holder.pid, 2)
+      await waitUntilPast((await matchRow(forCancel)).expires_at.toISOString())
+      await holder.client.query('commit')
 
       const [cancelled, released] = await Promise.all([cancelling, releasing])
       expect(cancelled.statusCode).toBe(410)
@@ -654,7 +705,35 @@ describe('expiry is judged after the locks are taken', () => {
       expect((await matchRow(forCancel)).status).toBe('expired')
       expect(await count('match_players')).toBe(3)
     } finally {
-      holder.release()
+      holder.client.release()
+    }
+  })
+
+  it('a creation that waited on the overdue update counts the quota at the instant after the wait', async () => {
+    const app = build()
+    const ana = await guest(app, 'Ana')
+    const [overdue] = [await createdCode(app, ana)]
+    await createdCode(app, ana)
+    await createdCode(app, ana)
+    await database.pool.query(`update matches set expires_at = now() - interval '1 second' where code = $1`, [overdue])
+    const last = await createdCode(app, ana) // frees the overdue slot, so this is the third open challenge
+    await database.pool.query(`update matches set status = 'waiting', expires_at = now() - interval '1 second' where code = $1`, [overdue])
+    const { rows } = await database.pool.query(
+      `update matches set expires_at = clock_timestamp() + interval '1200 milliseconds' where code = $1 returning expires_at`,
+      [last],
+    )
+    const holder = await startHolder()
+    try {
+      await holder.client.query('select 1 from matches where code = $1 for update', [overdue])
+      const creating = create(app, ana)
+      await waitUntilBlockedBy(holder.pid)
+      await waitUntilPast(rows[0].expires_at.toISOString())
+      await holder.client.query('commit')
+
+      // Open now: the two long-lived challenges; the one that expired during the wait no longer counts.
+      expect((await creating).statusCode).toBe(201)
+    } finally {
+      holder.client.release()
     }
   })
 })

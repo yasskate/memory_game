@@ -49,10 +49,13 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
    * sign-out waits or has already won), then the user row is locked and bumped. False means answer 401, no change.
    */
   const authorize = async (tx: Tx, userId: string, sessionId: string) => {
-    const { rows } = await tx.execute(
-      sql`select 1 from session where id = ${sessionId} and user_id = ${userId} and expires_at > clock_timestamp() for update`,
+    const { rows } = await tx.execute<{ expires_at: Date | string }>(
+      sql`select expires_at from session where id = ${sessionId} and user_id = ${userId} for update`,
     )
-    return rows.length > 0 && (await touchUserActivity(tx, userId))
+    // Judged on the locked row and a fresh reading: the lock may have been a long wait (like confirmAndRenew).
+    const expiresAt = rows[0]?.expires_at
+    if (expiresAt === undefined || new Date(expiresAt) <= (await clock(tx))) return false
+    return touchUserActivity(tx, userId)
   }
 
   /** One reading of the clock after the locks are held: `now()` is fixed at transaction start, before any wait. */
@@ -62,8 +65,8 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
   const count = async (tx: Tx, query: ReturnType<typeof sql>) => Number((await tx.execute<{ n: string }>(query)).rows[0]?.n ?? 0)
 
   /** Marks the identity's overdue waiting challenges expired, so they stop counting and showing as open. */
-  const expireOverdueOf = (tx: Tx, userId: string, at: Date) =>
-    tx.execute(sql`update matches set status = 'expired' where created_by = ${userId} and status = 'waiting' and expires_at <= ${at}`)
+  const expireOverdueOf = (tx: Tx, userId: string) =>
+    tx.execute(sql`update matches set status = 'expired' where created_by = ${userId} and status = 'waiting' and expires_at <= clock_timestamp()`)
 
   const create = async ({
     userId,
@@ -76,8 +79,9 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
   }): Promise<({ ok: true } & CreateMatchResponse) | CreateFailure> =>
     db.transaction(async tx => {
       if (!(await authorize(tx, userId, sessionId))) return { ok: false, error: 'unauthorized' } as const
+      // The update may wait on a match lock, so the instant for the quota and the new row is read after it.
+      await expireOverdueOf(tx, userId)
       const at = await clock(tx)
-      await expireOverdueOf(tx, userId, at)
 
       const open = await count(
         tx,
