@@ -22,6 +22,13 @@
       "when": 1797374756033,
       "tag": "0002_rate_limit_windows",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797375624669,
+      "tag": "0003_last_active_at",
+      "breakpoints": true
     }
   ]
 }

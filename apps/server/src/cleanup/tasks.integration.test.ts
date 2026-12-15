@@ -79,6 +79,11 @@ describe('runCleanup', () => {
       deletedMatches: 0,
       deletedInstances: 0,
       expiredRateLimits: 0,
+      deletedGuests: 0,
+      skippedGuests: 0,
+      failedGuests: 0,
+      purgedSessions: 0,
+      purgedVerifications: 0,
     })
   })
 })

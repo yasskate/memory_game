@@ -1,17 +1,18 @@
 import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
+import { createAuthMiddleware } from 'better-auth/api'
 import { anonymous } from 'better-auth/plugins'
+import { sql } from 'drizzle-orm'
 import type { ServerConfig } from '../config'
 import type { Database } from '../db/client'
 import * as schema from '../db/schema'
 import { scrubSecrets } from '../logging'
+import { touchUserActivity } from './activity'
+import { SESSION_EXPIRES_IN_SECONDS, SESSION_UPDATE_AGE_SECONDS } from './sessionPolicy'
 import { guestIdentity, type ReserveGuestSlot } from './guestPlugin'
 import { withTransactionScope } from './nicknameLock'
 
-/** 184 days: the longest six calendar months, so the agreed period is never shortened (phase 4, adjustment 5). */
-export const SESSION_EXPIRES_IN_SECONDS = 184 * 24 * 60 * 60
-/** Sliding renewal: a session used after more than a day is extended to a full period again. */
-export const SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60
+export { SESSION_EXPIRES_IN_SECONDS, SESSION_UPDATE_AGE_SECONDS }
 
 export type AuthConfig = Pick<ServerConfig, 'authSecret' | 'authUrl' | 'webOrigin' | 'secureCookies'>
 export type AuthLog = (level: 'error' | 'warn', message: string) => void
@@ -41,6 +42,19 @@ export const createAuth = ({
         nickname: { type: 'string', required: false, input: false },
         nicknameKey: { type: 'string', required: false, input: false },
       },
+    },
+    hooks: {
+      // Signing out deletes the session, the only other trace of the last visit: record the activity first.
+      before: createAuthMiddleware(async ctx => {
+        if (ctx.path !== '/sign-out') return
+        const token = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret)
+        if (!token) return
+        const found = await db.execute<{ user_id: string }>(
+          sql`select user_id from session where token = ${token} and expires_at > now()`,
+        )
+        const userId = found.rows[0]?.user_id
+        if (userId) await touchUserActivity(db, userId)
+      }),
     },
     emailAndPassword: { enabled: false },
     advanced: {

@@ -18,7 +18,7 @@ type Db = NodePgDatabase<typeof schema>
 export type Executor = Pick<Db, 'execute' | 'select'>
 
 /** First argument of the two-key advisory lock: keeps nickname locks apart from any other advisory lock. */
-const NICKNAME_LOCK_NAMESPACE = 4101
+export const NICKNAME_LOCK_NAMESPACE = 4101
 
 /** Takes the lock for `key` until the current transaction ends. Blocks while another transaction holds it. */
 export const lockNickname = async (executor: Executor, key: string): Promise<void> => {
