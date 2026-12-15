@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { connectTestDatabase } from '../integration/database'
 import { cookieHeader, writeHeaders } from '../integration/identityApp'
-import { closed, connectClient, opened, recorder, startServer, until, type TestServer, type TestSocket } from '../integration/socketApp'
+import { closed, connectClient, lockHolder, opened, recorder, startServer, until, type TestServer, type TestSocket } from '../integration/socketApp'
 
 const database = connectTestDatabase()
 const servers: TestServer[] = []
@@ -20,8 +20,8 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map(server => server.close()))
 })
 
-const boot = async (instanceId?: string) => {
-  const server = await startServer(database, instanceId ? { instanceId } : {})
+const boot = async (instanceId?: string, logger?: Parameters<typeof startServer>[1] extends infer O ? (O extends { logger?: infer L } ? L : never) : never) => {
+  const server = await startServer(database, { ...(instanceId && { instanceId }), ...(logger && { logger }) })
   servers.push(server)
   return server
 }
@@ -258,5 +258,135 @@ describe('ownership across processes', () => {
     const server = await boot()
     const { rows } = await database.pool.query('select id from server_instances')
     expect(rows.map(row => row.id)).toEqual([server.instanceId])
+  })
+})
+
+const lockSessionOf = (who: Guest) => lockHolder(database, 'select 1 from session where user_id = $1 for update', [who.id])
+const http = (server: TestServer, who: Guest, code: string, action: 'cancel' | 'release') =>
+  server.app.inject({ method: 'POST', url: `/api/matches/${code}/${action}`, headers: writeHeaders(who.cookie), payload: {} })
+
+describe('review round 1', () => {
+  it('claimStart enforces one active match for both players when starts race', async () => {
+    const server = await boot()
+    const [creator, one, two] = [await guest(server, 'Cris'), await guest(server, 'Uno'), await guest(server, 'Dos')]
+    const [a, b] = [await challenge(server, creator), await challenge(server, creator)]
+    await join((await connect(server, one)).socket, a.code)
+    await join((await connect(server, two)).socket, b.code)
+    const holder = await lockHolder(database, 'select 1 from "user" where id = $1 for update', [creator.id])
+    try {
+      const claims = Promise.all([server.realtime.claimStart(a.matchId), server.realtime.claimStart(b.matchId)])
+      await holder.blocked(2)
+      await holder.release()
+      const results = await claims
+      expect(results.filter(result => result.ok)).toHaveLength(1)
+      expect(results.filter(result => !result.ok)).toEqual([{ ok: false, error: 'quota-exceeded', limit: { kind: 'active-matches', max: 1 } }])
+      expect((await database.pool.query(`select count(*)::int as n from matches where status = 'playing'`)).rows[0].n).toBe(1)
+    } finally {
+      await holder.release()
+    }
+  })
+
+  it('a queued departure from one room never deletes the membership of another', async () => {
+    const server = await boot()
+    const [creator, visitor] = [await guest(server, 'Cris'), await guest(server, 'Visita')]
+    const [a, b] = [await challenge(server, creator), await challenge(server, creator)]
+    const host = await connect(server, creator)
+    const other = await connect(server, visitor)
+    await join(host.socket, a.code)
+    // Room A's queue is busy with a join that waits on the visitor's session lock.
+    const holder = await lockSessionOf(visitor)
+    try {
+      const pending = join(other.socket, a.code)
+      await holder.blocked()
+      // Switching to room B queues the departure from A behind that join.
+      expect(await join(host.socket, b.code)).toEqual({ ok: true, seat: 0 })
+      await holder.release()
+      expect(await pending).toEqual({ ok: true, seat: 1 })
+      await until('the departure from A ran', () => other.rec.states().at(-1)?.players[0]?.connected === false)
+      expect(await host.socket.emitWithAck('room:leave', { matchId: b.matchId })).toEqual({ ok: true })
+    } finally {
+      await holder.release()
+    }
+  })
+
+  it('an HTTP cancel reaches the connected rooms as a cancelled state', async () => {
+    const server = await boot()
+    const [creator, other] = [await guest(server, 'Cris'), await guest(server, 'Otro')]
+    const { code } = await challenge(server, creator)
+    const host = await connect(server, creator)
+    const visitor = await connect(server, other)
+    await join(host.socket, code)
+    await join(visitor.socket, code)
+    expect((await http(server, creator, code, 'cancel')).statusCode).toBe(200)
+    for (const side of [host, visitor]) {
+      await until('a cancelled state', () => (side.rec.states().at(-1) as { phase?: string } | undefined)?.phase === 'cancelled')
+      expect(side.rec.states().at(-1)).toMatchObject({ cancelReason: 'creator-cancelled' })
+    }
+  })
+
+  it('an HTTP release drops the challenger seat and tells the creator', async () => {
+    const server = await boot()
+    const [creator, other] = [await guest(server, 'Cris'), await guest(server, 'Otro')]
+    const { code, matchId } = await challenge(server, creator)
+    const host = await connect(server, creator)
+    const visitor = await connect(server, other)
+    await join(host.socket, code)
+    await join(visitor.socket, code)
+    expect((await http(server, other, code, 'release')).statusCode).toBe(200)
+    await until('the creator sees one player', () => host.rec.states().at(-1)?.players.length === 1)
+    // The released socket no longer holds a seat.
+    expect(await visitor.socket.emitWithAck('room:leave', { matchId })).toEqual({ ok: false, error: 'stale-match' })
+  })
+
+  it('a cancel that lands while a join waits in the queue wins over the join', async () => {
+    const server = await boot()
+    const [creator, other] = [await guest(server, 'Cris'), await guest(server, 'Otro')]
+    const { code } = await challenge(server, creator)
+    const host = await connect(server, creator)
+    const visitor = await connect(server, other)
+    await join(host.socket, code)
+    const holder = await lockSessionOf(other)
+    try {
+      const pending = join(visitor.socket, code)
+      await holder.blocked()
+      expect((await http(server, creator, code, 'cancel')).statusCode).toBe(200)
+      await holder.release()
+      expect(await pending).toEqual({ ok: false, error: 'cancelled' })
+      await until('a cancelled state', () => (host.rec.states().at(-1) as { phase?: string } | undefined)?.phase === 'cancelled')
+    } finally {
+      await holder.release()
+    }
+  })
+
+  it('versions only grow, also when another process rebuilds the room', async () => {
+    const [a, b] = [await boot(randomUUID()), await boot(randomUUID())]
+    const [creator, other] = [await guest(a, 'Cris'), await guest(a, 'Otro')]
+    const { code } = await challenge(a, creator)
+    const host = await connect(a, creator)
+    const visitor = await connect(a, other)
+    await join(host.socket, code)
+    await join(visitor.socket, code)
+    await join(host.socket, code)
+    // A version far above any clock reading: the rebuilt room must continue from the database, not from a seed.
+    await database.pool.query('update matches set state_version = 10000000000000 where code = $1', [code])
+    const seen = 10000000000000
+    const rebuilt = await connect(b, creator)
+    await join(rebuilt.socket, code)
+    const fresh = (rebuilt.rec.states().at(-1) as unknown as { version: number }).version
+    expect(fresh).toBeGreaterThan(seen)
+    const versions = host.rec.states().map(state => (state as unknown as { version: number }).version)
+    expect(versions).toEqual([...versions].sort((x, y) => x - y))
+    expect(new Set(versions).size).toBe(versions.length)
+  })
+
+  it('logs a sanitized warning for an invalid event: name and connection id, never the payload', async () => {
+    const lines: string[] = []
+    const server = await boot(undefined, { logger: { level: 'info', stream: { write: (line: string) => void lines.push(line) } } } as never)
+    const { socket } = await connect(server, await guest(server, 'Ana'))
+    await socket.emitWithAck('room:join', { code: 'SECRETCODE!' } as never)
+    const entry = lines.map(line => JSON.parse(line)).find(line => line.msg === 'socket.invalid-command')
+    expect(entry).toMatchObject({ event: 'room:join', level: 40 })
+    expect(typeof entry.connectionId).toBe('string')
+    expect(lines.join('')).not.toContain('SECRETCODE')
   })
 })

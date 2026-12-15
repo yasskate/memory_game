@@ -1,4 +1,4 @@
-import { LIMITS, type Difficulty } from '@memory-game/game'
+import { CANCEL_REASONS, LIMITS, type CancelReason, type Difficulty } from '@memory-game/game'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { touchUserActivity } from '../auth/activity'
 import type { Database } from '../db/client'
@@ -8,6 +8,11 @@ import { authorize, clock, lockMatch, type Tx } from '../matches/repository'
 // Room admission and the start claim (phase 5, PR 5). Lock order (cleanup/deleteGuest.ts): the caller's
 // `session` row, then the `user` row (touchUserActivity), then `matches`, then `match_players`. `authorize` does
 // the first two, so a join is rejected when the session was revoked after the handshake (ADR-0019).
+//
+// TODO(PR 5b): waiting rooms have no cross-process owner yet. They live in Postgres and each process rebuilds
+// them, so during a deploy overlap two processes can both hold occupants of one waiting match. PR 5b adds the
+// ownership lease (owner and expiry on waiting matches, renewed by the heartbeat). Until it merges the
+// multiplayer switch must stay closed.
 
 type Db = Database['db']
 
@@ -20,6 +25,7 @@ export interface RoomSnapshot {
   difficulty: Difficulty
   status: MatchStatus
   expiresAt: Date
+  cancelReason: CancelReason | null
   players: { seat: 0 | 1; userId: string | null; nickname: string; isGuest: boolean }[]
 }
 
@@ -28,7 +34,10 @@ export type AdmitFailure =
   | { ok: false; error: 'not-found' | 'expired' | 'cancelled' | 'full' }
   | { ok: false; error: 'quota-exceeded'; limit: { kind: 'active-matches'; max: number } }
 export type Admission = { ok: true; seat: 0 | 1; snapshot: RoomSnapshot } | AdmitFailure
-export type StartClaim = { ok: true } | { ok: false; error: 'not-waiting' | 'not-ready' }
+export type StartClaim =
+  | { ok: true }
+  | { ok: false; error: 'not-waiting' | 'not-ready' }
+  | { ok: false; error: 'quota-exceeded'; limit: { kind: 'active-matches'; max: number } }
 
 const stateFailure = (status: MatchStatus): AdmitFailure => ({
   ok: false,
@@ -37,7 +46,7 @@ const stateFailure = (status: MatchStatus): AdmitFailure => ({
 
 const loadSnapshot = async (executor: Pick<Db, 'select'>, where: ReturnType<typeof eq>): Promise<RoomSnapshot | undefined> => {
   const [match] = await executor
-    .select({ id: matches.id, code: matches.code, difficulty: matches.difficulty, status: matches.status, expiresAt: matches.expiresAt })
+    .select({ id: matches.id, code: matches.code, difficulty: matches.difficulty, status: matches.status, expiresAt: matches.expiresAt, cancelReason: matches.cancelReason })
     .from(matches)
     .where(and(where, eq(matches.mode, 'versus')))
   if (!match?.code || !match.expiresAt) return undefined
@@ -53,6 +62,7 @@ const loadSnapshot = async (executor: Pick<Db, 'select'>, where: ReturnType<type
     difficulty: match.difficulty,
     status: match.status,
     expiresAt: match.expiresAt,
+    cancelReason: CANCEL_REASONS.find(reason => reason === match.cancelReason) ?? null,
     players: players.map(player => ({
       seat: player.seat === 1 ? 1 : 0,
       userId: player.userId,
@@ -61,6 +71,17 @@ const loadSnapshot = async (executor: Pick<Db, 'select'>, where: ReturnType<type
     })),
   }
 }
+
+/** Active matches of the identity: playing, or holding the challenger seat of an open challenge. `except` is left out. */
+const activeMatchesOf = async (tx: Tx, userId: string, except?: string) => {
+  const { rows } = await tx.execute<{ n: string }>(
+    sql`select count(*) as n from match_players p join matches m on m.id = p.match_id
+        where p.user_id = ${userId} and (${except ?? null}::uuid is null or m.id <> ${except ?? null}::uuid)
+          and (m.status = 'playing' or (m.status = 'waiting' and m.expires_at > ${await clock(tx)} and p.seat = 1))`,
+  )
+  return Number(rows[0]?.n ?? 0)
+}
+const ACTIVE_QUOTA = { ok: false, error: 'quota-exceeded', limit: { kind: 'active-matches', max: LIMITS.activeMatches } } as const
 
 export const createAdmissionRepository = ({ db }: { db: Db }) => {
   /** Read-only view of a match by code (leave and presence refreshes). */
@@ -83,13 +104,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       if (match.status !== 'waiting' || current.players.some(player => player.seat === 1)) return stateFailure(match.status)
 
       // The user row lock taken by `authorize` serializes this identity's own writes, so the count cannot race.
-      const { rows } = await tx.execute<{ n: string }>(
-        sql`select count(*) as n from match_players p join matches m on m.id = p.match_id
-            where p.user_id = ${userId} and (m.status = 'playing' or (m.status = 'waiting' and m.expires_at > ${await clock(tx)} and p.seat = 1))`,
-      )
-      if (Number(rows[0]?.n ?? 0) >= LIMITS.activeMatches) {
-        return { ok: false, error: 'quota-exceeded', limit: { kind: 'active-matches', max: LIMITS.activeMatches } } as const
-      }
+      if ((await activeMatchesOf(tx, userId)) >= LIMITS.activeMatches) return ACTIVE_QUOTA
       await tx.insert(matchPlayers).values({ matchId: match.id, seat: 1, userId })
       current = (await loadSnapshot(tx, eq(matches.id, match.id)))!
       return { ok: true, seat: 1, snapshot: current } as const
@@ -116,11 +131,19 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       if (seated.length !== 2 || seated.some(row => row.userId === null) || seated.some(row => !ids.includes(row.userId!))) {
         return { ok: false, error: 'not-ready' } as const
       }
+      // Both identities are locked, so neither can gain an active match while this one is counted.
+      for (const id of ids) if ((await activeMatchesOf(tx, id, matchId)) >= LIMITS.activeMatches) return ACTIVE_QUOTA
       await tx.update(matches).set({ status: 'playing', ownerInstance: instanceId, startedAt: await clock(tx) }).where(eq(matches.id, matchId))
       return { ok: true } as const
     })
 
-  return { snapshot, admit, claimStart }
+  /** Next version of the match's published state: atomic in the database, so it grows across processes and rebuilds. */
+  const nextVersion = async (matchId: string) => {
+    const [row] = await db.update(matches).set({ stateVersion: sql`${matches.stateVersion} + 1` }).where(eq(matches.id, matchId)).returning({ version: matches.stateVersion })
+    return row?.version ?? 0
+  }
+
+  return { snapshot, admit, claimStart, nextVersion }
 }
 
 export type AdmissionRepository = ReturnType<typeof createAdmissionRepository>

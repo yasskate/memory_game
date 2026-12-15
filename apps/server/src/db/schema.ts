@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import {
+  bigint,
   boolean,
   check,
   index,
@@ -153,6 +154,8 @@ export const matches = pgTable(
     createdBy: text('created_by').references(() => user.id, { onDelete: 'set null' }),
     ownerInstance: uuid('owner_instance').references(() => serverInstances.id, { onDelete: 'set null' }),
     createdAt: timestamptz('created_at').notNull().defaultNow(),
+    // Grows with every state a room publishes, on any process, so a rebuilt room never sends a lower version.
+    stateVersion: bigint('state_version', { mode: 'number' }).notNull().default(0),
     expiresAt: timestamptz('expires_at'),
     startedAt: timestamptz('started_at'),
     finishedAt: timestamptz('finished_at'),

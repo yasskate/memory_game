@@ -28,7 +28,7 @@ const PHASE = { waiting: 'waiting', playing: 'playing', finished: 'finished', ex
  * itself lives in Postgres; a room here is only a cache of who is connected on this process.
  */
 export const createRoomRegistry = (now: () => Date = () => new Date()) => {
-  const rooms = new Map<string, { seats: [Occupant | null, Occupant | null]; nextGeneration: number; version: number }>()
+  const rooms = new Map<string, { seats: [Occupant | null, Occupant | null]; nextGeneration: number }>()
   const queues = new Map<string, Promise<unknown>>()
 
   /** Runs `task` after everything queued before it for the same room; a failing task does not block the next. */
@@ -43,8 +43,7 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
   const roomOf = (code: string) => {
     let room = rooms.get(code)
     if (!room) {
-      // Seeded from the clock so a room rebuilt on another process still produces growing versions. PR 6 replaces it with the game's own.
-      room = { seats: [null, null], nextGeneration: 1, version: Date.now() }
+      room = { seats: [null, null], nextGeneration: 1 }
       rooms.set(code, room)
     }
     return room
@@ -69,15 +68,15 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
     return true
   }
 
-  const viewFor = (snapshot: RoomSnapshot, you: 0 | 1): RoomView => {
+  /** `version` comes from the database (`matches.state_version`), so a rebuilt room never goes backwards. */
+  const viewFor = (snapshot: RoomSnapshot, you: 0 | 1, version: number): RoomView => {
     const room = roomOf(snapshot.code)
-    room.version += 1
     return serializeRoomView({
       matchId: snapshot.matchId,
       code: snapshot.code,
       difficulty: snapshot.difficulty,
       phase: PHASE[snapshot.status],
-      cancelReason: null,
+      cancelReason: snapshot.cancelReason,
       forfeitCause: null,
       startBlockedReason: null,
       // TODO(phase 5, PR 6): the projected board once the match plays; waiting rooms have none.
@@ -97,20 +96,26 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
       deadlines: snapshot.status === 'waiting' ? { waitingEndsAt: snapshot.expiresAt.toISOString() } : {},
       rematch: { state: 'none' },
       serverNow: now().toISOString(),
-      version: room.version,
+      version,
     })
   }
 
   /** Sends every connected seat its own view. */
-  const broadcast = (snapshot: RoomSnapshot) => {
+  const broadcast = (snapshot: RoomSnapshot, version: number) => {
     const room = rooms.get(snapshot.code)
     if (!room) return
-    for (const seat of [0, 1] as const) room.seats[seat]?.socket.emit('room:state', viewFor(snapshot, seat))
+    for (const seat of [0, 1] as const) room.seats[seat]?.socket.emit('room:state', viewFor(snapshot, seat, version))
   }
+
+  const occupants = (code: string) =>
+    ([0, 1] as const).flatMap(seat => {
+      const occupant = rooms.get(code)?.seats[seat]
+      return occupant ? [{ seat, ...occupant }] : []
+    })
 
   const hasPeer = (code: string, seat: 0 | 1) => rooms.get(code)?.seats[seat === 0 ? 1 : 0] != null
 
-  return { enqueue, occupy, vacate, viewFor, broadcast, hasPeer }
+  return { enqueue, occupy, vacate, viewFor, broadcast, hasPeer, occupants }
 }
 
 export type RoomRegistry = ReturnType<typeof createRoomRegistry>

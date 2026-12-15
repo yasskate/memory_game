@@ -5,6 +5,7 @@ import { io, type Socket } from 'socket.io-client'
 import { buildApp } from '../app'
 import type { Database } from '../db/client'
 import { createHttpLimits } from '../limits/http'
+import { createRoomEvents } from '../socket/roomEvents'
 import { attachRealtime } from '../socket/realtime'
 import { WEB, createTestIdentity } from './identityApp'
 
@@ -14,11 +15,12 @@ export type TestSocket = Socket<ServerToClientEvents, ClientToServerEvents>
 // Mid-window instant, so fixed windows never roll over during a test.
 const NOW = Date.UTC(2026, 0, 1, 0, 30, 30)
 
-export const startServer = async (database: Database, options: { versusEnabled?: boolean; instanceId?: string } = {}) => {
+export const startServer = async (database: Database, options: { versusEnabled?: boolean; instanceId?: string; logger?: Parameters<typeof buildApp>[1] } = {}) => {
   const versusEnabled = options.versusEnabled ?? true
   const limits = createHttpLimits({ pool: database.pool, secret: 'k'.repeat(32), now: () => NOW })
   const identity = createTestIdentity(database, { limits })
-  const app = buildApp({ checkDatabase: database.ping, version: 'dev', webOrigin: WEB, identity, limits, versusEnabled })
+  const roomEvents = createRoomEvents()
+  const app = buildApp({ checkDatabase: database.ping, version: 'dev', webOrigin: WEB, identity, limits, versusEnabled, roomEvents }, options.logger ?? {})
   const realtime = await attachRealtime(app, {
     identity,
     limits,
@@ -26,6 +28,7 @@ export const startServer = async (database: Database, options: { versusEnabled?:
     versusEnabled,
     instanceId: options.instanceId ?? randomUUID(),
     now: () => NOW,
+    roomEvents,
   })
   await app.listen({ port: 0, host: '127.0.0.1' })
   const url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
@@ -82,5 +85,27 @@ export const recorder = (socket: TestSocket) => {
     events,
     states: () => events.filter(event => event.name === 'room:state').map(event => event.payload as { players: { seat: number; connected: boolean; nickname: string }[]; you: number; code: string }),
     named: (name: string) => events.filter(event => event.name === name),
+  }
+}
+
+/** A transaction that holds a row lock until `release`, so a test can queue requests behind it on purpose. */
+export const lockHolder = async (database: Database, lockQuery: string, params: unknown[]) => {
+  const client = await database.pool.connect()
+  await client.query('begin')
+  await client.query(lockQuery, params)
+  const pid = (await client.query('select pg_backend_pid() as pid')).rows[0].pid as number
+  let released = false
+  return {
+    /** Observable barrier: `count` backends are waiting on locks, directly or queued behind the holder's waiters. */
+    blocked: (count = 1) =>
+      until(`${count} backend(s) blocked by ${pid}`, async () =>
+        (await database.pool.query('select count(*)::int as n from pg_stat_activity where $1 = any(pg_blocking_pids(pid)) or (cardinality(pg_blocking_pids(pid)) > 0 and pid <> $1)', [pid])).rows[0].n >= count,
+      ),
+    release: async () => {
+      if (released) return
+      released = true
+      await client.query('rollback').catch(() => undefined)
+      client.release()
+    },
   }
 }

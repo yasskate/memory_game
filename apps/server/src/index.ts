@@ -5,6 +5,7 @@ import { loadServerConfig } from './config'
 import { createDatabase } from './db/client'
 import { createHttpLimits } from './limits/http'
 import { loggerOptions } from './logging'
+import { createRoomEvents } from './socket/roomEvents'
 import { attachRealtime } from './socket/realtime'
 
 const config = loadServerConfig()
@@ -22,8 +23,9 @@ const identity = createIdentity({
   // Better Auth's own messages, already scrubbed (ADR-0018). `app` exists by the time anything is logged.
   log: (level, message) => app.log[level](message),
 })
+const roomEvents = createRoomEvents()
 const app = buildApp(
-  { checkDatabase: database.ping, version: config.version, webOrigin: config.webOrigin, identity, limits, versusEnabled: config.versusEnabled },
+  { roomEvents, checkDatabase: database.ping, version: config.version, webOrigin: config.webOrigin, identity, limits, versusEnabled: config.versusEnabled },
   { logger: loggerOptions(config.logLevel) },
 )
 
@@ -35,6 +37,7 @@ await attachRealtime(app, {
   webOrigin: config.webOrigin,
   versusEnabled: config.versusEnabled,
   instanceId: randomUUID(),
+  roomEvents,
 })
 
 // Railway sends SIGTERM before replacing an instance; finish in-flight requests, then close the pool.

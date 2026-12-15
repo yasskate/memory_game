@@ -14,6 +14,7 @@ import type { Identity } from '../auth/identity'
 import { CHALLENGE_CREATION_LIMIT, ROOM_JOIN_LIMIT } from '../limits/definitions'
 import type { HttpLimits } from '../limits/http'
 import { RateLimitedError, type LimitDefinition } from '../limits/limiter'
+import type { RoomEvents } from '../socket/roomEvents'
 import { createMatchRepository, type MatchFailure } from './repository'
 
 // Challenge routes (phase 5, PR 4), registered only while VERSUS_ENABLED is true. Invitation codes travel in
@@ -34,9 +35,10 @@ export interface MatchRoutesOptions {
   identity: Identity
   webOrigin: string
   limits?: HttpLimits
+  roomEvents?: RoomEvents
 }
 
-export const registerMatchRoutes = (app: FastifyInstance, { identity, webOrigin, limits }: MatchRoutesOptions) => {
+export const registerMatchRoutes = (app: FastifyInstance, { identity, webOrigin, limits, roomEvents }: MatchRoutesOptions) => {
   const { auth, db } = identity
   const repository = createMatchRepository({ db, webOrigin, limiter: limits?.limiter })
 
@@ -114,6 +116,7 @@ export const registerMatchRoutes = (app: FastifyInstance, { identity, webOrigin,
       const result = await repository.cancel({ ...caller, code: params.data.code })
       if (!result.ok) return failure(reply, result)
       if (result.changed) request.log.info({ matchId: result.matchId, userId: caller.userId }, 'match.cancelled')
+      roomEvents?.emit(params.data.code)
       return reply.send(cancelMatchResponseSchema.parse({ status: 'cancelled' }))
     })
 
@@ -125,6 +128,7 @@ export const registerMatchRoutes = (app: FastifyInstance, { identity, webOrigin,
       const result = await repository.release({ ...caller, code: params.data.code })
       if (!result.ok) return failure(reply, result)
       request.log.info({ matchId: result.matchId, userId: caller.userId }, 'reservation.released')
+      roomEvents?.emit(params.data.code)
       return reply.send(releaseReservationResponseSchema.parse({ released: true }))
     })
   })
