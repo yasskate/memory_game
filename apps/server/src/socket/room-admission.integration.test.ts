@@ -20,8 +20,8 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map(server => server.close()))
 })
 
-const boot = async (instanceId?: string, logger?: Parameters<typeof startServer>[1] extends infer O ? (O extends { logger?: infer L } ? L : never) : never) => {
-  const server = await startServer(database, { ...(instanceId && { instanceId }), ...(logger && { logger }) })
+const boot = async (instanceId?: string, logger?: Parameters<typeof startServer>[1] extends infer O ? (O extends { logger?: infer L } ? L : never) : never, hooks?: { afterLeaveSnapshot?: () => Promise<void> }) => {
+  const server = await startServer(database, { ...(instanceId && { instanceId }), ...(logger && { logger }), ...(hooks && { hooks }) })
   servers.push(server)
   return server
 }
@@ -438,6 +438,77 @@ describe('review round 1', () => {
       await holder.commit()
       await until('the refresh published room A', () => host.rec.states().at(-1)?.players.length === 1)
       expect(await walker.socket.emitWithAck('room:leave', { matchId: b.matchId })).toEqual({ ok: true })
+    } finally {
+      await holder.release()
+    }
+  })
+
+  it('a seat released over HTTP and taken does not tell the old socket it was replaced', async () => {
+    const server = await boot()
+    const [creator, first, second] = [await guest(server, 'Cris'), await guest(server, 'Uno'), await guest(server, 'Dos')]
+    const { code, matchId } = await challenge(server, creator)
+    const old = await connect(server, first)
+    const next = await connect(server, second)
+    await join(old.socket, code)
+    // The next challenger's join waits in room A's queue; the release commits first, its refresh queues behind the join.
+    const holder = await lockSessionOf(second)
+    try {
+      const pending = join(next.socket, code)
+      await holder.blocked()
+      expect((await http(server, first, code, 'release')).statusCode).toBe(200)
+      await holder.release()
+      expect(await pending).toEqual({ ok: true, seat: 1 })
+      await until('the old socket lost the room', async () => (await old.socket.emitWithAck('room:leave', { matchId })).ok === false)
+      expect(old.rec.named('connection:replaced')).toEqual([])
+      expect(old.socket.connected).toBe(true)
+    } finally {
+      await holder.release()
+    }
+  })
+
+  it('leaving while the socket moves to another room keeps the new membership', async () => {
+    let gate: () => void = () => undefined
+    let paused: () => void = () => undefined
+    let used = false
+    const reached = new Promise<void>(resolve => (paused = resolve))
+    const server = await boot(undefined, undefined, {
+      // Pauses the first leave only.
+      afterLeaveSnapshot: () => (used ? Promise.resolve() : ((used = true), new Promise<void>(resolve => { paused(); gate = resolve }))),
+    })
+    const creator = await guest(server, 'Cris')
+    const [a, b] = [await challenge(server, creator), await challenge(server, creator)]
+    const { socket } = await connect(server, creator)
+    await join(socket, a.code)
+    const leaving = socket.emitWithAck('room:leave', { matchId: a.matchId })
+    await reached
+    expect(await join(socket, b.code)).toEqual({ ok: true, seat: 0 })
+    gate()
+    expect(await leaving).toEqual({ ok: true })
+    expect(await socket.emitWithAck('room:leave', { matchId: b.matchId })).toEqual({ ok: true })
+  })
+
+  it('a replacement queued in room A does not hit a socket that moved to room B', async () => {
+    const server = await boot()
+    const [creator, other] = [await guest(server, 'Cris'), await guest(server, 'Otro')]
+    const [a, b] = [await challenge(server, creator), await challenge(server, creator)]
+    const [tab1, tab2] = [await connect(server, creator), await connect(server, creator)]
+    const visitor = await connect(server, other)
+    await join(tab1.socket, a.code)
+    const joins = async () => Number((await database.pool.query(`select coalesce(sum(count), 0) as n from rate_limit_windows where key like 'room-join:%'`)).rows[0].n)
+    const holder = await lockSessionOf(other)
+    try {
+      const blocked = join(visitor.socket, a.code)
+      await holder.blocked()
+      // Room A's queue is busy: tab 2's replacing join waits behind it.
+      const replacing = join(tab2.socket, a.code)
+      await until('the replacing join reached room A', async () => (await joins()) >= 3)
+      expect(await join(tab1.socket, b.code)).toEqual({ ok: true, seat: 0 })
+      await holder.release()
+      expect(await blocked).toEqual({ ok: true, seat: 1 })
+      expect(await replacing).toEqual({ ok: true, seat: 0 })
+      expect(tab1.rec.named('connection:replaced')).toEqual([])
+      expect(tab1.socket.connected).toBe(true)
+      expect(await tab1.socket.emitWithAck('room:leave', { matchId: b.matchId })).toEqual({ ok: true })
     } finally {
       await holder.release()
     }

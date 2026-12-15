@@ -15,7 +15,7 @@ export type TestSocket = Socket<ServerToClientEvents, ClientToServerEvents>
 // Mid-window instant, so fixed windows never roll over during a test.
 const NOW = Date.UTC(2026, 0, 1, 0, 30, 30)
 
-export const startServer = async (database: Database, options: { versusEnabled?: boolean; instanceId?: string; logger?: Parameters<typeof buildApp>[1] } = {}) => {
+export const startServer = async (database: Database, options: { versusEnabled?: boolean; instanceId?: string; logger?: Parameters<typeof buildApp>[1]; hooks?: Parameters<typeof attachRealtime>[1]['hooks'] } = {}) => {
   const versusEnabled = options.versusEnabled ?? true
   const limits = createHttpLimits({ pool: database.pool, secret: 'k'.repeat(32), now: () => NOW })
   const identity = createTestIdentity(database, { limits })
@@ -29,6 +29,7 @@ export const startServer = async (database: Database, options: { versusEnabled?:
     instanceId: options.instanceId ?? randomUUID(),
     now: () => NOW,
     roomEvents,
+    ...(options.hooks && { hooks: options.hooks }),
   })
   await app.listen({ port: 0, host: '127.0.0.1' })
   const url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`

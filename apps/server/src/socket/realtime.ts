@@ -51,10 +51,12 @@ export interface RealtimeOptions {
   instanceId: string
   /** HTTP writes notify it after their commit so connected rooms refresh. */
   roomEvents?: RoomEvents
+  /** Test seam: lets a test pause a command between two of its awaits. Never set in production. */
+  hooks?: { afterLeaveSnapshot?: () => Promise<void> }
   now?: () => number
 }
 
-export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, now = Date.now }: RealtimeOptions) => {
+export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, hooks, now = Date.now }: RealtimeOptions) => {
   const log = (message: string, fields: Record<string, unknown> = {}) => app.log.info(fields, message)
   const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(app.server, {
     // Larger messages close the connection: nothing the protocol sends comes close (ADR-0018).
@@ -177,8 +179,11 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
           const was = { code, matchId: result.snapshot.matchId, seat: result.seat, generation: replaced.generation }
           if (sameMembership(replaced.socket.data.membership, was)) {
             delete replaced.socket.data.membership
-            replaced.socket.emit('connection:replaced', { matchId: result.snapshot.matchId })
-            replaced.socket.disconnect(true)
+            // Another identity here is a seat that was released over HTTP and taken: it just loses the room, silently.
+            if (replaced.socket.data.userId === socket.data.userId) {
+              replaced.socket.emit('connection:replaced', { matchId: result.snapshot.matchId })
+              replaced.socket.disconnect(true)
+            }
           }
         }
         log('room.joined', { matchId: result.snapshot.matchId, seat: result.seat, connectionId, replaced: replaced !== null })
@@ -193,6 +198,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
       return registry.enqueue(held.code, async () => {
         if (!sameMembership(socket.data.membership, held)) return { ok: false, error: 'stale-match' } as const
         const snapshot = await admission.snapshot(held.code)
+        await hooks?.afterLeaveSnapshot?.()
         // TODO(phase 5, PR 6): leaving a match in progress forfeits it.
         if (snapshot?.status === 'playing') return { ok: false, error: 'invalid' } as const
         if (held.seat === 1) {
