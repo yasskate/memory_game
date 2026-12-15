@@ -186,7 +186,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, onCreateOwn
               )}
             </>
           )}
-          {failure?.retryable && !failure.reload && (
+          {failure?.retryable && !failure.reload && shownFailure !== createFailure && (
             <button type='button' className='primary' onClick={() => setAttempt(n => n + 1)}>
               {strings.challenge.errors.retry}
             </button>

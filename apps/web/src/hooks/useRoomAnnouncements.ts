@@ -80,7 +80,10 @@ export function useRoomAnnouncements({ room, t, cardNames, countdown, reconnecti
     const before = counted.current?.key === countdown.key ? counted.current.seconds : null
     counted.current = countdown
     const crossed = MILESTONES.filter(m => (before === null ? countdown.seconds === m : before > m && countdown.seconds <= m))
-    if (crossed.length > 0) pending.current.push(t.secondsLeft(crossed[crossed.length - 1]!))
+    const mark = crossed[crossed.length - 1]
+    if (mark === undefined) return
+    // The absent challenger's last mark says what the player can do now, not just that time is up.
+    pending.current.push(mark === 0 && countdown.kind === 'challenger' ? t.challengerStillAway : t.secondsLeft(mark))
   }, [countdown, t, room])
 
   useEffect(() => {

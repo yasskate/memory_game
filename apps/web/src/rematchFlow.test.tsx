@@ -117,10 +117,20 @@ describe('room states', () => {
       await mountRoom('es', absent(endsAt))
       expect(screen.queryByRole('button', { name: 'Seguir esperando' })).not.toBeInTheDocument()
       act(() => vi.advanceTimersByTime(60_000))
-      expect(screen.getByText(/El retador no volvió/)).toBeInTheDocument()
+      expect(screen.getAllByText(/El retador no volvió/).some(node => node.tagName === 'P')).toBe(true)
       fireEvent.click(screen.getByRole('button', { name: 'Seguir esperando' }))
       expect(screen.queryByRole('button', { name: 'Seguir esperando' })).not.toBeInTheDocument()
       expect(screen.getByText('Esperando a tu rival…')).toBeInTheDocument()
+    })
+
+    it('announces the choices in the live region when the minute ends after mount', async () => {
+      fakeClock()
+      const { container } = await mountRoom('es', absent(endsAt))
+      act(() => vi.advanceTimersByTime(59_000))
+      expect(container.querySelector('[aria-live]')).not.toHaveTextContent('no volvió')
+      act(() => vi.advanceTimersByTime(1_000))
+      expect(container.querySelector('[aria-live]')).toHaveTextContent('El retador no volvió. Puedes seguir esperando')
+      expect(container.querySelector('[aria-live]')).not.toHaveTextContent('Se acabó el plazo')
     })
 
     it('creates my own challenge through the callback, and shows its failure instead of leaving', async () => {
@@ -130,8 +140,12 @@ describe('room states', () => {
       act(() => vi.advanceTimersByTime(60_000))
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Crear mi propio reto' })))
       expect(screen.getByRole('alert')).toHaveTextContent(/conectar/)
+      // The generic retry would join the room again, not retry the release: the create button is the retry.
+      expect(screen.queryByRole('button', { name: 'Intentar de nuevo' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Crear mi propio reto' })).toBeEnabled()
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Crear mi propio reto' })))
       expect(onCreateOwnChallenge).toHaveBeenCalledTimes(2)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
 
     it('does not offer creating a challenge when the screen has no way to do it', async () => {
