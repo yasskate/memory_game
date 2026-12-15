@@ -95,7 +95,8 @@ export const loadServerConfig = (env: NodeJS.ProcessEnv = process.env): ServerCo
   if (secret.length < MIN_SECRET_LENGTH) {
     throw new Error(`BETTER_AUTH_SECRET must be at least ${MIN_SECRET_LENGTH} characters`)
   }
-  const onRailway = Boolean(env.RAILWAY_ENVIRONMENT_NAME)
+  // Presence, not truthiness: an empty value still means Railway.
+  const onRailway = env.RAILWAY_ENVIRONMENT_NAME !== undefined
   const requireHttps = onRailway
 
   return {

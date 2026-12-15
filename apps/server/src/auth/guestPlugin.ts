@@ -1,6 +1,6 @@
 import { nicknameKey } from '@memory-game/game'
 import type { BetterAuthPlugin } from 'better-auth'
-import { APIError, createAuthEndpoint, getSessionFromCtx } from 'better-auth/api'
+import { APIError, createAuthEndpoint } from 'better-auth/api'
 import { setSessionCookie } from 'better-auth/cookies'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -26,6 +26,38 @@ type CookieArgs = Parameters<typeof setSessionCookie>[1]
 type Session = CookieArgs['session']
 type User = CookieArgs['user'] & Record<string, unknown>
 
+export const FORBIDDEN = { code: 'FORBIDDEN', message: 'forbidden' } as const
+
+type EndpointContext = Parameters<typeof setSessionCookie>[0]
+type Current = { session: Session; user: User }
+
+/**
+ * The session of the request, or null when there is none (no cookie, bad signature, unknown or expired token).
+ * Unlike Better Auth's getSessionFromCtx, a database failure is thrown, not turned into null: "could not check"
+ * must never look like "no session", or a transient error would mint a second identity over the first.
+ */
+const readSession = async (ctx: EndpointContext): Promise<Current | null> => {
+  const token = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret)
+  if (!token) return null
+  const found = await ctx.context.internalAdapter.findSession(token)
+  if (!found || found.session.expiresAt.getTime() <= Date.now()) return null
+  return { session: found.session as Session, user: found.user as User }
+}
+
+/**
+ * Sliding renewal (ADR-0019), done together with its cookie and only once the request has succeeded, so an
+ * error response never leaves the database and the browser disagreeing about the expiry.
+ */
+const renewSession = async (ctx: EndpointContext, { session, user }: Current): Promise<void> => {
+  const { expiresIn, updateAge } = ctx.context.sessionConfig
+  if (session.expiresAt.getTime() - expiresIn * 1000 + updateAge * 1000 > Date.now()) return
+  const renewed = await ctx.context.internalAdapter.updateSession(session.token, {
+    expiresAt: new Date(Date.now() + expiresIn * 1000),
+    updatedAt: new Date(),
+  })
+  if (renewed) await setSessionCookie(ctx, { session: renewed as Session, user })
+}
+
 export const NICKNAME_TAKEN = { code: 'NICKNAME_TAKEN', message: 'nickname-taken' } as const
 export const UNAUTHORIZED = { code: 'UNAUTHORIZED', message: 'unauthorized' } as const
 
@@ -44,8 +76,11 @@ export const guestIdentity = () => ({
       const key = nicknameKey(nickname)
 
       // One identity per browser: a valid session wins over creating a second user.
-      const existing = await getSessionFromCtx(ctx, { disableRefresh: true })
-      if (existing) return ctx.json({ identity: toPublicIdentity(existing.user), created: false })
+      const existing = await readSession(ctx)
+      if (existing) {
+        await renewSession(ctx, existing)
+        return ctx.json({ identity: toPublicIdentity(existing.user), created: false })
+      }
 
       // The adapter's own transaction object (`trx`) is the one that rolls back: Better Auth's internalAdapter
       // helpers do not join a transaction opened from here (proof of concept, better-auth.integration.test.ts).
@@ -87,8 +122,10 @@ export const guestIdentity = () => ({
     }),
 
     updateNickname: createAuthEndpoint('/guests/nickname', { method: 'POST', body: nicknameBody }, async ctx => {
-      const current = await getSessionFromCtx(ctx)
+      const current = await readSession(ctx)
       if (!current) throw APIError.from('UNAUTHORIZED', UNAUTHORIZED)
+      // Registered users get their own rules (30-day limit, ADR-0009) in phase 7.
+      if (current.user.isAnonymous !== true) throw APIError.from('FORBIDDEN', FORBIDDEN)
       const { nickname } = ctx.body
       const key = nicknameKey(nickname)
 
@@ -103,6 +140,7 @@ export const guestIdentity = () => ({
         })
       })
       if (!user) throw APIError.from('UNAUTHORIZED', UNAUTHORIZED)
+      await renewSession(ctx, current)
       return ctx.json({ identity: toPublicIdentity(user) })
     }),
   },

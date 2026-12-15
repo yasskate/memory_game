@@ -165,4 +165,11 @@ describe('secureCookies (phase 4, adjustment 4)', () => {
       expect(loadServerConfig({ ...railway, NODE_ENV }).secureCookies).toBe(true)
     },
   )
+
+  it('treats an empty RAILWAY_ENVIRONMENT_NAME as Railway: presence decides, never truthiness', () => {
+    const railway = { ...base, BETTER_AUTH_URL: 'https://api.example.com', WEB_ORIGIN: 'https://example.com', RAILWAY_ENVIRONMENT_NAME: '' }
+    expect(loadServerConfig({ ...railway, NODE_ENV: 'development' }).secureCookies).toBe(true)
+    // ...and Railway's https requirement applies too.
+    expect(() => loadServerConfig({ ...base, RAILWAY_ENVIRONMENT_NAME: '', NODE_ENV: 'development' })).toThrow('BETTER_AUTH_URL')
+  })
 })

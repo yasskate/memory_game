@@ -9,10 +9,10 @@ export const API = 'https://api.test'
 /** Builds the real app (real Better Auth over the test database) the way index.ts does. */
 export const createIdentityApp = (
   database: Database,
-  options: { secureCookies?: boolean; logger?: Parameters<typeof buildApp>[1] } = {},
+  options: { secureCookies?: boolean; logger?: Parameters<typeof buildApp>[1]; db?: Database['db'] } = {},
 ) => {
   const identity = createIdentity({
-    db: database.db,
+    db: options.db ?? database.db,
     config: {
       authSecret: 'integration-test-secret-0123456789abcdef',
       authUrl: API,
@@ -51,4 +51,22 @@ export const sessionCookie = (response: LightMyRequestResponse) => {
   const raw = setCookies(response).find(cookie => /session_token=/.test(cookie))
   if (!raw) throw new Error('no session cookie')
   return raw
+}
+
+/** The test database whose next `select` fails once, like a dropped connection that then recovers. */
+export const flakyReads = (database: Database) => {
+  let failNext = false
+  const db = new Proxy(database.db, {
+    get(target, property) {
+      if (property === 'select' && failNext) {
+        failNext = false
+        return () => {
+          throw new Error('connection reset by peer')
+        }
+      }
+      const value = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  return { db, failNextRead: () => void (failNext = true) }
 }

@@ -2,7 +2,7 @@ import { nicknameKey, validateNickname } from '@memory-game/game'
 import { isAPIError } from 'better-auth/api'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { IncomingHttpHeaders } from 'node:http'
-import { NICKNAME_TAKEN, UNAUTHORIZED, toPublicIdentity } from './guestPlugin'
+import { FORBIDDEN, NICKNAME_TAKEN, UNAUTHORIZED, toPublicIdentity } from './guestPlugin'
 import type { Identity } from './identity'
 import { isRegisteredNickname } from './nicknameLock'
 
@@ -56,6 +56,7 @@ export const registerIdentityRoutes = (app: FastifyInstance, { auth, db }: Ident
       if (isAPIError(error)) {
         const code = (error.body as { code?: string } | undefined)?.code
         if (code === NICKNAME_TAKEN.code) return reply.code(409).send({ error: 'nickname-taken' })
+        if (code === FORBIDDEN.code) return reply.code(403).send({ error: 'forbidden' })
         if (code === UNAUTHORIZED.code) return reply.code(401).send({ error: 'unauthorized' })
       }
       const status = (error as { statusCode?: number }).statusCode

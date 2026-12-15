@@ -93,6 +93,7 @@ export const apiErrorSchema = z.discriminatedUnion('error', [
   }),
   z.object({ error: z.literal('unauthorized') }),
   z.object({ error: z.literal('forbidden-origin') }),
+  z.object({ error: z.literal('forbidden') }),
   z.object({ error: z.literal('nickname-taken') }),
   z.object({ error: z.literal('version-unsupported'), client: z.enum(['old', 'new']) }),
 ])

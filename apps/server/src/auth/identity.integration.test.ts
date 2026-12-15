@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { connectTestDatabase } from '../integration/database'
-import { API, WEB, cookieHeader, createIdentityApp, sessionCookie, setCookies, writeHeaders } from '../integration/identityApp'
+import { API, WEB, cookieHeader, createIdentityApp, flakyReads, sessionCookie, setCookies, writeHeaders } from '../integration/identityApp'
 
 const database = connectTestDatabase()
 afterAll(() => database.close())
@@ -422,5 +422,97 @@ describe('the Better Auth mount under /api/auth/*', () => {
     expect(response.statusCode).toBe(404)
     expect(await count('user')).toBe(1)
     expect(await count('session')).toBe(1)
+  })
+})
+
+describe('a failed session read is not "no session"', () => {
+  it('POST /api/guests answers 5xx, creates nothing and sets no cookie; the original identity survives', async () => {
+    const flaky = flakyReads(database)
+    const app = createIdentityApp(database, { db: flaky.db })
+    const created = await createGuest(app, 'Ana')
+    const cookie = cookieHeader(created)
+
+    flaky.failNextRead()
+    const response = await createGuest(app, 'Otro', cookie)
+
+    expect(response.statusCode).toBe(500)
+    expect(response.json()).toEqual({ error: 'internal-error' })
+    expect(setCookies(response)).toEqual([])
+    expect(await count('user')).toBe(1)
+    expect(await count('session')).toBe(1)
+    expect((await getSession(app, cookie)).json()).toEqual(created.json())
+  })
+
+  it('PATCH /api/me answers 5xx, not 401, and changes nothing', async () => {
+    const flaky = flakyReads(database)
+    const app = createIdentityApp(database, { db: flaky.db })
+    const cookie = cookieHeader(await createGuest(app, 'Ana'))
+
+    flaky.failNextRead()
+    const response = await app.inject({ method: 'PATCH', url: '/api/me', headers: writeHeaders(cookie), payload: { nickname: 'Luis' } })
+
+    expect(response.statusCode).toBe(500)
+    expect(setCookies(response)).toEqual([])
+    expect((await database.pool.query('select nickname from "user"')).rows).toEqual([{ nickname: 'Ana' }])
+  })
+})
+
+describe('sliding renewal on the write routes', () => {
+  const nearlyStale = () => database.pool.query(`update session set expires_at = now() + interval '100 days'`)
+  const expiryMatchesCookie = async (response: Parameters<typeof sessionCookie>[0]) => {
+    expect(sessionCookie(response)).toContain(`Max-Age=${SESSION_SECONDS}`)
+    const { rows } = await database.pool.query('select expires_at from session')
+    expect(Math.abs(new Date(rows[0].expires_at).getTime() - Date.now() - SESSION_SECONDS * 1000)).toBeLessThan(60_000)
+  }
+
+  it('a repeated POST /api/guests renews the session and re-sends the cookie', async () => {
+    const app = createIdentityApp(database)
+    const cookie = cookieHeader(await createGuest(app, 'Ana'))
+    await nearlyStale()
+
+    const again = await createGuest(app, 'Ana', cookie)
+
+    expect(again.statusCode).toBe(200)
+    await expiryMatchesCookie(again)
+    expect(await count('user')).toBe(1)
+  })
+
+  it('a successful PATCH /api/me renews the session and re-sends the cookie', async () => {
+    const app = createIdentityApp(database)
+    const cookie = cookieHeader(await createGuest(app, 'Ana'))
+    await nearlyStale()
+
+    const response = await app.inject({ method: 'PATCH', url: '/api/me', headers: writeHeaders(cookie), payload: { nickname: 'Luis' } })
+
+    expect(response.statusCode).toBe(200)
+    await expiryMatchesCookie(response)
+  })
+
+  it('a PATCH that fails with 409 neither renews the session nor sends a cookie: expiry and cookie stay consistent', async () => {
+    await registeredUser('Ñandú')
+    const app = createIdentityApp(database)
+    const cookie = cookieHeader(await createGuest(app, 'Ana'))
+    await nearlyStale()
+    const before = (await database.pool.query('select expires_at from session')).rows[0].expires_at
+
+    const response = await app.inject({ method: 'PATCH', url: '/api/me', headers: writeHeaders(cookie), payload: { nickname: 'ÑANDÚ' } })
+
+    expect(response.statusCode).toBe(409)
+    expect(setCookies(response)).toEqual([])
+    expect((await database.pool.query('select expires_at from session')).rows[0].expires_at).toEqual(before)
+  })
+})
+
+describe('PATCH /api/me for registered users', () => {
+  it('answers 403 forbidden until phase 7 defines their rules', async () => {
+    const app = createIdentityApp(database)
+    const cookie = cookieHeader(await createGuest(app, 'Ana'))
+    await database.pool.query('update "user" set is_anonymous = false')
+
+    const response = await app.inject({ method: 'PATCH', url: '/api/me', headers: writeHeaders(cookie), payload: { nickname: 'Luis' } })
+
+    expect(response.statusCode).toBe(403)
+    expect(response.json()).toEqual({ error: 'forbidden' })
+    expect((await database.pool.query('select nickname from "user"')).rows).toEqual([{ nickname: 'Ana' }])
   })
 })
