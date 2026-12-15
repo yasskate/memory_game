@@ -22,7 +22,7 @@ const pairsOnBoard = () => {
 }
 
 /** Finds every pair through each card's face image and matches them all without a miss. */
-const winGame = async (user: User) => {
+const winGame = async (user: User, beforeLastPair?: () => void) => {
   const board = screen.getByRole('region', { name: /tablero|board/i })
   const buttons = within(board).getAllByRole('button')
   const pairs = new Map<string, HTMLElement[]>()
@@ -32,7 +32,9 @@ const winGame = async (user: User) => {
     pairs.set(face, [...(pairs.get(face) ?? []), button])
   })
 
-  for (const [first, second] of pairs.values()) {
+  const all = [...pairs.values()]
+  for (const [index, [first, second]] of all.entries()) {
+    if (index === all.length - 1) beforeLastPair?.()
     await user.click(first)
     await user.click(second)
   }
@@ -163,6 +165,51 @@ describe('App', () => {
     const dialog = screen.getByRole('dialog', { name: '¡Ganaste!' })
     expect(dialog).not.toHaveTextContent('¡Nuevo récord!')
     expect(dialog).toHaveTextContent('Tu mejor partida: 8 movimientos')
+  })
+
+  it('shows the frozen win time in the dialog and resets it on a new game', async () => {
+    let now = 1000
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    try {
+      const user = userEvent.setup()
+      render(<App />)
+      await user.click(screen.getByRole('button', { name: 'Fácil' }))
+      await winGame(user, () => {
+        now = 84000
+      })
+
+      const dialog = screen.getByRole('dialog', { name: '¡Ganaste!' })
+      expect(dialog).toHaveTextContent('Tiempo: 1:23')
+      now = 500000
+      await act(() => new Promise(resolve => setTimeout(resolve, 1200)))
+      expect(dialog).toHaveTextContent('Tiempo: 1:23')
+
+      await user.click(within(dialog).getByRole('button', { name: 'Jugar de nuevo' }))
+      expect(stat('Tiempo')).toHaveTextContent('0:00')
+      await winGame(user, () => {
+        now = 500000 + 5000
+      })
+      expect(screen.getByRole('dialog', { name: '¡Ganaste!' })).toHaveTextContent('Tiempo: 0:05')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('shows the win time in English', async () => {
+    let now = 0
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    try {
+      const user = userEvent.setup()
+      render(<App />)
+      await user.click(screen.getByRole('button', { name: 'English' }))
+      await user.click(screen.getByRole('button', { name: 'Easy' }))
+      await winGame(user, () => {
+        now = 65000
+      })
+      expect(screen.getByRole('dialog', { name: 'You won!' })).toHaveTextContent('Time: 1:05')
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('lets the player view the board, then shows the dialog again after the next win', async () => {

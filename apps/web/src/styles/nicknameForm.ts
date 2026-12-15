@@ -39,7 +39,15 @@ export const NicknameFormContainer = styled.form`
       border-color: ${colors.accent};
     }
 
-    &[aria-invalid='true'] {
+    &[data-field-state='checking'] {
+      border-color: ${colors.accent};
+    }
+
+    &[data-field-state='available'] {
+      border-color: ${colors.success};
+    }
+
+    &[data-field-state='error'] {
       border-color: ${colors.danger};
     }
   }

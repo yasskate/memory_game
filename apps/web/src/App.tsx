@@ -5,6 +5,7 @@ import GameStats from './components/board/GameStats'
 import WinDialog from './components/winDialog/winDialog'
 import useGame from './hooks/useGame'
 import { translations, type Language } from './i18n/translations'
+import { formatElapsed } from './utils/formatElapsed'
 import { AppContainer } from './styles/app'
 import { StatusLine } from './styles/gameControls'
 import { colors } from './styles/tokens'
@@ -120,6 +121,7 @@ function App() {
         title={strings.winTitle}
         message={strings.winMessage(moves)}
         difficulty={strings.winDifficulty(strings.difficulties[difficulty])}
+        timeResult={strings.winTime(formatElapsed(elapsedSeconds))}
         bestResult={strings.bestResult(bestForDifficulty ?? moves)}
         newRecordLabel={isNewRecord ? strings.newRecord : null}
         playAgainLabel={strings.playAgain}

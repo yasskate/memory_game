@@ -50,6 +50,8 @@ export interface TranslationStrings {
   winTitle: string
   winMessage: (moves: number) => string
   winDifficulty: (difficulty: string) => string
+  /** Win time already formatted as `m:ss` (`formatElapsed`). */
+  winTime: (time: string) => string
   bestResult: (moves: number) => string
   newRecord: string
   playAgain: string
@@ -87,6 +89,7 @@ export const translations: Record<Language, TranslationStrings> = {
     winTitle: '¡Ganaste!',
     winMessage: moves => `¡Lo lograste en ${spanishMoves(moves)}!`,
     winDifficulty: difficulty => `Nivel ${difficulty}`,
+    winTime: time => `Tiempo: ${time}`,
     bestResult: moves => `Tu mejor partida: ${spanishMoves(moves)}`,
     newRecord: '¡Nuevo récord!',
     playAgain: 'Jugar de nuevo',
@@ -150,6 +153,7 @@ export const translations: Record<Language, TranslationStrings> = {
     winTitle: 'You won!',
     winMessage: moves => `You won in ${englishMoves(moves)}!`,
     winDifficulty: difficulty => `${difficulty} level`,
+    winTime: time => `Time: ${time}`,
     bestResult: moves => `Your best game: ${englishMoves(moves)}`,
     newRecord: 'New best!',
     playAgain: 'Play again',

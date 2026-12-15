@@ -186,6 +186,10 @@ const NicknameForm = ({
             ? strings.checkFailed
             : ''
 
+  // Advisory hints ("taken", "unknown") stay neutral: only an authoritative error is styled as one.
+  const fieldState: 'error' | 'checking' | 'available' | 'default' =
+    error && !error.reload ? 'error' : availability === 'checking' ? 'checking' : availability === 'available' ? 'available' : 'default'
+
   const describedBy = [rulesId, error ? errorId : null, statusText ? statusId : null].filter(Boolean).join(' ')
 
   return (
@@ -204,6 +208,7 @@ const NicknameForm = ({
         aria-readonly={submitting || undefined}
         aria-invalid={error && !error.reload ? true : undefined}
         aria-describedby={describedBy}
+        data-field-state={fieldState}
         onChange={event => {
           resetFeedback()
           setValue(event.target.value)
