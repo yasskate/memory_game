@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { IdentityError, type Identity, type IdentityApi } from './identityClient'
+import { IdentityError, REQUEST_TIMEOUT_MS, type Identity, type IdentityApi } from './identityClient'
 
 export const RETRY_INTERVAL_MS = 15_000
 export const RETRY_WINDOW_MS = 300_000
@@ -25,11 +25,12 @@ export interface UseIdentity {
   /** The session was checked and there is none: show the nickname form. */
   needsNickname: boolean
   /** Starts the flow: looks for a session. Never creates an identity by itself. */
-  start: () => Promise<void>
+  start: () => Promise<IdentityResult>
   createGuest: (nickname: string) => Promise<IdentityResult>
   updateNickname: (nickname: string) => Promise<IdentityResult>
   /** Manual retry of the operation that hit an error. */
-  retry: () => Promise<void>
+  /** Manual retry of the operation that ended in an error; resolves with its authoritative result. */
+  retry: () => Promise<IdentityResult>
 }
 
 const toIdentityError = (error: unknown): IdentityError =>
@@ -68,8 +69,10 @@ export function useIdentity(api: IdentityApi | null): UseIdentity {
   const controllerRef = useRef<AbortController | null>(null)
   const startingRef = useRef<Promise<IdentityResult> | null>(null)
   const writingRef = useRef<Partial<Record<'create' | 'update', Promise<IdentityResult>>>>({})
-  const failedRef = useRef<(() => Promise<unknown>) | null>(null)
+  const failedRef = useRef<(() => Promise<IdentityResult>) | null>(null)
   const stateRef = useRef(state)
+  /** Last state that is neither loading nor error: what a failed write goes back to. */
+  const stableRef = useRef<IdentityState>(state)
 
   useEffect(() => {
     mountedRef.current = true
@@ -79,73 +82,106 @@ export function useIdentity(api: IdentityApi | null): UseIdentity {
     }
   }, [])
 
-  const execute = useCallback((kind: 'session' | 'create' | 'update', call: Call): Promise<IdentityResult> => {
-    const id = ++currentIdRef.current
-    controllerRef.current?.abort()
-    const controller = new AbortController()
-    controllerRef.current = controller
-    const baseline = stateRef.current
-    const isCurrent = () => mountedRef.current && currentIdRef.current === id
-    const commit = (next: IdentityState) => {
-      if (!isCurrent()) return
-      stateRef.current = next
-      setState(next)
-    }
-    const deadline = Date.now() + RETRY_WINDOW_MS
-    const rerun = () => execute(kind, call)
+  const execute = useCallback(
+    (kind: 'session' | 'create' | 'update', call: Call, again: () => Promise<IdentityResult>): Promise<IdentityResult> => {
+      const id = ++currentIdRef.current
+      controllerRef.current?.abort()
+      const controller = new AbortController()
+      controllerRef.current = controller
+      const baseline = stableRef.current
+      const isCurrent = () => mountedRef.current && currentIdRef.current === id
+      const commit = (next: IdentityState) => {
+        if (!isCurrent()) return
+        stateRef.current = next
+        if (next.status === 'identified' || next.status === 'no-identity') stableRef.current = next
+        setState(next)
+      }
+      const deadline = Date.now() + RETRY_WINDOW_MS
+      let lastVersionError: IdentityError | null = null
 
-    return (async (): Promise<IdentityResult> => {
-      if (kind === 'session') commit({ status: 'loading' })
-      for (;;) {
+      /** One request, capped by `min(request timeout, time left to the deadline)` and by the operation's own abort. */
+      const attempt = async (): Promise<Identity | null> => {
+        const request = new AbortController()
+        const abort = () => request.abort()
+        let timedOut = false
+        const timer = setTimeout(
+          () => {
+            timedOut = true
+            abort()
+          },
+          Math.max(0, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now())),
+        )
+        controller.signal.addEventListener('abort', abort, { once: true })
         try {
-          const identity = await call(controller.signal)
-          failedRef.current = null
-          if (identity) {
-            commit({ status: 'identified', identity })
-            return { ok: true, identity }
-          }
-          commit({ status: 'no-identity', checked: true })
-          return { ok: false, error: new IdentityError('unauthorized') }
-        } catch (caught) {
-          const error = toIdentityError(caught)
-          if (!isCurrent()) return { ok: false, error }
-          if (error.kind === 'unauthorized') {
-            // The session is absent or expired: back to no identity.
-            commit({ status: 'no-identity', checked: true })
-          } else if (error.kind === 'version-unsupported') {
-            if (error.client === 'new' && Date.now() + RETRY_INTERVAL_MS <= deadline) {
-              commit({ status: 'error', error, retry: 'waiting' })
-              const waited = await sleep(RETRY_INTERVAL_MS, controller.signal)
-              if (!waited || !isCurrent()) return { ok: false, error }
-              continue
-            }
-            failedRef.current = rerun
-            commit({ status: 'error', error, retry: error.client === 'new' ? 'exhausted' : 'none' })
-          } else if (kind === 'session') {
-            failedRef.current = rerun
-            commit({ status: 'error', error, retry: 'none' })
-          } else {
-            // A failed write is recoverable in the form: keep the state from before the write.
-            commit(baseline)
-          }
-          return { ok: false, error }
+          return await call(request.signal)
+        } catch (error) {
+          if (timedOut) throw new IdentityError('network')
+          throw error
+        } finally {
+          clearTimeout(timer)
+          controller.signal.removeEventListener('abort', abort)
         }
       }
-    })()
-  }, [])
 
-  const start = useCallback(async () => {
-    if (!api) return
+      return (async (): Promise<IdentityResult> => {
+        if (kind === 'session') commit({ status: 'loading' })
+        for (;;) {
+          try {
+            const identity = await attempt()
+            failedRef.current = null
+            if (identity) {
+              commit({ status: 'identified', identity })
+              return { ok: true, identity }
+            }
+            commit({ status: 'no-identity', checked: true })
+            return { ok: false, error: new IdentityError('unauthorized') }
+          } catch (caught) {
+            let error = toIdentityError(caught)
+            if (!isCurrent()) return { ok: false, error }
+            // The deadline cut a request of a retry loop short: that is exhaustion, not a network failure.
+            if (lastVersionError && error.kind === 'network' && Date.now() >= deadline) error = lastVersionError
+            if (error.kind === 'unauthorized') {
+              // The session is absent or expired: back to no identity.
+              commit({ status: 'no-identity', checked: true })
+            } else if (error.kind === 'version-unsupported') {
+              lastVersionError = error
+              if (error.client === 'new' && Date.now() + RETRY_INTERVAL_MS <= deadline) {
+                commit({ status: 'error', error, retry: 'waiting' })
+                const waited = await sleep(RETRY_INTERVAL_MS, controller.signal)
+                if (!waited || !isCurrent()) return { ok: false, error }
+                continue
+              }
+              failedRef.current = again
+              commit({ status: 'error', error, retry: error.client === 'new' ? 'exhausted' : 'none' })
+            } else if (kind === 'session') {
+              failedRef.current = again
+              commit({ status: 'error', error, retry: 'none' })
+            } else {
+              // A failed write is recoverable in the form: go back to the last stable state, never to a
+              // loading state whose request this write aborted.
+              commit(baseline)
+            }
+            return { ok: false, error }
+          }
+        }
+      })()
+    },
+    [],
+  )
+
+  const start = useCallback((): Promise<IdentityResult> => {
+    if (!api) return Promise.resolve({ ok: false, error: new IdentityError('network') })
     // A write in flight is newer than a session lookup: let it finish.
-    if (writingRef.current.create || writingRef.current.update) return
+    const writing = writingRef.current.create ?? writingRef.current.update
+    if (writing) return writing
     if (!startingRef.current) {
-      const promise = execute('session', signal => api.getSession(signal))
+      const promise = execute('session', signal => api.getSession(signal), () => start())
       startingRef.current = promise
       void promise.finally(() => {
         if (startingRef.current === promise) startingRef.current = null
       })
     }
-    await startingRef.current
+    return startingRef.current
   }, [api, execute])
 
   const write = useCallback(
@@ -154,8 +190,10 @@ export function useIdentity(api: IdentityApi | null): UseIdentity {
       const existing = writingRef.current[kind]
       if (existing) return existing
       startingRef.current = null
-      const promise = execute(kind, signal =>
-        kind === 'create' ? api.createGuest(nickname, signal) : api.updateNickname(nickname, signal),
+      const promise = execute(
+        kind,
+        signal => (kind === 'create' ? api.createGuest(nickname, signal) : api.updateNickname(nickname, signal)),
+        () => write(kind, nickname),
       )
       writingRef.current[kind] = promise
       void promise.finally(() => {
@@ -169,10 +207,7 @@ export function useIdentity(api: IdentityApi | null): UseIdentity {
   const createGuest = useCallback((nickname: string) => write('create', nickname), [write])
   const updateNickname = useCallback((nickname: string) => write('update', nickname), [write])
 
-  const retry = useCallback(async () => {
-    if (failedRef.current) await failedRef.current()
-    else await start()
-  }, [start])
+  const retry = useCallback((): Promise<IdentityResult> => (failedRef.current ? failedRef.current() : start()), [start])
 
   return {
     state,

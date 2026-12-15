@@ -31,7 +31,8 @@ const reloadPage = () => window.location.reload()
 function failureMessage(strings: NicknameStrings, error: IdentityError): string {
   switch (error.kind) {
     case 'version-unsupported':
-      return error.client === 'old' ? strings.versionOld : strings.versionNew
+      // A result only arrives once the automatic retries are over, so a newer client gave up.
+      return error.client === 'old' ? strings.versionOld : strings.versionExhausted
     case 'taken':
     case 'invalid':
     case 'unauthorized':
@@ -146,7 +147,9 @@ const NicknameForm = ({
       inputRef.current?.focus()
       return
     }
-    checkRef.current += 1 // stop any suggestion check from changing the value
+    checkRef.current += 1 // stop any availability check from changing the value
+    lastCheckedRef.current = null
+    setAvailability(current => (current === 'checking' ? 'idle' : current))
     submittingRef.current = true
     setSubmitting(true)
     setError(null)

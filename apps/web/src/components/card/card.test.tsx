@@ -17,7 +17,7 @@ describe('Card', () => {
     const user = userEvent.setup()
     const onSelect = vi.fn()
 
-    render(<Card card={card} disabled={false} labels={{ hidden: 'Hidden card', revealed: 'Revealed card' }} onSelect={onSelect} />)
+    render(<Card card={card} disabled={false} hiddenLabel='Hidden card' revealedLabel='Revealed card: Caribou' onSelect={onSelect} />)
 
     await user.click(screen.getByRole('button', { name: 'Hidden card' }))
 
@@ -25,35 +25,35 @@ describe('Card', () => {
   })
 
   it('does not allow interaction while the board is resolving a turn', () => {
-    render(<Card card={card} disabled labels={{ hidden: 'Hidden card', revealed: 'Revealed card' }} onSelect={vi.fn()} />)
+    render(<Card card={card} disabled hiddenLabel='Hidden card' revealedLabel='Revealed card: Caribou' onSelect={vi.fn()} />)
 
     expect(screen.getByRole('button', { name: 'Hidden card' })).toBeDisabled()
   })
 
   it('shows the cover and the face for its pair, keeps both mounted, and flips when the card is revealed or covered again', () => {
-    const labels = { hidden: 'Hidden card', revealed: 'Revealed card' }
-    const { container, rerender } = render(<Card card={card} disabled={false} labels={labels} onSelect={vi.fn()} />)
+    const labels = { hidden: 'Hidden card', revealed: 'Revealed card: Caribou' }
+    const { container, rerender } = render(<Card card={card} disabled={false} hiddenLabel={labels.hidden} revealedLabel={labels.revealed} onSelect={vi.fn()} />)
     const inner = container.querySelector('.card-inner')
     const imageSources = () => Array.from(container.querySelectorAll('img')).map(image => image.getAttribute('src'))
 
     expect(inner).toHaveAttribute('data-face-up', 'false')
     expect(imageSources()).toEqual([coverImage, images[1]])
 
-    rerender(<Card card={{ ...card, isFaceUp: true }} disabled={false} labels={labels} onSelect={vi.fn()} />)
+    rerender(<Card card={{ ...card, isFaceUp: true }} disabled={false} hiddenLabel={labels.hidden} revealedLabel={labels.revealed} onSelect={vi.fn()} />)
     expect(inner).toHaveAttribute('data-face-up', 'true')
-    expect(screen.getByRole('button', { name: 'Revealed card' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Revealed card: Caribou' })).toBeInTheDocument()
 
-    rerender(<Card card={card} disabled={false} labels={labels} onSelect={vi.fn()} />)
+    rerender(<Card card={card} disabled={false} hiddenLabel={labels.hidden} revealedLabel={labels.revealed} onSelect={vi.fn()} />)
     expect(inner).toHaveAttribute('data-face-up', 'false')
     expect(imageSources()).toEqual([coverImage, images[1]])
   })
 
   it('stays face up once matched', () => {
     const { container } = render(
-      <Card card={{ ...card, isMatched: true }} disabled={false} labels={{ hidden: 'Hidden card', revealed: 'Revealed card' }} onSelect={vi.fn()} />,
+      <Card card={{ ...card, isMatched: true }} disabled={false} hiddenLabel='Hidden card' revealedLabel='Revealed card: Caribou' onSelect={vi.fn()} />,
     )
 
     expect(container.querySelector('.card-inner')).toHaveAttribute('data-face-up', 'true')
-    expect(screen.getByRole('button', { name: 'Revealed card' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Revealed card: Caribou' })).toBeDisabled()
   })
 })

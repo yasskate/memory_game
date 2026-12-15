@@ -9,10 +9,11 @@ interface BoardProps {
   label: string
   onSelectCard: (cardId: string) => void
   status: GameStatus
-  cardLabels: { hidden: string; revealed: string }
+  cardLabels: { hidden: string; revealed: (name: string) => string }
+  cardNames: Record<number, string>
 }
 
-const Board = ({ cards, difficulty, label, onSelectCard, status, cardLabels }: BoardProps) => {
+const Board = ({ cards, difficulty, label, onSelectCard, status, cardLabels, cardNames }: BoardProps) => {
   const isResolvingTurn = status === 'resolving'
 
   return (
@@ -22,7 +23,8 @@ const Board = ({ cards, difficulty, label, onSelectCard, status, cardLabels }: B
           <Card
             key={card.id}
             card={card}
-            labels={cardLabels}
+            hiddenLabel={cardLabels.hidden}
+            revealedLabel={cardLabels.revealed(cardNames[card.pairId] ?? '')}
             disabled={isResolvingTurn}
             onSelect={onSelectCard}
           />

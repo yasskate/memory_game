@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IdentityError, type IdentityApi, type Identity } from './identityClient'
 import { RETRY_INTERVAL_MS, RETRY_WINDOW_MS, useIdentity } from './useIdentity'
+import { REQUEST_TIMEOUT_MS } from './identityClient'
 
 const ana: Identity = { id: 'u1', nickname: 'ZorroVeloz42', isGuest: true }
 
@@ -167,7 +168,7 @@ describe('useIdentity', () => {
       const session = deferred<Identity | null>()
       const api = fakeApi({ getSession: vi.fn(() => session.promise) })
       const { result } = renderHook(() => useIdentity(api))
-      let started!: Promise<void>
+      let started!: Promise<unknown>
       act(() => {
         started = result.current.start()
       })
@@ -178,6 +179,22 @@ describe('useIdentity', () => {
         await started
       })
       expect(result.current.identity?.nickname).toBe('ZorroVeloz42')
+    })
+
+    it('a failed write after an aborted session lookup ends in a stable state, not loading', async () => {
+      const session = deferred<Identity | null>()
+      const api = fakeApi({
+        getSession: vi.fn(() => session.promise),
+        createGuest: vi.fn(async () => {
+          throw new IdentityError('taken')
+        }),
+      })
+      const { result } = renderHook(() => useIdentity(api))
+      act(() => void result.current.start())
+      expect(result.current.state.status).toBe('loading')
+      await act(() => result.current.createGuest('Taken01'))
+      expect(result.current.state.status).not.toBe('loading')
+      expect(result.current.state).toEqual({ status: 'no-identity', checked: false })
     })
 
     it('aborts the superseded session request', async () => {
@@ -202,11 +219,15 @@ describe('useIdentity', () => {
       act(() => {
         created = result.current.createGuest('ZorroVeloz42')
       })
-      await act(() => result.current.start())
+      let ignored!: Promise<unknown>
+      act(() => {
+        ignored = result.current.start()
+      })
       expect(api.getSession).not.toHaveBeenCalled()
       await act(async () => {
         create.resolve(ana)
         await created
+        await ignored
       })
       expect(result.current.identity).toEqual(ana)
     })
@@ -240,7 +261,7 @@ describe('useIdentity', () => {
       })
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       const { result, unmount } = renderHook(() => useIdentity(api))
-      let started!: Promise<void>
+      let started!: Promise<unknown>
       act(() => {
         started = result.current.start()
       })
@@ -300,11 +321,11 @@ describe('useIdentity', () => {
     })
 
     it('uses a real 5-minute deadline: slow responses use up the window sooner', async () => {
-      // Each attempt takes 100 s to fail, so only a few fit in 300 s.
+      // Each attempt takes 9 s to fail, so fewer than 20 retries fit in 300 s.
       const getSession = vi.fn<IdentityApi['getSession']>(
         () =>
           new Promise((_, reject) => {
-            setTimeout(() => reject(versionError('new')), 100_000)
+            setTimeout(() => reject(versionError('new')), 9_000)
           }),
       )
       const { result } = renderHook(() => useIdentity(fakeApi({ getSession })))
@@ -345,6 +366,99 @@ describe('useIdentity', () => {
       unmount()
       await vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS)
       expect(getSession).toHaveBeenCalledTimes(1)
+    })
+
+    it('the deadline also caps the last request: a hung request ends exhausted at the deadline', async () => {
+      let calls = 0
+      let lastSignal: AbortSignal | undefined
+      const getSession = vi.fn<IdentityApi['getSession']>(
+        (signal?: AbortSignal) =>
+          new Promise((_, reject) => {
+            calls += 1
+            if (calls === 1) setTimeout(() => reject(versionError('new')), 9_000)
+            else if (calls < 20) reject(versionError('new'))
+            else {
+              lastSignal = signal
+              signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+            }
+          }),
+      )
+      const { result } = renderHook(() => useIdentity(fakeApi({ getSession })))
+      const started = begin(() => result.current.start())
+      await act(() => vi.advanceTimersByTimeAsync(294_000))
+      expect(getSession).toHaveBeenCalledTimes(20)
+      expect(lastSignal?.aborted).toBe(false)
+      await act(() => vi.advanceTimersByTimeAsync(5_999))
+      expect(lastSignal?.aborted).toBe(false)
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      expect(lastSignal?.aborted).toBe(true)
+      expect(await started).toMatchObject({ ok: false, error: { kind: 'version-unsupported' } })
+      expect(result.current.state).toMatchObject({ status: 'error', retry: 'exhausted' })
+    })
+
+    it('a request is aborted after the request timeout when the deadline is far', async () => {
+      let signal: AbortSignal | undefined
+      const getSession = vi.fn<IdentityApi['getSession']>(
+        (s?: AbortSignal) =>
+          new Promise((_, reject) => {
+            signal = s
+            s?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+          }),
+      )
+      const { result } = renderHook(() => useIdentity(fakeApi({ getSession })))
+      const started = begin(() => result.current.start())
+      await act(() => vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS))
+      expect(signal?.aborted).toBe(true)
+      expect(await started).toMatchObject({ ok: false, error: { kind: 'network' } })
+      expect(result.current.state).toMatchObject({ status: 'error', error: { kind: 'network' }, retry: 'none' })
+    })
+
+    it('unmounting during the last request is clean', async () => {
+      let calls = 0
+      let lastSignal: AbortSignal | undefined
+      const getSession = vi.fn<IdentityApi['getSession']>(
+        (signal?: AbortSignal) =>
+          new Promise((_, reject) => {
+            calls += 1
+            if (calls === 1) setTimeout(() => reject(versionError('new')), 9_000)
+            else if (calls < 20) reject(versionError('new'))
+            else {
+              lastSignal = signal
+              signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+            }
+          }),
+      )
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const { result, unmount } = renderHook(() => useIdentity(fakeApi({ getSession })))
+      const started = begin(() => result.current.start())
+      await act(() => vi.advanceTimersByTimeAsync(294_000))
+      unmount()
+      expect(lastSignal?.aborted).toBe(true)
+      await vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS)
+      await started
+      expect(getSession).toHaveBeenCalledTimes(20)
+      expect(errorSpy).not.toHaveBeenCalled()
+      errorSpy.mockRestore()
+    })
+
+    it.each([
+      ['success', async (n: string) => ({ ...ana, nickname: n }), { ok: true }],
+      ['taken', async () => { throw new IdentityError('taken') }, { ok: false, error: { kind: 'taken' } }],
+      ['network', async () => { throw new IdentityError('network') }, { ok: false, error: { kind: 'network' } }],
+    ])('retry() after exhaustion returns the authoritative %s result of the write', async (_n, final, expected) => {
+      const createGuest = vi.fn<IdentityApi['createGuest']>().mockRejectedValue(versionError('new'))
+      const { result } = renderHook(() => useIdentity(fakeApi({ createGuest })))
+      const first = begin(() => result.current.createGuest('ZorroVeloz42'))
+      await act(() => vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS))
+      expect(await first).toMatchObject({ ok: false, error: { kind: 'version-unsupported' } })
+      expect(result.current.state).toMatchObject({ status: 'error', retry: 'exhausted' })
+
+      createGuest.mockImplementation(final)
+      const outcome = await act(() => result.current.retry())
+      expect(outcome).toMatchObject(expected)
+      expect(createGuest).toHaveBeenLastCalledWith('ZorroVeloz42', expect.anything())
+      if (expected.ok) expect(result.current.identity?.nickname).toBe('ZorroVeloz42')
+      else expect(result.current.state).toEqual({ status: 'no-identity', checked: false })
     })
 
     it.each([

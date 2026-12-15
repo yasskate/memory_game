@@ -40,7 +40,10 @@ export interface TranslationStrings {
   difficulties: Record<Difficulty, string>
   boardLabel: string
   hiddenCard: string
-  revealedCard: string
+  /** Accessible name of a face-up card, with the card's name. */
+  revealedCard: (name: string) => string
+  /** Shared bilingual card catalog (ADR-0013): one name per `CARD_FACE_IDS` entry; also feeds nickname suggestions. */
+  cardNames: Record<number, string>
   winTitle: string
   winMessage: (moves: number) => string
   winDifficulty: (difficulty: string) => string
@@ -70,7 +73,11 @@ export const translations: Record<Language, TranslationStrings> = {
     difficulties: { easy: 'Fácil', medium: 'Medio', hard: 'Difícil' },
     boardLabel: 'Tablero de memorama',
     hiddenCard: 'Carta oculta',
-    revealedCard: 'Carta descubierta',
+    revealedCard: name => `Carta descubierta: ${name}`,
+    cardNames: {
+      1: 'Caribú', 2: 'Oso polar', 3: 'Armiño', 4: 'Zorro', 5: 'Bisbita', 6: 'Colibrí', 7: 'Foca', 8: 'Correlimos',
+      9: 'Ballena', 10: 'Almizclero', 11: 'Lobo', 12: 'Búho', 13: 'Morsa', 14: 'Frailecillo', 15: 'Salmón', 16: 'Glotón',
+    },
     winTitle: '¡Ganaste!',
     winMessage: moves => `¡Lo lograste en ${spanishMoves(moves)}!`,
     winDifficulty: difficulty => `Nivel ${difficulty}`,
@@ -126,7 +133,11 @@ export const translations: Record<Language, TranslationStrings> = {
     difficulties: { easy: 'Easy', medium: 'Medium', hard: 'Hard' },
     boardLabel: 'Memory game board',
     hiddenCard: 'Hidden card',
-    revealedCard: 'Revealed card',
+    revealedCard: name => `Revealed card: ${name}`,
+    cardNames: {
+      1: 'Caribou', 2: 'Polar bear', 3: 'Ermine', 4: 'Fox', 5: 'Pipit', 6: 'Hummingbird', 7: 'Seal', 8: 'Sandpiper',
+      9: 'Whale', 10: 'Muskox', 11: 'Wolf', 12: 'Owl', 13: 'Walrus', 14: 'Puffin', 15: 'Salmon', 16: 'Wolverine',
+    },
     winTitle: 'You won!',
     winMessage: moves => `You won in ${englishMoves(moves)}!`,
     winDifficulty: difficulty => `${difficulty} level`,

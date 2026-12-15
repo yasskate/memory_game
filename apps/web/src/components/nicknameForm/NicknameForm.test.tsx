@@ -163,10 +163,28 @@ describe('NicknameForm', () => {
     expect(onReload).toHaveBeenCalled()
   })
 
-  it('tells a newer client the server is updating', async () => {
+  it('tells a newer client the server is updating while it retries, and gives up with a final message', async () => {
     const { user } = setup({ onSubmit: async () => fail('version-unsupported', 'new'), language: 'en' })
     await user.click(screen.getByRole('button', { name: 'Continue' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent("We're updating, try again in a minute.")
+    expect(await screen.findByRole('alert')).toHaveTextContent("We couldn't connect. Try again later.")
+  })
+
+  it.each([
+    ['success', ok('ZorroVeloz42'), null],
+    ['taken', fail('taken'), 'ya está en uso'],
+    ['network', fail('network'), 'No pudimos conectar'],
+  ])('a manual retry after the retries ran out shows the new %s outcome', async (_label, outcome, message) => {
+    const onSubmit = vi
+      .fn<(n: string) => Promise<IdentityResult>>()
+      .mockResolvedValueOnce(fail('version-unsupported', 'new'))
+      .mockResolvedValue(outcome)
+    const { user } = setup({ onSubmit })
+    await user.click(screen.getByRole('button', { name: 'Continuar' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('No pudimos conectar. Intenta más tarde.')
+    await user.click(screen.getByRole('button', { name: 'Continuar' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2))
+    if (message) expect(await screen.findByRole('alert')).toHaveTextContent(message)
+    else await waitFor(() => expect(screen.getByRole('alert', { hidden: true })).toBeEmptyDOMElement())
   })
 
   describe('availability hint', () => {
@@ -246,6 +264,18 @@ describe('NicknameForm', () => {
     resolve(ok('ZorroVeloz42'))
     await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
     expect(onSubmit).toHaveBeenCalledWith('ZorroVeloz42')
+  })
+
+  it('clears the checking state when submitting during a pending availability check', async () => {
+    let resolve: (value: boolean) => void = () => {}
+    const checkAvailability = vi.fn(() => new Promise<boolean>(r => (resolve = r)))
+    const { user, onSubmit } = setup({ checkAvailability })
+    expect(screen.getByRole('status')).toHaveTextContent('Comprobando disponibilidad…')
+    await user.click(screen.getByRole('button', { name: 'Continuar' }))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('status', { hidden: true })).not.toHaveTextContent('Comprobando')
+    await act(async () => resolve(true))
+    expect(screen.getByRole('status', { hidden: true })).not.toHaveTextContent('disponible')
   })
 
   describe('suggestion collisions', () => {

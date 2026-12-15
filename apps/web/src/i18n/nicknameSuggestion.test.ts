@@ -12,13 +12,14 @@ const sequence = (values: number[]) => {
 }
 
 describe('nickname suggestions', () => {
-  it('has exactly one animal per card face, in both languages', () => {
+  it('derives one distinct animal per card face from the card names, in both languages', () => {
     for (const language of languages) {
-      const ids = Object.keys(nicknameWords[language].animalsById).map(Number).sort((x, y) => x - y)
-      expect(ids).toEqual([...CARD_FACE_IDS])
+      expect(animalsOf(language)).toHaveLength(CARD_FACE_IDS.length)
       expect(new Set(animalsOf(language)).size).toBe(CARD_FACE_IDS.length)
       expect(nicknameWords[language].adjectives).toHaveLength(20)
     }
+    expect(animalsOf('es')).toContain('OsoPolar')
+    expect(animalsOf('en')).toContain('PolarBear')
   })
 
   it('uses Spanish adjectives without grammatical gender (none ends in -o or -a)', () => {
