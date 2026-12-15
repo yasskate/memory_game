@@ -7,15 +7,18 @@ import { images } from '../../utils/images'
 interface CardProps {
   card: GameCard
   disabled: boolean
+  /** Presentation only: the card is one of the two face-up cards of a failed pair (computed by Board). */
+  isMismatch: boolean
   hiddenLabel: string
   /** Includes the card's name, e.g. "Carta descubierta: Zorro". */
   revealedLabel: string
   onSelect: (cardId: string) => void
 }
 
-const Card = ({ card, disabled, hiddenLabel, revealedLabel, onSelect }: CardProps) => {
+const Card = ({ card, disabled, isMismatch, hiddenLabel, revealedLabel, onSelect }: CardProps) => {
   const isFaceUp = card.isFaceUp || card.isMatched
   const isDisabled = disabled || card.isMatched
+  const state = card.isMatched ? 'matched' : isFaceUp && isMismatch ? 'mismatch' : isFaceUp ? 'revealed' : 'hidden'
   const label = isFaceUp ? revealedLabel : hiddenLabel
 
   return (
@@ -24,6 +27,7 @@ const Card = ({ card, disabled, hiddenLabel, revealedLabel, onSelect }: CardProp
         aria-label={label}
         aria-pressed={isFaceUp}
         disabled={isDisabled}
+        data-state={state}
         onClick={() => onSelect(card.id)}
         className='card-button'
       >

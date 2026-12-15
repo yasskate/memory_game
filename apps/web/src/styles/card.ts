@@ -20,11 +20,15 @@ export const CardContainer = styled.div`
     perspective: 60rem;
     transition: transform ${motion.fast} ease;
 
-    &:hover:not(:disabled) {
+    /* Only hidden, enabled cards invite a click: a face-up card does not lift. */
+    &[data-state='hidden']:hover:not(:disabled) {
       transform: translateY(-0.15rem);
     }
 
-    &:hover:not(:disabled) .card-face {
+    /* Gold accent on the cover for hover and keyboard focus; the global 3px text-color
+       outline from global.ts stays on top, so focus remains distinguishable from the border. */
+    &[data-state='hidden']:hover:not(:disabled) .card-face--back,
+    &:focus-visible .card-face--back {
       border-color: ${colors.accent};
     }
 
@@ -32,8 +36,35 @@ export const CardContainer = styled.div`
       cursor: default;
     }
 
-    &:disabled .card-image {
+    /* Plain disabled cards (board resolving) dim slightly; matched and mismatch keep full contrast
+       so their state border stays readable. */
+    &:disabled:not([data-state='matched']):not([data-state='mismatch']) .card-image {
       opacity: 0.85;
+    }
+
+    /* The state ring sits on a layer that does not rotate, so it shows from the first frame of the
+       flip (a ring on the front face would be hidden during the first half of the rotation). */
+    &[data-state='matched']::after,
+    &[data-state='mismatch']::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+      border: 3px solid transparent;
+      border-radius: ${CARD_RADIUS};
+    }
+
+    &[data-state='matched']::after {
+      border-color: ${colors.success};
+    }
+
+    &[data-state='mismatch']::after {
+      border-color: ${colors.danger};
+    }
+
+    &[data-state='mismatch'] {
+      animation: card-shake ${motion.shake} ease-in-out;
     }
   }
 
@@ -75,10 +106,36 @@ export const CardContainer = styled.div`
     transition: opacity ${motion.fast} ease;
   }
 
+  @keyframes card-shake {
+    0%,
+    100% {
+      transform: translateX(0);
+    }
+    20% {
+      transform: translateX(-4px);
+    }
+    40% {
+      transform: translateX(4px);
+    }
+    60% {
+      transform: translateX(-3px);
+    }
+    80% {
+      transform: translateX(3px);
+    }
+  }
+
+  /* Final states stay visible (borders are static); only motion is removed. */
   @media (prefers-reduced-motion: reduce) {
     .card-button,
-    .card-inner {
+    .card-inner,
+    .card-face,
+    .card-image {
       transition: none;
+    }
+
+    .card-button[data-state='mismatch'] {
+      animation: none;
     }
   }
 `

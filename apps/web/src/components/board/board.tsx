@@ -26,6 +26,7 @@ const Board = ({ cards, difficulty, label, onSelectCard, status, cardLabels, car
             hiddenLabel={cardLabels.hidden}
             revealedLabel={cardLabels.revealed(cardNames[card.pairId] ?? '')}
             disabled={isResolvingTurn}
+            isMismatch={isResolvingTurn && card.isFaceUp && !card.isMatched}
             onSelect={onSelectCard}
           />
         ))}
