@@ -18,12 +18,19 @@ const pathnameOf = (url: string) => url.split(/[?#]/, 1)[0] ?? ''
 const isApiPath = (pathname: string) => pathname === '/api' || pathname.startsWith('/api/')
 const isAuthPath = (pathname: string) => pathname === '/api/auth' || pathname.startsWith('/api/auth/')
 
-/** Anything that is not a plain positive integer counts as missing: an old client that does not send the header. */
+/**
+ * Anything that is not a plain decimal integer counts as missing: an old client that does not send the header.
+ * Whitespace is not trimmed (" 1" is old). Leading zeros are ignored ("0001" is 1) and all zeros is invalid.
+ * Compared as strings, never through Number, so arbitrarily large future versions are `new`.
+ */
 const classifyClient = (header: unknown): 'ok' | 'old' | 'new' => {
-  if (typeof header !== 'string' || !/^\d{1,9}$/.test(header)) return 'old'
-  const version = Number(header)
-  if (version === PROTOCOL_VERSION) return 'ok'
-  return version < PROTOCOL_VERSION ? 'old' : 'new'
+  if (typeof header !== 'string' || !/^\d+$/.test(header)) return 'old'
+  const digits = header.replace(/^0+/, '')
+  if (digits === '') return 'old'
+  const current = String(PROTOCOL_VERSION)
+  if (digits === current) return 'ok'
+  if (digits.length !== current.length) return digits.length > current.length ? 'new' : 'old'
+  return digits > current ? 'new' : 'old'
 }
 
 export const registerHttpSecurity = (app: FastifyInstance, webOrigin: string) => {

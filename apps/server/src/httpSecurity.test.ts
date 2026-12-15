@@ -112,7 +112,7 @@ describe('protocol version', () => {
     expect(response.statusCode).toBe(200)
   })
 
-  it.each([undefined, '', 'abc', '1.5', '1abc', '-1', '0', ' ', '0x1', '1e0'])('answers 426 old for %j', async value => {
+  it.each([undefined, '', 'abc', '1.5', '1.0', '1abc', '-1', '+1', '0', '000', ' ', ' 1', '1 ', '0x1', '1e0'])('answers 426 old for %j', async value => {
     const headers = value === undefined ? {} : { 'x-protocol-version': value }
     const response = await build().inject({ method: 'GET', url: '/api/thing', headers })
 
@@ -121,11 +121,17 @@ describe('protocol version', () => {
     expect(apiErrorSchema.safeParse(response.json()).success).toBe(true)
   })
 
-  it.each(['2', '99'])('answers 426 new for version %s', async value => {
+  it.each(['2', '99', '1000000000', '0002', '9'.repeat(30)])('answers 426 new for version %s', async value => {
     const response = await build().inject({ method: 'GET', url: '/api/thing', headers: { 'x-protocol-version': value } })
 
     expect(response.statusCode).toBe(426)
     expect(response.json()).toEqual({ error: 'version-unsupported', client: 'new' })
+  })
+
+  it('accepts leading zeros as the same number and does not trim whitespace', async () => {
+    const app = build()
+    expect((await app.inject({ method: 'GET', url: '/api/thing', headers: { 'x-protocol-version': '0001' } })).statusCode).toBe(200)
+    expect((await app.inject({ method: 'GET', url: '/api/thing', headers: { 'x-protocol-version': ' 1' } })).statusCode).toBe(426)
   })
 
   it('applies to writes with the right Origin', async () => {
@@ -179,6 +185,58 @@ describe('/api/auth/*', () => {
     expect(wrong.statusCode).toBe(403)
     expect(right.statusCode).toBe(200)
     expect(rightNoVersion.statusCode).toBe(200)
+  })
+})
+
+describe('hooks versus body parsing and error CORS headers', () => {
+  const json = { 'content-type': 'application/json' }
+  const bad = '{not json'
+  const big = JSON.stringify({ data: 'x'.repeat(20 * 1024) })
+
+  it.each([bad, big])('rejects the Origin before parsing the body', async payload => {
+    const response = await build().inject({ method: 'POST', url: '/api/thing', headers: { ...json, ...v1, origin: OTHER }, payload })
+
+    expect(response.statusCode).toBe(403)
+    expect(response.json()).toEqual({ error: 'forbidden-origin' })
+  })
+
+  it.each([bad, big])('rejects the version before parsing the body', async payload => {
+    const response = await build().inject({ method: 'POST', url: '/api/thing', headers: { ...json, origin: WEB }, payload })
+
+    expect(response.statusCode).toBe(426)
+  })
+
+  it.each([
+    [bad, 400],
+    [big, 413],
+  ])('keeps CORS headers on body errors', async (payload, status) => {
+    const response = await build().inject({ method: 'POST', url: '/api/thing', headers: { ...json, ...v1, origin: WEB }, payload })
+
+    expect(response.statusCode).toBe(status)
+    expect(response.headers['access-control-allow-origin']).toBe(WEB)
+    expect(response.headers['access-control-allow-credentials']).toBe('true')
+    expect(response.headers.vary).toContain('Origin')
+  })
+
+  it('keeps CORS headers on 404 and on a 503 from /health', async () => {
+    const down = buildApp({ checkDatabase: async () => { throw new Error('down') }, version: 'dev', webOrigin: WEB })
+    const notFound = await build().inject({ method: 'GET', url: '/nope', headers: { origin: WEB } })
+    const unavailable = await down.inject({ method: 'GET', url: '/health', headers: { origin: WEB } })
+
+    expect(notFound.statusCode).toBe(404)
+    expect(unavailable.statusCode).toBe(503)
+    for (const response of [notFound, unavailable]) {
+      expect(response.headers['access-control-allow-origin']).toBe(WEB)
+      expect(response.headers['access-control-allow-credentials']).toBe('true')
+    }
+  })
+
+  it('sends Vary: Origin for a rejected origin and without Origin', async () => {
+    const app = build()
+    for (const headers of [{ origin: OTHER }, {}]) {
+      const response = await app.inject({ method: 'GET', url: '/health', headers })
+      expect(response.headers.vary).toContain('Origin')
+    }
   })
 })
 
