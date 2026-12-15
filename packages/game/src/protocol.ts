@@ -6,6 +6,9 @@
 import type { Difficulty } from './types'
 import type { BoardCardView, Seat, VersusResult } from './versus'
 
+/** Wire protocol version, sent as `X-Protocol-Version` over HTTP. Bump only for an incompatible change. */
+export const PROTOCOL_VERSION = 1
+
 export type RoomStatus = 'waiting' | 'playing' | 'resolving' | 'finished'
 
 export interface RoomPlayerView {
