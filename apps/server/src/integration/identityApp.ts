@@ -10,7 +10,7 @@ export const API = 'https://api.test'
 /** Builds the real app (real Better Auth over the test database) the way index.ts does. */
 export const createIdentityApp = (
   database: Database,
-  options: { secureCookies?: boolean; logger?: Parameters<typeof buildApp>[1]; db?: Database['db']; limits?: HttpLimits } = {},
+  options: { secureCookies?: boolean; logger?: Parameters<typeof buildApp>[1]; db?: Database['db']; limits?: HttpLimits; versusEnabled?: boolean } = {},
 ) => {
   const identity = createIdentity({
     db: options.db ?? database.db,
@@ -23,7 +23,7 @@ export const createIdentityApp = (
     },
   })
   return buildApp(
-    { checkDatabase: database.ping, version: 'dev', webOrigin: WEB, identity, ...(options.limits && { limits: options.limits }) },
+    { checkDatabase: database.ping, version: 'dev', webOrigin: WEB, identity, ...(options.limits && { limits: options.limits }), ...(options.versusEnabled !== undefined && { versusEnabled: options.versusEnabled }) },
     options.logger ?? {},
   )
 }

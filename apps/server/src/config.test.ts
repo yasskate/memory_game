@@ -64,7 +64,16 @@ describe('loadServerConfig', () => {
       authUrl: 'https://api.example.com',
       webOrigin: 'https://example.com',
       secureCookies: true,
+      versusEnabled: false,
     })
+  })
+
+  it('opens the versus switch only for the exact value "true" (closed by default)', () => {
+    expect(loadServerConfig(env).versusEnabled).toBe(false)
+    expect(loadServerConfig({ ...env, VERSUS_ENABLED: 'true' }).versusEnabled).toBe(true)
+    for (const value of ['', 'false', 'TRUE', 'True', '1', 'yes', ' true', 'true ']) {
+      expect(loadServerConfig({ ...env, VERSUS_ENABLED: value }).versusEnabled).toBe(false)
+    }
   })
 
   it('trusts no proxy header by default and accepts only x-real-ip (case-insensitive) when configured', () => {

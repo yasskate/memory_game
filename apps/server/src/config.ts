@@ -57,6 +57,11 @@ export interface ServerConfig extends Config {
   secureCookies: boolean
   /** Header carrying the real client IP behind the proxy; absent = use the socket address. See limits/clientIp.ts. */
   clientIpHeader?: ClientIpHeader
+  /**
+   * `VERSUS_ENABLED=true` opens the challenge routes (and, later, Socket.IO). Any other value or none keeps
+   * them closed (404), so a half-built feature never reaches production by accident (phase 5, adjustment 1).
+   */
+  versusEnabled: boolean
 }
 
 const MIN_SECRET_LENGTH = 32
@@ -117,5 +122,6 @@ export const loadServerConfig = (env: NodeJS.ProcessEnv = process.env): ServerCo
     // The only relaxation: never on Railway, whatever NODE_ENV says.
     secureCookies: onRailway || env.NODE_ENV !== 'development',
     ...parseClientIpHeader(env.CLIENT_IP_HEADER),
+    versusEnabled: env.VERSUS_ENABLED === 'true',
   }
 }

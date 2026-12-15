@@ -1,5 +1,7 @@
+import { featuresResponseSchema } from '@memory-game/game'
 import Fastify, { type FastifyServerOptions } from 'fastify'
 import { registerIdentityRoutes } from './auth/routes'
+import { registerMatchRoutes } from './matches/routes'
 import type { Identity } from './auth/identity'
 import { registerHttpSecurity } from './httpSecurity'
 import type { HttpLimits } from './limits/http'
@@ -15,16 +17,25 @@ export interface AppDependencies {
   identity?: Identity
   /** Postgres-backed rate limits for HTTP routes. Omitted by tests that do not exercise them. */
   limits?: HttpLimits
+  /** `VERSUS_ENABLED`: challenge routes answer 404 unless true. Closed when omitted. */
+  versusEnabled?: boolean
 }
 
 /** Request bodies are tiny; anything bigger is rejected (ADR-0018). */
 export const BODY_LIMIT_BYTES = 16 * 1024
 
-export const buildApp = ({ checkDatabase, version, webOrigin, identity, limits }: AppDependencies, options: FastifyServerOptions = {}) => {
+export const buildApp = ({ checkDatabase, version, webOrigin, identity, limits, versusEnabled = false }: AppDependencies, options: FastifyServerOptions = {}) => {
   const app = Fastify({ bodyLimit: BODY_LIMIT_BYTES, ...options })
 
   registerHttpSecurity(app, webOrigin)
   if (identity) registerIdentityRoutes(app, identity, limits)
+  // Closed switch: the routes do not exist, so every challenge URL gets the generic 404 below.
+  if (identity && versusEnabled) registerMatchRoutes(app, { identity, webOrigin, ...(limits && { limits }) })
+
+  // The web asks instead of guessing (phase 5, adjustment 2). No session; behind the protocol version check.
+  app.get('/api/features', async (_request, reply) =>
+    reply.header('cache-control', 'no-store').send(featuresResponseSchema.parse({ versus: versusEnabled })),
+  )
 
   if (limits) app.addHook('onClose', async () => limits.rejections.flush())
 

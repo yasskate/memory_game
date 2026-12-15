@@ -21,7 +21,7 @@ const identity = createIdentity({
   log: (level, message) => app.log[level](message),
 })
 const app = buildApp(
-  { checkDatabase: database.ping, version: config.version, webOrigin: config.webOrigin, identity, limits },
+  { checkDatabase: database.ping, version: config.version, webOrigin: config.webOrigin, identity, limits, versusEnabled: config.versusEnabled },
   { logger: loggerOptions(config.logLevel) },
 )
 

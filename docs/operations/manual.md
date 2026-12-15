@@ -94,6 +94,7 @@ Ningún valor secreto vive en el repo. `.railway/railway.ts` los declara con `pr
 | `BETTER_AUTH_SECRET` | Dashboard de Railway, servicio `server`, **un valor aleatorio distinto por entorno** | **Pendiente.** Obligatorio desde el PR 2 de la fase 4: el servidor no arranca sin él (falla cerrado). Crearlo en ambos entornos antes de fusionar ese PR. La migración corre en pre-deploy, así que puede quedar aplicada aunque el despliegue falle por falta del secreto |
 | `HEALTHCHECK_URL` | Dashboard de Railway, servicio `cleanup`, por entorno | **Pendiente** (falta la cuenta de Healthchecks.io) |
 | `CLIENT_IP_HEADER` | Dashboard de Railway, servicio `server`, por entorno | **Pendiente. Bloqueo de activación** del multijugador público. `x-real-ip` o sin definir; declarada con `preserve()` en `railway.ts`. Ver "Cuotas y IP del cliente" |
+| `VERSUS_ENABLED` | `.railway/railway.ts`, servicio `server`, por entorno | `'false'` en ambos entornos (fase 5, PR 4). Solo el valor exacto `true` abre los retos 1 contra 1; cualquier otro valor o su ausencia los deja cerrados. Ver "Interruptor del multijugador" |
 | `PRODUCTION_DEPLOY_KEY` | Secreto del GitHub Environment `production-release` | Configurado |
 
 Las demás variables (`DATABASE_URL`, `BETTER_AUTH_URL`, `WEB_ORIGIN`, `HOST`, `LOG_LEVEL`) las declara `railway.ts`. `VITE_API_URL` de la web aún no está definida en Vercel; la web no la consume hasta la fase 4 (ver pendientes).
@@ -109,6 +110,12 @@ Las cuotas viven en Postgres (tabla `rate_limit_windows`, ventanas fijas con ups
 3. Un valor ausente o que no sea una IP válida cae a la dirección del socket.
 
 **Bloqueo de activación:** mientras `CLIENT_IP_HEADER` no esté verificada y definida, todos los clientes comparten un único cupo de 20 invitados por hora. No se debe habilitar el multijugador público (`VERSUS_ENABLED`) en un entorno hasta verificar `X-Real-IP` en staging y definir la variable allí y en producción. `cleanup` conserva cada ventana 1 hora después de su fin, para que la diferencia entre el reloj de la app y el de la base no borre una ventana viva. Un cupo solo se consume al intentar crear un invitado de verdad: reutilizar una sesión no lo toca, y se cuenta dentro de la misma transacción que crea al invitado: si esta falla (nick tomado, error), el cupo se revierte con ella. El servidor no debe ser alcanzable por una vía que no pase por el borde de Railway (red privada de otros servicios) mientras la variable esté activa.
+
+### Interruptor del multijugador
+
+`VERSUS_ENABLED` (servicio `server`) decide si existen las rutas de retos: `POST /api/matches`, `GET /api/matches/:code`, `POST /api/matches/:code/cancel` y `POST /api/matches/:code/release`. Cerrado (el valor por defecto) responden el `404 { error: 'not-found' }` genérico, igual que una ruta inexistente; Socket.IO rechazará el handshake con `unavailable` cuando exista (PR 5). `GET /api/features` responde `{ versus: boolean }` sin sesión y con `Cache-Control: no-store`: la web lo consulta para activar o no la tarjeta «Reto 1 contra 1»; el solitario nunca depende de esa respuesta. Un cambio de valor requiere un reinicio del servicio (se lee al arrancar).
+
+Cuotas de los retos, en Postgres y serializadas por identidad (el bloqueo de la fila `user` que toma `touchUserActivity`): 3 retos abiertos, 1 partida activa o reserva de asiento, 10 retos creados por hora por identidad (`429 rate-limited`, `create-challenge`) y 30 consultas o entradas por minuto por IP (`room-join`). Los retos vencen a las 24 horas, al leerlos o al intentar entrar, sin esperar al `cleanup`. Abrir el interruptor en un entorno exige antes verificar `CLIENT_IP_HEADER` (sección anterior), porque el límite por IP depende de ella.
 
 ### Rotar la llave de despliegue
 
