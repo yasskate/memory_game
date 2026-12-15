@@ -20,13 +20,14 @@ export const CardContainer = styled.div`
     perspective: 60rem;
     transition: transform ${motion.fast} ease;
 
-    &:hover:not(:disabled) {
+    /* Only hidden, enabled cards invite a click: a face-up card does not lift. */
+    &[data-state='hidden']:hover:not(:disabled) {
       transform: translateY(-0.15rem);
     }
 
     /* Gold accent on the cover for hover and keyboard focus; the global 3px text-color
        outline from global.ts stays on top, so focus remains distinguishable from the border. */
-    &:hover:not(:disabled) .card-face--back,
+    &[data-state='hidden']:hover:not(:disabled) .card-face--back,
     &:focus-visible .card-face--back {
       border-color: ${colors.accent};
     }
@@ -41,12 +42,24 @@ export const CardContainer = styled.div`
       opacity: 0.85;
     }
 
-    /* State borders live on the visible front face, so they show during and after the flip. */
-    &[data-state='matched'] .card-face--front {
+    /* The state ring sits on a layer that does not rotate, so it shows from the first frame of the
+       flip (a ring on the front face would be hidden during the first half of the rotation). */
+    &[data-state='matched']::after,
+    &[data-state='mismatch']::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+      border: 3px solid transparent;
+      border-radius: ${CARD_RADIUS};
+    }
+
+    &[data-state='matched']::after {
       border-color: ${colors.success};
     }
 
-    &[data-state='mismatch'] .card-face--front {
+    &[data-state='mismatch']::after {
       border-color: ${colors.danger};
     }
 
