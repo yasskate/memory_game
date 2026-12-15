@@ -179,7 +179,7 @@ Cómo leer el resultado: abre la ejecución en *Actions → Release* y el **Summ
 Después, verifica producción:
 
 - `https://api.memo-clash.eyasser-batas.dev/health` responde sano (200, Postgres accesible).
-- El SHA desplegado (`version` de `/health`) tiene el mismo contenido que el tag en las rutas vigiladas del servidor: `git diff --quiet <desplegado> <tag> -- <rutas del servidor>` (las mismas rutas de la sección 6). Producción usa los mismos watch paths que staging: si la promoción solo cambia archivos fuera de ellos, Railway conserva el deployment anterior y `version` no será el SHA del tag; es normal.
+- El SHA desplegado (`version` de `/health`) tiene el mismo contenido que el tag en las rutas vigiladas del servidor: `git diff --stat <desplegado> <tag> -- <rutas del servidor>; echo "exit=$?"` (las mismas rutas de la sección 6). Salida vacía y `exit=0` significan contenido igual; cualquier salida de archivos o un `exit` distinto de 0 significa que no se puede dar por equivalente (un error de git también cuenta como fallo). Producción usa los mismos watch paths que staging: si la promoción solo cambia archivos fuera de ellos, Railway conserva el deployment anterior y `version` no será el SHA del tag; es normal.
 - Solo si el tag cambió rutas vigiladas se espera un deployment nuevo y `version` igual al SHA exacto del tag.
 - Web: compara `https://memo-clash.eyasser-batas.dev/version.json` con el tag de la misma forma, sobre las rutas de la web. Vercel construye cada push, así que normalmente coincide con el SHA del tag.
 
@@ -223,7 +223,7 @@ Casos concretos:
   git diff --stat <sha-desplegado> <tag> -- apps/web packages/game package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json .tool-versions                                          # web
   ```
 
-  Sin diferencias en cada lista de rutas, el contenido es equivalente (son las rutas de `.railway/railway.ts` y `scripts/release/lib.mjs`).
+  Cómo leerlo: salida vacía y `exit=0` (añade `; echo "exit=$?"` a cada comando) en cada lista de rutas significan contenido equivalente; cualquier archivo listado o un `exit` distinto de 0 es una diferencia o un error y cuenta como fallo. Son las rutas de `.railway/railway.ts` y `scripts/release/lib.mjs`.
 - Un rollback fallido que quedó *moved* no crea Release: confirma que la rama llegó al destino y revisa los deploys.
 
 ## 7. Railway
