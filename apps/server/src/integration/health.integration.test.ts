@@ -8,7 +8,7 @@ afterAll(() => database.close())
 
 describe('GET /health against Postgres', () => {
   it('answers 200 when the real database is reachable', async () => {
-    const app = buildApp({ checkDatabase: database.ping, version: 'dev' })
+    const app = buildApp({ checkDatabase: database.ping, version: 'dev', webOrigin: 'https://web.test' })
 
     const response = await app.inject({ method: 'GET', url: '/health' })
 
