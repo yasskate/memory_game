@@ -16,18 +16,25 @@ Las demás ramas generan previews de Vercel (solo modo solitario; no comparten s
 ### Vercel
 
 - Proyecto `yb-memory-game`, *Root Directory* `apps/web`.
-- *Production Branch* = `production`. Se cambia en *Settings → Environments → Production → Branch Tracking*, no en *Settings → Git*.
-- *Vercel Authentication* desactivada, para que staging y los previews sean públicos (ADR-0016).
-- `staging.memo-clash...` está asignado a la rama `main` como dominio de Preview.
+- *Production Branch* = `production` (`link.productionBranch`). Se cambia en *Settings → Environments → Production → Branch Tracking*, no en *Settings → Git*.
+- *Vercel Authentication* desactivada (`ssoProtection` es `null`), para que staging y los previews sean públicos (ADR-0016).
+- `memo-clash.eyasser-batas.dev` es el dominio de producción y `staging.memo-clash...` está asignado a la rama `main` (`gitBranch`) como dominio de Preview.
+- Verificado por API (2026-12): los tres puntos anteriores. Para comprobarlos, solo lectura:
+
+  ```bash
+  vercel api /v9/projects/yb-memory-game --scope yasser-batas-projects          # link.productionBranch, ssoProtection
+  vercel api /v9/projects/yb-memory-game/domains --scope yasser-batas-projects  # dominios y gitBranch
+  ```
 - La web publica `version.json` con `VERCEL_GIT_COMMIT_SHA`.
 
 ### Railway
 
 - Proyecto `memo-clash`, con los entornos `production` y `staging`.
 - Servicios:
-  - `server`: Dockerfile `apps/server/Dockerfile`, pre-deploy `node dist/migrate.js`, healthcheck `/health`. El `server` de staging **duerme cuando está inactivo** (`sleepApplication`); la primera petición tras dormir tarda más. Producción siempre encendido.
+  - `server` (verificado en Railway con `get-service-config`): Dockerfile `apps/server/Dockerfile`, pre-deploy `node dist/migrate.js`, healthcheck `/health`. El `server` de staging **duerme cuando está inactivo** (`sleepApplication`); la primera petición tras dormir tarda más. Producción siempre encendido.
   - `cleanup`: cron `0 9 * * *` (UTC), ejecuta `node dist/cleanup.js` y termina. Railway puede retrasar unos minutos la ejecución.
   - `Postgres`: imagen `postgres-ssl:18`, región `us-east4-eqdc4a` (Virginia). Cada entorno tiene el suyo, con su volumen. Sin acceso público.
+- Verificado en Railway: en staging `sleepApplication` es `true`; los watch patterns, el pre-deploy `node dist/migrate.js`, el healthcheck `/health` y la región `us-east4-eqdc4a` coinciden con `railway.ts`. Producción: `server` y `cleanup` desplegaron `fcdc71d` y las migraciones se aplicaron. La programación del cron de `cleanup` sale de `railway.ts` (no se leyó aparte en la plataforma).
 - La fuente (rama, watch paths, "Wait for CI") está en `.railway/railway.ts`.
 - `GET /health` devuelve `version` con el SHA desplegado (de `RAILWAY_GIT_COMMIT_SHA`).
 
@@ -53,7 +60,15 @@ vercel api /v10/projects/yb-memory-game/domains -X POST \
   vercel api /v6/domains/<dominio>/config -q projectIdOrName=yb-memory-game --scope yasser-batas-projects
   ```
 
-  y se crea en *Vercel → Domains → eyasser-batas.dev → DNS Records* (o `vercel dns add`, **a verificar**). El `--scope` en la segunda consulta es una suposición de uso: **a verificar**.
+  y se crea con la CLI (verificado: así se crearon los CNAME y TXT de `api.staging.memo-clash`, `api.memo-clash`, `memo-clash` y `staging.memo-clash`, comprobados con `dig @ns1.vercel-dns.com`):
+
+  ```bash
+  vercel dns add eyasser-batas.dev <nombre> CNAME|TXT <valor> --scope yasser-batas-projects
+  vercel dns ls eyasser-batas.dev --scope yasser-batas-projects   # listar registros
+  vercel dns rm <rec_id> --scope yasser-batas-projects            # borrar uno
+  ```
+
+  Mantén `--scope yasser-batas-projects` en todos los comandos `vercel api`.
 - Este comando cambia Vercel: ejecútalo solo con aprobación del propietario.
 
 ### Gotcha: caché del resolvedor local
@@ -75,9 +90,11 @@ Ningún valor secreto vive en el repo. `.railway/railway.ts` los declara con `pr
 | `HEALTHCHECK_URL` | Dashboard de Railway, servicio `cleanup`, por entorno | **Pendiente** (falta la cuenta de Healthchecks.io) |
 | `PRODUCTION_DEPLOY_KEY` | Secreto del GitHub Environment `production-release` | Configurado |
 
-Las demás variables (`DATABASE_URL`, `BETTER_AUTH_URL`, `WEB_ORIGIN`, `HOST`, `LOG_LEVEL`) las declara `railway.ts`. `VITE_API_URL` de la web se define en Vercel por entorno (**a verificar**: no se contrastó en esta revisión).
+Las demás variables (`DATABASE_URL`, `BETTER_AUTH_URL`, `WEB_ORIGIN`, `HOST`, `LOG_LEVEL`) las declara `railway.ts`. `VITE_API_URL` de la web aún no está definida en Vercel; la web no la consume hasta la fase 4 (ver pendientes).
 
 ### Rotar la llave de despliegue
+
+Regla: el repo debe tener **exactamente una** deploy key con escritura (`gh repo deploy-key list`). El bypass `DeployKey` del ruleset no está atado a una llave (`actor_id` nulo): cualquier deploy key con escritura salta la regla de `production`. Por eso rotarla no requiere cambiar el ruleset, y una llave vieja con escritura debe borrarse.
 
 La llave pública está registrada como *deploy key* "release workflow: production branch", con escritura, y es el único bypass de la regla de `production`.
 
@@ -99,10 +116,9 @@ La llave pública está registrada como *deploy key* "release workflow: producti
    gh secret set PRODUCTION_DEPLOY_KEY --env production-release --repo yasskate/memory_game < "$d/key"
    ```
 
-4. Añade la nueva llave como bypass de la regla `production: release deploy key only` (*Settings → Rules*). **A verificar:** si el bypass `DeployKey` es global (el ruleset lista `actor_type: DeployKey` con `actor_id: null`) o por llave concreta; si es global, no hay que cambiar nada.
-5. Borra la llave vieja: `gh repo deploy-key list` y luego `gh repo deploy-key delete <id>`.
-6. Borra los archivos locales: `rm -rf "$d"`.
-7. Comprueba con un release o rollback real que el workflow sigue pudiendo empujar (o espera al siguiente).
+4. Borra la llave vieja (no hay que tocar el ruleset): `gh repo deploy-key list` y luego `gh repo deploy-key delete <id>`.
+5. Borra los archivos locales: `rm -rf "$d"`.
+6. Comprueba con un release o rollback real que el workflow sigue pudiendo empujar (o espera al siguiente).
 
 Estos pasos cambian GitHub: requieren aprobación del propietario.
 
@@ -236,4 +252,9 @@ Staging duerme cuando no hay tráfico: si `/health` tarda, vuelve a pedirlo ante
 - Healthchecks.io: cuenta, aviso diario y `HEALTHCHECK_URL` en `cleanup`.
 - `BETTER_AUTH_SECRET` distinto en cada entorno, antes de la fase 4.
 - Respaldos y restauración (fase 8), incluido el registro de borrados fuera de la base.
-- A verificar: `VITE_API_URL` por entorno en Vercel y el comportamiento exacto del bypass `DeployKey` al rotar la llave.
+- Fase 4: definir `VITE_API_URL` en Vercel por entorno (Production y rama `main`); hoy no está definida y la web no la usa.
+
+## 10. Problemas conocidos
+
+- **"Wait for CI" de Railway** necesita que se acepten los permisos actualizados de la app de GitHub de Railway en `github.com/settings/installations`. Mientras no se aceptaron, los push a `main` no disparaban deploys de staging, ni siquiera se registraba un deploy SKIPPED.
+- **Dominio asociado a una rama:** devuelve `DEPLOYMENT_NOT_FOUND` hasta que esa rama recibe un nuevo deployment en Vercel.
