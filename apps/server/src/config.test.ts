@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { loadConfig } from './config'
+import { loadConfig, loadServerConfig } from './config'
 
 const DATABASE_URL = 'postgres://user:pass@localhost:5432/db'
 
@@ -51,3 +51,84 @@ describe('loadConfig', () => {
     })
   })
 })
+
+describe('loadServerConfig', () => {
+  const SECRET = 's3cret-'.repeat(6)
+  const auth = { BETTER_AUTH_SECRET: SECRET, BETTER_AUTH_URL: 'https://api.example.com', WEB_ORIGIN: 'https://example.com' }
+  const env = { DATABASE_URL, ...auth }
+
+  it('adds the auth settings to the base configuration', () => {
+    expect(loadServerConfig(env)).toEqual({
+      ...loadConfig({ DATABASE_URL }),
+      authSecret: SECRET,
+      authUrl: 'https://api.example.com',
+      webOrigin: 'https://example.com',
+    })
+  })
+
+  it.each(['BETTER_AUTH_SECRET', 'BETTER_AUTH_URL', 'WEB_ORIGIN'])('fails closed without %s', name => {
+    expect(() => loadServerConfig({ ...env, [name]: undefined })).toThrow(`${name} is required`)
+    expect(() => loadServerConfig({ ...env, [name]: '' })).toThrow(`${name} is required`)
+  })
+
+  it('still requires the database URL', () => {
+    expect(() => loadServerConfig(auth)).toThrow('DATABASE_URL is required')
+  })
+
+  it('rejects a short secret without printing it', () => {
+    const short = 'too-short-secret'
+    const error = catchError(() => loadServerConfig({ ...env, BETTER_AUTH_SECRET: short }))
+    expect(error.message).toContain('BETTER_AUTH_SECRET')
+    expect(error.message).not.toContain(short)
+  })
+
+  it.each(['not a url', 'ftp://api.example.com', 'https://api.example.com/path?token=1'])(
+    'rejects the invalid BETTER_AUTH_URL %s without printing it',
+    value => {
+      const error = catchError(() => loadServerConfig({ ...env, BETTER_AUTH_URL: value }))
+      expect(error.message).toContain('BETTER_AUTH_URL')
+      expect(error.message).not.toContain(value)
+    },
+  )
+
+  it.each(['example.com', 'https://example.com/', 'https://example.com/app', 'https://user:pw@example.com', 'ftp://example.com'])(
+    'rejects WEB_ORIGIN %s, which is not a bare http(s) origin',
+    value => {
+      const error = catchError(() => loadServerConfig({ ...env, WEB_ORIGIN: value }))
+      expect(error.message).toContain('WEB_ORIGIN')
+      expect(error.message).not.toContain(value)
+    },
+  )
+
+  it('accepts http on localhost for development', () => {
+    const config = loadServerConfig({ ...env, BETTER_AUTH_URL: 'http://localhost:3000', WEB_ORIGIN: 'http://localhost:5173' })
+    expect(config.webOrigin).toBe('http://localhost:5173')
+  })
+
+  it('requires https on Railway', () => {
+    const railway = { RAILWAY_ENVIRONMENT_NAME: 'staging', RAILWAY_GIT_COMMIT_SHA: 'a'.repeat(40) }
+    expect(() => loadServerConfig({ ...env, ...railway, BETTER_AUTH_URL: 'http://api.example.com' })).toThrow('BETTER_AUTH_URL')
+    expect(() => loadServerConfig({ ...env, ...railway, WEB_ORIGIN: 'http://example.com' })).toThrow('WEB_ORIGIN')
+    expect(loadServerConfig({ ...env, ...railway }).authUrl).toBe('https://api.example.com')
+  })
+})
+
+describe('loadConfig (migrate and cleanup)', () => {
+  it('does not need, read or return the auth variables', () => {
+    const config = loadConfig({ DATABASE_URL })
+    expect(Object.keys(config).sort()).toEqual(['databaseUrl', 'host', 'logLevel', 'port', 'version'])
+  })
+
+  it('does not choke on invalid auth variables it ignores', () => {
+    expect(() => loadConfig({ DATABASE_URL, BETTER_AUTH_URL: 'garbage', WEB_ORIGIN: 'garbage' })).not.toThrow()
+  })
+})
+
+function catchError(run: () => unknown): Error {
+  try {
+    run()
+  } catch (error) {
+    return error as Error
+  }
+  throw new Error('expected the call to throw')
+}
