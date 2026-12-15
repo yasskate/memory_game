@@ -1,6 +1,31 @@
-import type { Difficulty } from '@memory-game/game'
+import type { Difficulty, NicknameErrorCode } from '@memory-game/game'
 
 export type Language = 'es' | 'en'
+
+export type NicknameFailure = 'invalid' | 'taken' | 'unauthorized' | 'network' | 'server'
+
+export interface NicknameStrings {
+  title: string
+  label: string
+  rules: string
+  generate: string
+  submitCreate: string
+  submitEdit: string
+  submitting: string
+  checking: string
+  available: string
+  takenHint: string
+  checkFailed: string
+  saved: string
+  reload: string
+  /** Client-side validation messages, keyed by the shared error codes. */
+  validation: Record<NicknameErrorCode, string>
+  /** Failures reported by the server or the network. */
+  failures: Record<NicknameFailure, string>
+  versionOld: string
+  versionNew: string
+  versionExhausted: string
+}
 
 export interface TranslationStrings {
   eyebrow: string
@@ -25,6 +50,7 @@ export interface TranslationStrings {
   viewBoard: string
   documentTitle: string
   description: string
+  nickname: NicknameStrings
 }
 
 const spanishMoves = (moves: number) => `${moves} ${moves === 1 ? 'movimiento' : 'movimientos'}`
@@ -54,6 +80,38 @@ export const translations: Record<Language, TranslationStrings> = {
     viewBoard: 'Ver tablero',
     documentTitle: 'Memo Clash',
     description: 'Memo Clash: un juego de memoria con tres niveles de dificultad.',
+    nickname: {
+      title: 'Elige tu apodo',
+      label: 'Apodo',
+      rules: 'De 3 a 20 caracteres: letras, números, guion o guion bajo, sin espacios.',
+      generate: 'Generar otro',
+      submitCreate: 'Continuar',
+      submitEdit: 'Guardar apodo',
+      submitting: 'Guardando…',
+      checking: 'Comprobando disponibilidad…',
+      available: 'Este apodo parece disponible.',
+      takenHint: 'Este apodo ya está en uso.',
+      checkFailed: 'No pudimos comprobar la disponibilidad, pero puedes intentarlo igualmente.',
+      saved: 'Apodo guardado.',
+      reload: 'Recargar la página',
+      validation: {
+        'nickname-too-short': 'El apodo debe tener al menos 3 caracteres.',
+        'nickname-too-long': 'El apodo no puede pasar de 20 caracteres.',
+        'nickname-has-spaces': 'El apodo no puede contener espacios.',
+        'nickname-invalid-characters': 'Usa solo letras, números, guion o guion bajo.',
+        'nickname-reserved': 'Ese apodo está reservado. Elige otro.',
+      },
+      failures: {
+        invalid: 'El servidor no aceptó ese apodo. Prueba con otro.',
+        taken: 'Ese apodo ya está en uso. Elige otro.',
+        unauthorized: 'Tu sesión venció. Vuelve a elegir un apodo.',
+        network: 'No pudimos conectar. Revisa tu conexión e inténtalo de nuevo.',
+        server: 'Algo falló en el servidor. Inténtalo de nuevo en un momento.',
+      },
+      versionOld: 'Hay una versión nueva, recarga la página.',
+      versionNew: 'Estamos actualizando, intenta en un minuto.',
+      versionExhausted: 'No pudimos conectar. Intenta más tarde.',
+    },
   },
   en: {
     eyebrow: 'Memory game',
@@ -78,5 +136,37 @@ export const translations: Record<Language, TranslationStrings> = {
     viewBoard: 'View board',
     documentTitle: 'Memo Clash',
     description: 'Memo Clash: a memory game with three difficulty levels.',
+    nickname: {
+      title: 'Choose your nickname',
+      label: 'Nickname',
+      rules: '3 to 20 characters: letters, numbers, hyphen or underscore, no spaces.',
+      generate: 'Generate another',
+      submitCreate: 'Continue',
+      submitEdit: 'Save nickname',
+      submitting: 'Saving…',
+      checking: 'Checking availability…',
+      available: 'This nickname looks available.',
+      takenHint: 'This nickname is already in use.',
+      checkFailed: "We couldn't check availability, but you can still try.",
+      saved: 'Nickname saved.',
+      reload: 'Reload the page',
+      validation: {
+        'nickname-too-short': 'The nickname needs at least 3 characters.',
+        'nickname-too-long': 'The nickname cannot be longer than 20 characters.',
+        'nickname-has-spaces': 'The nickname cannot contain spaces.',
+        'nickname-invalid-characters': 'Use only letters, numbers, hyphen or underscore.',
+        'nickname-reserved': 'That nickname is reserved. Pick another one.',
+      },
+      failures: {
+        invalid: "The server didn't accept that nickname. Try another one.",
+        taken: 'That nickname is already in use. Pick another one.',
+        unauthorized: 'Your session expired. Choose a nickname again.',
+        network: "We couldn't connect. Check your connection and try again.",
+        server: 'Something went wrong on the server. Try again in a moment.',
+      },
+      versionOld: 'A new version is available, reload the page.',
+      versionNew: "We're updating, try again in a minute.",
+      versionExhausted: "We couldn't connect. Try again later.",
+    },
   },
 }
