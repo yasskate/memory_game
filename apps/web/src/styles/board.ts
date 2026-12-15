@@ -1,6 +1,5 @@
 import styled from 'styled-components'
-import { primaryButton, segmentedControl } from './controls'
-import { colors, radii, spacing, typography } from './tokens'
+import { colors, radii } from './tokens'
 
 export const BoardContainer = styled.section`
   width: 100%;
@@ -35,56 +34,6 @@ export const BoardContainer = styled.section`
     .deck-wrapper[data-difficulty='hard'] {
       grid-template-columns: repeat(8, minmax(0, 1fr));
       max-width: 66rem;
-    }
-  }
-`
-
-export const BoardControllersContainer = styled.div`
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: ${spacing[3]} ${spacing[4]};
-  justify-content: space-between;
-  max-width: 48rem;
-  margin: ${spacing[5]} auto 0;
-  padding: ${spacing[4]};
-  background: ${colors.surface};
-  border: 1px solid ${colors.border};
-  border-radius: ${radii.panel};
-
-  .stats {
-    display: flex;
-    flex-wrap: wrap;
-    gap: ${spacing[1]} ${spacing[4]};
-  }
-
-  p {
-    color: ${colors.textMuted};
-    font-weight: ${typography.weight.semibold};
-  }
-
-  .difficulty-switch {
-    ${segmentedControl}
-  }
-
-  .reset-board-button {
-    ${primaryButton}
-  }
-
-  /* Phones: stats, then the difficulty switch and the new game button each on a full-width row. */
-  @media (max-width: 30rem) {
-    .difficulty-switch {
-      display: flex;
-      width: 100%;
-
-      button {
-        flex: 1;
-        padding: 0 ${spacing[2]};
-      }
-    }
-
-    .reset-board-button {
-      width: 100%;
     }
   }
 `

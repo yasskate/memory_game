@@ -28,4 +28,14 @@ describe('translations', () => {
     expect(translations.es.revealedCard('Zorro')).toBe('Carta descubierta: Zorro')
     expect(translations.en.revealedCard('Fox')).toBe('Revealed card: Fox')
   })
+
+  it('provides the stat labels and status messages in both languages', () => {
+    expect(translations.es).toMatchObject({ pairsLabel: 'Parejas', timeLabel: 'Tiempo', matchMessage: '¡Pareja!', mismatchMessage: 'No coinciden.' })
+    expect(translations.en).toMatchObject({ pairsLabel: 'Pairs', timeLabel: 'Time', matchMessage: 'A pair!', mismatchMessage: 'No match.' })
+  })
+
+  it('uses the intro as the initial hint', () => {
+    expect(translations.es.intro).toBe('Encuentra todas las parejas con el menor número de movimientos.')
+    expect(translations.en.intro).toBe('Find every pair in as few moves as you can.')
+  })
 })
