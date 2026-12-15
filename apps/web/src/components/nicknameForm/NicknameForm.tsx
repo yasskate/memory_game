@@ -158,6 +158,7 @@ const NicknameForm = ({
       const result = await onSubmit(validation.nickname)
       if (result.ok) {
         setValue(result.identity.nickname)
+        setAvailability('idle') // the write is authoritative; an older advisory result no longer applies
         setSaved(mode === 'edit')
       } else {
         const reload = result.error.kind === 'version-unsupported' && result.error.client === 'old'
@@ -186,7 +187,7 @@ const NicknameForm = ({
             ? strings.checkFailed
             : ''
 
-  // Advisory hints ("taken", "unknown") stay neutral: only an authoritative error is styled as one.
+  // "taken" is advisory: coral border but no aria-invalid, and submitting stays possible. "unknown" stays neutral.
   const fieldState: 'error' | 'taken' | 'checking' | 'available' | 'default' =
     error && !error.reload ? 'error' : availability === 'checking' ? 'checking' : availability === 'available' ? 'available' : availability === 'taken' ? 'taken' : 'default'
 

@@ -98,6 +98,17 @@ describe('NicknameForm', () => {
       expect(input()).not.toHaveAttribute('aria-invalid')
     })
 
+    it('clears the taken state when the authoritative save succeeds', async () => {
+      const { user } = setup({ mode: 'edit', initialNickname: 'ZorroVeloz42', checkAvailability: async () => false })
+      await user.click(input())
+      await user.tab()
+      await screen.findByText('Este apodo ya está en uso.')
+      expect(input()).toHaveAttribute('data-field-state', 'taken')
+      await user.click(screen.getByRole('button', { name: 'Guardar apodo' }))
+      await screen.findByText(translations.es.nickname.saved)
+      expect(input()).not.toHaveAttribute('data-field-state', 'taken')
+    })
+
     it('shows error with aria-invalid and the message linked by aria-describedby', async () => {
       const { user } = setup()
       await user.clear(input())
