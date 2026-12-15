@@ -197,6 +197,31 @@ describe('useIdentity', () => {
       expect(result.current.state).toEqual({ status: 'no-identity', checked: false })
     })
 
+    it('a stale session result resolving late leaves the retry hook of the newer write untouched', async () => {
+      const session = deferred<Identity | null>()
+      const createGuest = vi
+        .fn<IdentityApi['createGuest']>()
+        .mockRejectedValueOnce(new IdentityError('version-unsupported', 'old'))
+        .mockImplementation(async nickname => ({ ...ana, nickname }))
+      const api = fakeApi({ getSession: vi.fn(() => session.promise), createGuest })
+      const { result } = renderHook(() => useIdentity(api))
+      let started!: Promise<unknown>
+      act(() => {
+        started = result.current.start()
+      })
+      await act(() => result.current.createGuest('ZorroVeloz42'))
+      expect(result.current.state).toMatchObject({ status: 'error', retry: 'none' })
+      await act(async () => {
+        session.resolve(ana) // the api ignored the abort signal and answers late
+        await started
+      })
+      expect(result.current.state).toMatchObject({ status: 'error', retry: 'none' })
+      await act(() => result.current.retry())
+      expect(createGuest).toHaveBeenCalledTimes(2)
+      expect(api.getSession).toHaveBeenCalledTimes(1)
+      expect(result.current.identity?.nickname).toBe('ZorroVeloz42')
+    })
+
     it('aborts the superseded session request', async () => {
       let signal: AbortSignal | undefined
       const api = fakeApi({

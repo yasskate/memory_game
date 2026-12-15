@@ -130,12 +130,14 @@ export function useIdentity(api: IdentityApi | null): UseIdentity {
         for (;;) {
           if (lastVersionError && deadline - Date.now() <= 0) {
             // The window is over: no new attempt.
+            if (!isCurrent()) return { ok: false, error: lastVersionError }
             failedRef.current = again
             commit({ status: 'error', error: lastVersionError, retry: 'exhausted' })
             return { ok: false, error: lastVersionError }
           }
           try {
             const identity = await attempt()
+            if (!isCurrent()) return identity ? { ok: true, identity } : { ok: false, error: new IdentityError('unauthorized') }
             failedRef.current = null
             if (identity) {
               commit({ status: 'identified', identity })
