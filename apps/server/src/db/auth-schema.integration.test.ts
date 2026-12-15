@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { migrate } from 'drizzle-orm/node-postgres/migrator'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
+import { nicknameKey } from '@memory-game/game'
 import { createDatabase } from './client'
 import { connectTestDatabase } from '../integration/database'
 
@@ -125,6 +126,30 @@ describe('nickname_key unique index', () => {
   })
 })
 
+describe('nickname keys from nicknameKey()', () => {
+  beforeEach(async () => {
+    await pool.query('truncate "user" cascade')
+  })
+
+  const variants: Array<[string, string, string]> = [
+    ['case', 'Ana', 'ANA'],
+    ['accent', 'Álvaro', 'álvaro'],
+    ['tilde', 'Ñandú', 'ñandú'],
+    ['composed vs decomposed', '\u00c1lvaro', 'A\u0301lvaro'],
+  ]
+
+  it.each(variants)('registered users collide on the %s variant', async (_name, first, second) => {
+    expect(nicknameKey(first)).toBe(nicknameKey(second))
+    await insertUser({ nicknameKey: nicknameKey(first) })
+    await expect(insertUser({ nicknameKey: nicknameKey(second) })).rejects.toThrow(/user_nickname_key_registered_idx/)
+  })
+
+  it.each(variants)('guests may duplicate the %s variant', async (_name, first, second) => {
+    await insertUser({ isAnonymous: true, nicknameKey: nicknameKey(first) })
+    await expect(insertUser({ isAnonymous: true, nicknameKey: nicknameKey(second) })).resolves.toBeTypeOf('string')
+  })
+})
+
 describe('migrating from the initial migration', () => {
   const adminUrl = process.env.DATABASE_URL as string
   const scratchName = `migration_${randomUUID().replaceAll('-', '')}`
@@ -186,25 +211,39 @@ describe('migrating from the initial migration', () => {
     })
   })
 
-  it('fails on a match that references a missing user, and leaves the data and schema as they were', async () => {
+  const orphanCases = [
+    {
+      name: 'matches.created_by',
+      insert: async (scratch: ReturnType<typeof createDatabase>, matchId: string) =>
+        scratch.pool.query(
+          `insert into matches (id, mode, difficulty, status, code, created_by) values ($1, 'versus', 'easy', 'finished', 'abc', 'ghost')`,
+          [matchId],
+        ),
+      read: `select created_by as ref from matches`,
+    },
+    {
+      name: 'match_players.user_id',
+      insert: async (scratch: ReturnType<typeof createDatabase>, matchId: string) => {
+        await scratch.pool.query(
+          `insert into matches (id, mode, difficulty, status, code) values ($1, 'versus', 'easy', 'finished', 'abc')`,
+          [matchId],
+        )
+        await scratch.pool.query(`insert into match_players (match_id, seat, user_id) values ($1, 0, 'ghost')`, [matchId])
+      },
+      read: `select user_id as ref from match_players`,
+    },
+  ]
+
+  it.each(orphanCases)('fails on an orphan $name alone, leaving data and schema as they were', async orphan => {
     await withScratchDatabase(async scratch => {
       await migrate(scratch.db, { migrationsFolder: initialOnly })
-      const matchId = randomUUID()
-      await scratch.pool.query(
-        `insert into matches (id, mode, difficulty, status, code, created_by) values ($1, 'versus', 'easy', 'finished', 'abc', 'ghost')`,
-        [matchId],
-      )
-      await scratch.pool.query(`insert into match_players (match_id, seat, user_id) values ($1, 0, 'ghost')`, [matchId])
+      await orphan.insert(scratch, randomUUID())
 
       await expect(migrate(scratch.db, { migrationsFolder })).rejects.toThrow()
 
-      const matches = await scratch.pool.query('select created_by from matches')
-      const players = await scratch.pool.query('select user_id from match_players')
+      expect((await scratch.pool.query(orphan.read)).rows).toEqual([{ ref: 'ghost' }])
       const tables = await scratch.pool.query(`select 1 from information_schema.tables where table_name = 'user'`)
-      expect(matches.rows).toEqual([{ created_by: 'ghost' }])
-      expect(players.rows).toEqual([{ user_id: 'ghost' }])
       expect(tables.rowCount).toBe(0)
     })
   })
 })
-

@@ -87,7 +87,7 @@ Ningún valor secreto vive en el repo. `.railway/railway.ts` los declara con `pr
 
 | Nombre | Dónde se define | Estado |
 |---|---|---|
-| `BETTER_AUTH_SECRET` | Dashboard de Railway, servicio `server`, **un valor aleatorio distinto por entorno** | **Pendiente.** Obligatorio antes de la fase 4 |
+| `BETTER_AUTH_SECRET` | Dashboard de Railway, servicio `server`, **un valor aleatorio distinto por entorno** | **Pendiente.** Obligatorio desde el PR 2 de la fase 4: el servidor no arranca sin él (falla cerrado). Crearlo en ambos entornos antes de fusionar ese PR. La migración corre en pre-deploy, así que puede quedar aplicada aunque el despliegue falle por falta del secreto |
 | `HEALTHCHECK_URL` | Dashboard de Railway, servicio `cleanup`, por entorno | **Pendiente** (falta la cuenta de Healthchecks.io) |
 | `PRODUCTION_DEPLOY_KEY` | Secreto del GitHub Environment `production-release` | Configurado |
 
@@ -269,7 +269,7 @@ Staging duerme cuando no hay tráfico: si `/health` tarda, vuelve a pedirlo ante
 - Ensayo de rollback: publicar `v0.1.1` y volver a `v0.1.0`, sin tags de prueba.
 - Probar el ruleset de tags como actor sin bypass (intentar mover y borrar un tag `v*`, y crear uno sin ser administrador). Hoy solo se verificó la configuración.
 - Healthchecks.io: cuenta, aviso diario y `HEALTHCHECK_URL` en `cleanup`.
-- `BETTER_AUTH_SECRET` distinto en cada entorno, antes de la fase 4.
+- `BETTER_AUTH_SECRET` distinto en cada entorno, antes de fusionar el PR 2 de la fase 4 (el servidor no arranca sin él; la migración, que corre en pre-deploy, puede aplicarse aunque el despliegue falle).
 - Respaldos y restauración (fase 8), incluido el registro de borrados fuera de la base.
 - Fase 4: definir `VITE_API_URL` en Vercel por entorno (Production y rama `main`); hoy no está definida y la web no la usa.
 
