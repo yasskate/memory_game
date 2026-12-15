@@ -54,6 +54,8 @@ El proyecto de Vercel usa `apps/web` como *Root Directory*. Vercel detecta Vite 
 
 ## Publicar y volver atrás (releases)
 
+Manual operativo completo (entornos, secretos, rulesets, rollback, Railway): [`docs/operations/manual.md`](docs/operations/manual.md).
+
 Producción se publica con un tag semver estricto (`vX.Y.Z`) sobre un commit de `main` con la CI en verde:
 
 ```bash
