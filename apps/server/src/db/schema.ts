@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import {
+  boolean,
   check,
   index,
   integer,
@@ -9,12 +10,13 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core'
 
-// Data model from ADR-0012. User ids are text until Better Auth adds its `user` table
-// in phase 4; the foreign keys to it (on delete set null) come with that migration.
+// Data model from ADR-0012. User ids are text (Better Auth's); matches.created_by and
+// match_players.user_id reference `user` with on delete set null (ADR-0017).
 
 export const matchMode = pgEnum('match_mode', ['solo', 'versus'])
 export const difficulty = pgEnum('difficulty', ['easy', 'medium', 'hard'])
@@ -33,6 +35,98 @@ export const playerOutcome = pgEnum('player_outcome', ['win', 'loss', 'draw'])
 export const deletedKind = pgEnum('deleted_kind', ['guest', 'player'])
 
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true })
+
+// Better Auth tables (better-auth 1.7.30, anonymous plugin), as its CLI generates them for Drizzle
+// (`npx auth generate`), except that timestamps are timestamptz like the rest of the schema.
+// Keep the property names: the Drizzle adapter finds columns by them.
+
+export const user = pgTable(
+  'user',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    // The anonymous plugin fills it with a generated address that is never shown or mailed.
+    email: text('email').notNull().unique(),
+    emailVerified: boolean('email_verified').default(false).notNull(),
+    image: text('image'),
+    createdAt: timestamptz('created_at').defaultNow().notNull(),
+    updatedAt: timestamptz('updated_at')
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+    // The anonymous plugin's flag (nullable there; the index treats null as not anonymous).
+    isAnonymous: boolean('is_anonymous').default(false),
+    // Chosen display name (ADR-0009). Nullable because the plugin creates the user before any nickname exists.
+    nickname: text('nickname'),
+    // NFC + lowercase of nickname, computed by nicknameKey() in @memory-game/game; never depends on collation.
+    nicknameKey: text('nickname_key'),
+  },
+  table => [
+    // Registered users cannot share a nickname; anonymous users can (ADR-0009).
+    uniqueIndex('user_nickname_key_registered_idx')
+      .on(table.nicknameKey)
+      .where(sql`${table.isAnonymous} is not true`),
+  ],
+)
+
+export const session = pgTable(
+  'session',
+  {
+    id: text('id').primaryKey(),
+    expiresAt: timestamptz('expires_at').notNull(),
+    token: text('token').notNull().unique(),
+    createdAt: timestamptz('created_at').defaultNow().notNull(),
+    updatedAt: timestamptz('updated_at')
+      .$onUpdate(() => new Date())
+      .notNull(),
+    ipAddress: text('ip_address'),
+    userAgent: text('user_agent'),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+  },
+  table => [index('session_userId_idx').on(table.userId)],
+)
+
+export const account = pgTable(
+  'account',
+  {
+    id: text('id').primaryKey(),
+    accountId: text('account_id').notNull(),
+    providerId: text('provider_id').notNull(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    accessToken: text('access_token'),
+    refreshToken: text('refresh_token'),
+    idToken: text('id_token'),
+    accessTokenExpiresAt: timestamptz('access_token_expires_at'),
+    refreshTokenExpiresAt: timestamptz('refresh_token_expires_at'),
+    scope: text('scope'),
+    password: text('password'),
+    createdAt: timestamptz('created_at').defaultNow().notNull(),
+    updatedAt: timestamptz('updated_at')
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  table => [index('account_userId_idx').on(table.userId)],
+)
+
+export const verification = pgTable(
+  'verification',
+  {
+    id: text('id').primaryKey(),
+    identifier: text('identifier').notNull(),
+    value: text('value').notNull(),
+    expiresAt: timestamptz('expires_at').notNull(),
+    createdAt: timestamptz('created_at').defaultNow().notNull(),
+    updatedAt: timestamptz('updated_at')
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  table => [index('verification_identifier_idx').on(table.identifier)],
+)
 
 /** Live server processes; a match's owner is presumed dead after 2 minutes without a heartbeat (ADR-0011). */
 export const serverInstances = pgTable('server_instances', {
@@ -53,7 +147,7 @@ export const matches = pgTable(
     endReason: endReason('end_reason'),
     forfeitCause: forfeitCause('forfeit_cause'),
     cancelReason: cancelReason('cancel_reason'),
-    createdBy: text('created_by'),
+    createdBy: text('created_by').references(() => user.id, { onDelete: 'set null' }),
     ownerInstance: uuid('owner_instance').references(() => serverInstances.id, { onDelete: 'set null' }),
     createdAt: timestamptz('created_at').notNull().defaultNow(),
     expiresAt: timestamptz('expires_at'),
@@ -85,7 +179,7 @@ export const matchPlayers = pgTable(
       .references(() => matches.id, { onDelete: 'cascade' }),
     seat: integer('seat').notNull(),
     // Null once the player is deleted (ADR-0017).
-    userId: text('user_id'),
+    userId: text('user_id').references(() => user.id, { onDelete: 'set null' }),
     // Nickname when the match started; null once the player is deleted.
     nickname: text('nickname'),
     deletedKind: deletedKind('deleted_kind'),

@@ -164,6 +164,10 @@ jobs:
           --health-interval 2s --health-timeout 3s --health-retries 15
     env:
       DATABASE_URL: postgres://memory:memory@localhost:5432/memory_game
+      # Only the server entry point reads these; migrate and cleanup run without them (ADR-0006).
+      BETTER_AUTH_SECRET: ci-only-secret-not-used-anywhere-0123456789
+      BETTER_AUTH_URL: https://api.ci.invalid
+      WEB_ORIGIN: https://web.ci.invalid
     steps:
       - name: Fail if change detection failed
         if: needs.changes.result != 'success'
@@ -181,13 +185,28 @@ jobs:
       - name: Server answers /health
         if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
         run: |
-          docker run -d --name server --network host -e DATABASE_URL -e PORT=3000 memo-clash-server
+          docker run -d --name server --network host -e DATABASE_URL -e BETTER_AUTH_SECRET -e BETTER_AUTH_URL -e WEB_ORIGIN -e PORT=3000 memo-clash-server
           for attempt in $(seq 1 30); do
             if curl -fsS localhost:3000/health; then exit 0; fi
             sleep 1
           done
           docker logs server
           exit 1
+      - name: Server refuses to start without its auth settings
+        if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
+        run: |
+          for missing in BETTER_AUTH_SECRET BETTER_AUTH_URL WEB_ORIGIN; do
+            status=0
+            stderr="$(timeout 30 docker run --rm --network host -e DATABASE_URL -e PORT=3003 \
+              $(for v in BETTER_AUTH_SECRET BETTER_AUTH_URL WEB_ORIGIN; do [ "$v" != "$missing" ] && echo "-e $v"; done) \
+              memo-clash-server node dist/index.js 2>&1 >/dev/null)" || status=$?
+            if [ "$status" -eq 0 ] || [ "$status" -eq 124 ] || ! grep -q "$missing is required" <<<"$stderr"; then
+              echo "without $missing: exit $status, expected a non-zero exit saying it is required"
+              echo "$stderr"
+              exit 1
+            fi
+            echo "refused without $missing (exit $status)"
+          done
       - name: Cleanup exits cleanly
         if: needs.changes.result == 'success' && needs.changes.outputs.server == 'true'
         run: docker run --rm --network host -e DATABASE_URL memo-clash-server node dist/cleanup.js
@@ -199,7 +218,7 @@ jobs:
           trap 'docker rm -f server-railway >/dev/null 2>&1 || true' EXIT
           docker run --rm --network host "${railway[@]}" memo-clash-server node dist/migrate.js
           docker run --rm --network host "${railway[@]}" memo-clash-server node dist/cleanup.js
-          docker run -d --name server-railway --network host "${railway[@]}" -e PORT=3001 memo-clash-server
+          docker run -d --name server-railway --network host "${railway[@]}" -e BETTER_AUTH_SECRET -e BETTER_AUTH_URL -e WEB_ORIGIN -e PORT=3001 memo-clash-server
           for attempt in $(seq 1 30); do
             if body="$(curl -fsS localhost:3001/health)"; then
               echo "$body"

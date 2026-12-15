@@ -40,3 +40,62 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
     version,
   }
 }
+
+export interface ServerConfig extends Config {
+  /** Signs and encrypts Better Auth data. Secret: never log it. */
+  authSecret: string
+  /** Public base URL of this API (no path), where Better Auth lives. */
+  authUrl: string
+  /** The only browser origin allowed to send credentials (ADR-0010). */
+  webOrigin: string
+}
+
+const MIN_SECRET_LENGTH = 32
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+const required = (env: NodeJS.ProcessEnv, name: string): string => {
+  const value = env[name]
+  if (!value) throw new Error(`${name} is required`)
+  return value
+}
+
+/** A bare origin (no path, query, credentials or trailing slash). Errors name the variable, never its value. */
+const parseOrigin = (name: string, value: string, requireHttps: boolean): string => {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error(`${name} must be an http(s) origin such as https://host.test`)
+  }
+  const httpsOnly = requireHttps || !LOOPBACK_HOSTS.has(url.hostname)
+  const protocolOk = url.protocol === 'https:' || (!httpsOnly && url.protocol === 'http:')
+  if (!protocolOk || url.origin !== value) {
+    throw new Error(
+      `${name} must be a bare origin such as https://host.test (https, except http on localhost outside Railway)`,
+    )
+  }
+  return url.origin
+}
+
+/**
+ * Configuration of the long-running server: the base settings plus the auth ones. migrate and cleanup use
+ * loadConfig and must start without these (they hold no auth secret). Fails closed; messages never include values.
+ */
+export const loadServerConfig = (env: NodeJS.ProcessEnv = process.env): ServerConfig => {
+  const base = loadConfig(env)
+  const secret = required(env, 'BETTER_AUTH_SECRET')
+  const authUrl = required(env, 'BETTER_AUTH_URL')
+  const webOrigin = required(env, 'WEB_ORIGIN')
+
+  if (secret.length < MIN_SECRET_LENGTH) {
+    throw new Error(`BETTER_AUTH_SECRET must be at least ${MIN_SECRET_LENGTH} characters`)
+  }
+  const requireHttps = Boolean(env.RAILWAY_ENVIRONMENT_NAME)
+
+  return {
+    ...base,
+    authSecret: secret,
+    authUrl: parseOrigin('BETTER_AUTH_URL', authUrl, requireHttps),
+    webOrigin: parseOrigin('WEB_ORIGIN', webOrigin, requireHttps),
+  }
+}

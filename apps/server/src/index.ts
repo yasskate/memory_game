@@ -1,9 +1,9 @@
 import { buildApp } from './app'
-import { loadConfig } from './config'
+import { loadServerConfig } from './config'
 import { createDatabase } from './db/client'
 import { loggerOptions } from './logging'
 
-const config = loadConfig()
+const config = loadServerConfig()
 const database = createDatabase(config.databaseUrl)
 const app = buildApp({ checkDatabase: database.ping, version: config.version }, { logger: loggerOptions(config.logLevel) })
 

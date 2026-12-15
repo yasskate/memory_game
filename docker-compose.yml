@@ -40,6 +40,10 @@ services:
       DATABASE_URL: postgres://memory:memory@db:5432/memory_game
       PORT: '3000'
       LOG_LEVEL: debug
+      # Local-only values; staging and production set their own secret in Railway.
+      BETTER_AUTH_SECRET: local-compose-secret-not-for-deployment-0123456789
+      BETTER_AUTH_URL: http://localhost:3000
+      WEB_ORIGIN: http://localhost:5173
     ports:
       - '3000:3000'
     depends_on:
