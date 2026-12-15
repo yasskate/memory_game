@@ -32,6 +32,10 @@ export interface TranslationStrings {
   intro: string
   languageLabel: string
   movesLabel: string
+  pairsLabel: string
+  timeLabel: string
+  matchMessage: string
+  mismatchMessage: string
   bestLabel: string
   noBest: string
   newGame: string
@@ -64,6 +68,10 @@ export const translations: Record<Language, TranslationStrings> = {
     intro: 'Encuentra todas las parejas con el menor número de movimientos.',
     languageLabel: 'Idioma',
     movesLabel: 'Movimientos',
+    pairsLabel: 'Parejas',
+    timeLabel: 'Tiempo',
+    matchMessage: '¡Pareja!',
+    mismatchMessage: 'No coinciden.',
     bestLabel: 'Récord',
     noBest: '—',
     newGame: 'Nueva partida',
@@ -123,6 +131,10 @@ export const translations: Record<Language, TranslationStrings> = {
     intro: 'Find every pair in as few moves as you can.',
     languageLabel: 'Language',
     movesLabel: 'Moves',
+    pairsLabel: 'Pairs',
+    timeLabel: 'Time',
+    matchMessage: 'A pair!',
+    mismatchMessage: 'No match.',
     bestLabel: 'Best',
     noBest: '—',
     newGame: 'New game',

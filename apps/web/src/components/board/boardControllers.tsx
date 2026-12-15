@@ -1,14 +1,9 @@
 import { DIFFICULTIES, type Difficulty } from '@memory-game/game'
-import { BoardControllersContainer } from '../../styles/board'
+import { BoardControllersContainer } from '../../styles/gameControls'
 
 interface BoardControllersProps {
-  moves: number
-  bestMoves: number | null
   difficulty: Difficulty
   labels: {
-    moves: string
-    best: string
-    noBest: string
     newGame: string
     difficulty: string
     difficulties: Record<Difficulty, string>
@@ -17,20 +12,9 @@ interface BoardControllersProps {
   onRestart: () => void
 }
 
-const BoardControllers = ({
-  moves,
-  bestMoves,
-  difficulty,
-  labels,
-  onChangeDifficulty,
-  onRestart,
-}: BoardControllersProps) => {
+const BoardControllers = ({ difficulty, labels, onChangeDifficulty, onRestart }: BoardControllersProps) => {
   return (
     <BoardControllersContainer>
-      <div className='stats'>
-        <p>{labels.moves}: <span data-testid='moves'>{moves}</span></p>
-        <p>{labels.best}: <span data-testid='best-moves'>{bestMoves ?? labels.noBest}</span></p>
-      </div>
       <div className='difficulty-switch' role='group' aria-label={labels.difficulty}>
         {DIFFICULTIES.map(option => (
           <button
@@ -43,11 +27,7 @@ const BoardControllers = ({
           </button>
         ))}
       </div>
-      <button
-        type='button'
-        className='reset-board-button'
-        onClick={onRestart}
-      >
+      <button type='button' className='reset-board-button' onClick={onRestart}>
         {labels.newGame}
       </button>
     </BoardControllersContainer>

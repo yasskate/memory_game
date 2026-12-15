@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import Board from './components/board/board'
 import BoardControllers from './components/board/boardControllers'
+import GameStats from './components/board/GameStats'
 import WinDialog from './components/winDialog/winDialog'
 import useGame from './hooks/useGame'
 import { translations, type Language } from './i18n/translations'
 import { AppContainer } from './styles/app'
+import { StatusLine } from './styles/gameControls'
 import { colors } from './styles/tokens'
 
 function App() {
@@ -13,16 +15,26 @@ function App() {
     cards,
     changeDifficulty,
     difficulty,
+    elapsedSeconds,
     isNewRecord,
     moves,
     restart,
     selectCard,
     status,
+    turnFeedback,
   } = useGame()
   const [language, setLanguage] = useState<Language>('es')
   const [isWinDialogDismissed, setWinDialogDismissed] = useState(false)
   const strings = translations[language]
   const bestForDifficulty = bestMoves[difficulty]
+  const matchedPairs = cards.filter(card => card.isMatched).length / 2
+  // The dialog announces the result when the game is won, so the status line stays empty then.
+  const statusMessage =
+    turnFeedback === 'initial' ? strings.intro
+    : turnFeedback === 'match' ? strings.matchMessage
+    : turnFeedback === 'mismatch' ? strings.mismatchMessage
+    : ''
+  const statusTone = turnFeedback === 'match' ? 'success' : turnFeedback === 'mismatch' ? 'danger' : 'hint'
 
   useEffect(() => {
     document.documentElement.lang = language
@@ -65,13 +77,8 @@ function App() {
       </header>
 
       <BoardControllers
-        moves={moves}
-        bestMoves={bestForDifficulty}
         difficulty={difficulty}
         labels={{
-          moves: strings.movesLabel,
-          best: strings.bestLabel,
-          noBest: strings.noBest,
           newGame: strings.newGame,
           difficulty: strings.difficultyLabel,
           difficulties: strings.difficulties,
@@ -79,6 +86,24 @@ function App() {
         onChangeDifficulty={changeDifficulty}
         onRestart={restart}
       />
+
+      <GameStats
+        moves={moves}
+        matchedPairs={matchedPairs}
+        totalPairs={cards.length / 2}
+        elapsedSeconds={elapsedSeconds}
+        bestMoves={bestForDifficulty}
+        labels={{
+          moves: strings.movesLabel,
+          pairs: strings.pairsLabel,
+          time: strings.timeLabel,
+          best: strings.bestLabel,
+          noBest: strings.noBest,
+        }}
+      />
+      <StatusLine role='status' $tone={statusTone}>
+        {statusMessage}
+      </StatusLine>
 
       <Board
         cards={cards}
