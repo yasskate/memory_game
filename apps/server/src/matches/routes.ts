@@ -64,11 +64,11 @@ export const registerMatchRoutes = (app: FastifyInstance, { identity, webOrigin,
       return reply.code(500).send({ error: 'internal-error' })
     })
 
-    /** The session's user id, or null after answering 401. Renewal cookies travel with the response. */
+    /** The session's user and session ids, or null after answering 401. Renewal cookies travel with the response. */
     const authenticate = async (request: FastifyRequest, reply: FastifyReply) => {
       const { headers, response } = await auth.api.getIdentity({ headers: toWebHeaders(request.headers), returnHeaders: true })
       copyHeaders(headers, reply)
-      if (response.identity) return response.identity.id
+      if (response.identity && response.sessionId) return { userId: response.identity.id, sessionId: response.sessionId }
       void reply.code(401).send({ error: 'unauthorized' })
       return null
     }
@@ -79,11 +79,11 @@ export const registerMatchRoutes = (app: FastifyInstance, { identity, webOrigin,
     }
 
     scope.post('/api/matches', async (request, reply) => {
-      const userId = await authenticate(request, reply)
-      if (userId === null) return reply
+      const caller = await authenticate(request, reply)
+      if (caller === null) return reply
       const body = createMatchRequestSchema.safeParse(request.body)
       if (!body.success) return invalid(reply, 'difficulty')
-      const result = await repository.create({ userId, difficulty: body.data.difficulty })
+      const result = await repository.create({ ...caller, difficulty: body.data.difficulty })
       if (!result.ok) {
         if (result.error === 'quota-exceeded') {
           return reply.code(409).send(matchErrorSchema.parse({ error: 'quota-exceeded', limit: result.limit }))
@@ -91,6 +91,8 @@ export const registerMatchRoutes = (app: FastifyInstance, { identity, webOrigin,
         return failure(reply, result)
       }
       const { ok: _ok, ...created } = result
+      // Lifecycle events carry the match id and the caller's id only: never the code or the url (ADR-0018).
+      request.log.info({ matchId: created.matchId, userId: caller.userId }, 'match.created')
       return reply.code(201).send(createMatchResponseSchema.parse(created))
     })
 
@@ -105,22 +107,24 @@ export const registerMatchRoutes = (app: FastifyInstance, { identity, webOrigin,
     })
 
     scope.post<{ Params: { code: string } }>('/api/matches/:code/cancel', async (request, reply) => {
-      const userId = await authenticate(request, reply)
-      if (userId === null) return reply
+      const caller = await authenticate(request, reply)
+      if (caller === null) return reply
       const params = matchCodeParamsSchema.safeParse(request.params)
       if (!params.success) return invalid(reply, 'code')
-      const result = await repository.cancel({ userId, code: params.data.code })
+      const result = await repository.cancel({ ...caller, code: params.data.code })
       if (!result.ok) return failure(reply, result)
+      if (result.changed) request.log.info({ matchId: result.matchId, userId: caller.userId }, 'match.cancelled')
       return reply.send(cancelMatchResponseSchema.parse({ status: 'cancelled' }))
     })
 
     scope.post<{ Params: { code: string } }>('/api/matches/:code/release', async (request, reply) => {
-      const userId = await authenticate(request, reply)
-      if (userId === null) return reply
+      const caller = await authenticate(request, reply)
+      if (caller === null) return reply
       const params = matchCodeParamsSchema.safeParse(request.params)
       if (!params.success) return invalid(reply, 'code')
-      const result = await repository.release({ userId, code: params.data.code })
+      const result = await repository.release({ ...caller, code: params.data.code })
       if (!result.ok) return failure(reply, result)
+      request.log.info({ matchId: result.matchId, userId: caller.userId }, 'reservation.released')
       return reply.send(releaseReservationResponseSchema.parse({ released: true }))
     })
   })

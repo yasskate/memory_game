@@ -67,6 +67,9 @@ const activityOf = async (who: Guest) =>
   (await database.pool.query('select last_active_at from "user" where id = $1', [who.id])).rows[0].last_active_at as Date
 const makeStale = (who: Guest) =>
   database.pool.query(`update "user" set last_active_at = now() - interval '30 days' where id = $1`, [who.id])
+const sessionOf = async (who: Guest) =>
+  (await database.pool.query('select id from session where user_id = $1', [who.id])).rows[0].id as string
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const error = (response: { json: () => unknown }) => httpErrorSchema.parse(response.json())
 
 describe('GET /api/features and the VERSUS_ENABLED switch', () => {
@@ -499,7 +502,7 @@ describe('invitation codes', () => {
     const ana = await guest(app, 'Ana')
     const taken = await createdCode(app, ana)
 
-    const created = await repository([taken, taken, 'FreshCode01']).create({ userId: ana.id, difficulty: 'easy' })
+    const created = await repository([taken, taken, 'FreshCode01']).create({ userId: ana.id, sessionId: await sessionOf(ana), difficulty: 'easy' })
 
     expect(created).toMatchObject({ ok: true, code: 'FreshCode01' })
     expect(await count('matches')).toBe(2)
@@ -516,7 +519,7 @@ describe('invitation codes', () => {
       generateCode: () => (attempts.push(taken), taken),
     })
 
-    await expect(stuck.create({ userId: ana.id, difficulty: 'easy' })).rejects.toBeInstanceOf(CodeCollisionError)
+    await expect(stuck.create({ userId: ana.id, sessionId: await sessionOf(ana), difficulty: 'easy' })).rejects.toBeInstanceOf(CodeCollisionError)
 
     expect(attempts.length).toBeGreaterThanOrEqual(3)
     expect(attempts.length).toBeLessThanOrEqual(10)
@@ -552,5 +555,106 @@ describe('logs (ADR-0018)', () => {
     expect(output).not.toContain(code)
     expect(output).not.toContain(url)
     expect(output).toContain('/api/matches/:code')
+    const events = lines.map(line => JSON.parse(line)).filter(entry => typeof entry.msg === 'string' && /^(match|reservation)\./.test(entry.msg))
+    const matchId = created.json().matchId
+    expect(events.map(entry => entry.msg)).toEqual(['match.created', 'reservation.released', 'match.cancelled'])
+    for (const entry of events) expect(entry).toMatchObject({ matchId })
+    for (const entry of events) expect(Object.keys(entry).join(' ')).not.toMatch(/cookie|token|code|url|header/i)
+  })
+})
+
+describe('authorization is re-checked inside the write (ADR-0019)', () => {
+  const repository = () => createMatchRepository({ db: database.db, webOrigin: WEB })
+
+  it('a session revoked after the identity was read cannot create, cancel or release', async () => {
+    const app = build()
+    const ana = await guest(app, 'Ana')
+    const bea = await guest(app, 'Bea')
+    const code = await createdCode(app, ana)
+    await reserve(code, bea)
+    const [anaSession, beaSession] = [await sessionOf(ana), await sessionOf(bea)]
+    await database.pool.query('delete from session')
+    const repo = repository()
+
+    expect(await repo.create({ userId: ana.id, sessionId: anaSession, difficulty: 'easy' })).toEqual({ ok: false, error: 'unauthorized' })
+    expect(await repo.cancel({ userId: ana.id, sessionId: anaSession, code })).toEqual({ ok: false, error: 'unauthorized' })
+    expect(await repo.release({ userId: bea.id, sessionId: beaSession, code })).toEqual({ ok: false, error: 'unauthorized' })
+
+    expect(await count('matches')).toBe(1)
+    expect((await matchRow(code)).status).toBe('waiting')
+    expect(await count('match_players')).toBe(2)
+  })
+
+  it('an expired session is not authorization either', async () => {
+    const app = build()
+    const ana = await guest(app, 'Ana')
+    await database.pool.query(`update session set expires_at = now() - interval '1 second'`)
+    expect(await repository().create({ userId: ana.id, sessionId: await sessionOf(ana), difficulty: 'easy' })).toEqual({
+      ok: false,
+      error: 'unauthorized',
+    })
+    expect(await count('matches')).toBe(0)
+  })
+
+  it('a sign-out that commits while the write waits for the session lock wins', async () => {
+    const app = build()
+    const ana = await guest(app, 'Ana')
+    const sessionId = await sessionOf(ana)
+    const holder = await database.pool.connect()
+    try {
+      await holder.query('begin')
+      await holder.query('select 1 from session where id = $1 for update', [sessionId])
+      const pending = repository().create({ userId: ana.id, sessionId, difficulty: 'easy' })
+      await sleep(200)
+      await holder.query('delete from session where id = $1', [sessionId])
+      await holder.query('commit')
+
+      expect(await pending).toEqual({ ok: false, error: 'unauthorized' })
+      expect(await count('matches')).toBe(0)
+    } finally {
+      holder.release()
+    }
+  })
+
+  it('answers 401 over HTTP when the session is gone before the request', async () => {
+    const app = build()
+    const ana = await guest(app, 'Ana')
+    await database.pool.query('delete from session')
+    const response = await create(app, ana)
+    expect(response.statusCode).toBe(401)
+    expect(await count('matches')).toBe(0)
+  })
+})
+
+describe('expiry is judged after the locks are taken', () => {
+  it('a cancel and a release that waited across the deadline see the challenge as expired', async () => {
+    const app = build()
+    const ana = await guest(app, 'Ana')
+    const bea = await guest(app, 'Bea')
+    const forCancel = await createdCode(app, ana)
+    const forRelease = await createdCode(app, ana)
+    await reserve(forRelease, bea)
+    await database.pool.query(
+      `update matches set expires_at = clock_timestamp() + interval '1200 milliseconds' where code in ($1, $2)`,
+      [forCancel, forRelease],
+    )
+    const holder = await database.pool.connect()
+    try {
+      await holder.query('begin')
+      await holder.query('select 1 from matches where code in ($1, $2) for update', [forCancel, forRelease])
+      const cancelling = cancel(app, forCancel, ana)
+      const releasing = release(app, forRelease, bea)
+      await sleep(1800)
+      await holder.query('commit')
+
+      const [cancelled, released] = await Promise.all([cancelling, releasing])
+      expect(cancelled.statusCode).toBe(410)
+      expect(error(cancelled)).toEqual({ error: 'expired' })
+      expect(released.statusCode).toBe(410)
+      expect((await matchRow(forCancel)).status).toBe('expired')
+      expect(await count('match_players')).toBe(3)
+    } finally {
+      holder.release()
+    }
   })
 })

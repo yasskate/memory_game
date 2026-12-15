@@ -110,7 +110,7 @@ export const guestIdentity = ({ reserveSlot }: { reserveSlot?: ReserveGuestSlot 
     // so a session that expired while waiting for the row lock is never renewed or returned. A database error
     // is thrown (the route answers null without touching the cookie).
     getIdentity: createAuthEndpoint('/guests/session', { method: 'GET' }, async ctx => {
-      if (!(await readToken(ctx))) return ctx.json({ identity: null })
+      if (!(await readToken(ctx))) return ctx.json({ identity: null, sessionId: null })
       const current = await readSession(ctx)
       let renewed: Session | null = null
       if (current && isRenewalDue(ctx, current.session.expiresAt)) {
@@ -120,15 +120,15 @@ export const guestIdentity = ({ reserveSlot }: { reserveSlot?: ReserveGuestSlot 
           if (!isAPIError(error)) throw error
           // Expired or revoked while waiting: same as any expired session.
           await deleteSessionCookie(ctx)
-          return ctx.json({ identity: null })
+          return ctx.json({ identity: null, sessionId: null })
         }
       }
       if (!current) {
         await deleteSessionCookie(ctx)
-        return ctx.json({ identity: null })
+        return ctx.json({ identity: null, sessionId: null })
       }
       if (renewed) await setSessionCookie(ctx, { session: renewed, user: current.user })
-      return ctx.json({ identity: toPublicIdentity(current.user) })
+      return ctx.json({ identity: toPublicIdentity(current.user), sessionId: current.session.id })
     }),
 
     createGuest: createAuthEndpoint('/guests/create', { method: 'POST', body: createGuestBody }, async ctx => {

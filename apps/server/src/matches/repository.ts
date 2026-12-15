@@ -7,8 +7,9 @@ import { CHALLENGE_CREATION_LIMIT } from '../limits/definitions'
 import type { Limiter } from '../limits/limiter'
 import { generateInviteCode } from './code'
 
-// Challenge writes. Lock order (see cleanup/deleteGuest.ts): the caller's `user` row first, through
-// touchUserActivity, then the `matches` row, then `match_players`. The user row lock also serializes one
+// Challenge writes. Lock order (see cleanup/deleteGuest.ts): the caller's `session` row (re-checked here, so a
+// sign-out or revocation that committed after the route read the identity wins, ADR-0019), then the `user` row
+// through touchUserActivity, then the `matches` row, then `match_players`. The user row lock also serializes one
 // identity's own writes, which is what makes the quotas safe under concurrency. Every write bumps the activity.
 // A challenge expires lazily: anything past `expires_at` is treated (and marked) as expired when it is read or
 // written, so the daily cleanup is not what ends it.
@@ -43,26 +44,44 @@ export interface MatchRepositoryOptions {
 }
 
 export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = generateInviteCode }: MatchRepositoryOptions) => {
+  /**
+   * First step of every write: the request's session must still exist and be unexpired (row lock, so a concurrent
+   * sign-out waits or has already won), then the user row is locked and bumped. False means answer 401, no change.
+   */
+  const authorize = async (tx: Tx, userId: string, sessionId: string) => {
+    const { rows } = await tx.execute(
+      sql`select 1 from session where id = ${sessionId} and user_id = ${userId} and expires_at > clock_timestamp() for update`,
+    )
+    return rows.length > 0 && (await touchUserActivity(tx, userId))
+  }
+
+  /** One reading of the clock after the locks are held: `now()` is fixed at transaction start, before any wait. */
+  const clock = async (tx: Tx) =>
+    new Date((await tx.execute<{ at: Date | string }>(sql`select clock_timestamp() as at`)).rows[0]!.at)
+
   const count = async (tx: Tx, query: ReturnType<typeof sql>) => Number((await tx.execute<{ n: string }>(query)).rows[0]?.n ?? 0)
 
   /** Marks the identity's overdue waiting challenges expired, so they stop counting and showing as open. */
-  const expireOverdueOf = (tx: Tx, userId: string) =>
-    tx.execute(sql`update matches set status = 'expired' where created_by = ${userId} and status = 'waiting' and expires_at <= now()`)
+  const expireOverdueOf = (tx: Tx, userId: string, at: Date) =>
+    tx.execute(sql`update matches set status = 'expired' where created_by = ${userId} and status = 'waiting' and expires_at <= ${at}`)
 
   const create = async ({
     userId,
+    sessionId,
     difficulty,
   }: {
     userId: string
+    sessionId: string
     difficulty: Difficulty
   }): Promise<({ ok: true } & CreateMatchResponse) | CreateFailure> =>
     db.transaction(async tx => {
-      if (!(await touchUserActivity(tx, userId))) return { ok: false, error: 'unauthorized' } as const
-      await expireOverdueOf(tx, userId)
+      if (!(await authorize(tx, userId, sessionId))) return { ok: false, error: 'unauthorized' } as const
+      const at = await clock(tx)
+      await expireOverdueOf(tx, userId, at)
 
       const open = await count(
         tx,
-        sql`select count(*) as n from matches where created_by = ${userId} and mode = 'versus' and status = 'waiting' and expires_at > now()`,
+        sql`select count(*) as n from matches where created_by = ${userId} and mode = 'versus' and status = 'waiting' and expires_at > ${at}`,
       )
       if (open >= LIMITS.openChallenges) {
         return { ok: false, error: 'quota-exceeded', limit: { kind: 'open-challenges', max: LIMITS.openChallenges } } as const
@@ -71,7 +90,7 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
       const active = await count(
         tx,
         sql`select count(*) as n from match_players p join matches m on m.id = p.match_id
-            where p.user_id = ${userId} and (m.status = 'playing' or (m.status = 'waiting' and m.expires_at > now() and p.seat = 1))`,
+            where p.user_id = ${userId} and (m.status = 'playing' or (m.status = 'waiting' and m.expires_at > ${at} and p.seat = 1))`,
       )
       if (active >= LIMITS.activeMatches) {
         return { ok: false, error: 'quota-exceeded', limit: { kind: 'active-matches', max: LIMITS.activeMatches } } as const
@@ -89,7 +108,8 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
             status: 'waiting',
             code,
             createdBy: userId,
-            expiresAt: sql`now() + make_interval(secs => ${INVITE_TTL_MS / 1000})`,
+            createdAt: at,
+            expiresAt: new Date(at.getTime() + INVITE_TTL_MS),
           })
           .onConflictDoNothing({ target: matches.code })
           .returning({ id: matches.id, expiresAt: matches.expiresAt })
@@ -146,11 +166,12 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
   /** Locks the match by code after the caller's user row. Expires an overdue waiting match as it goes. */
   const lockMatch = async (tx: Tx, code: string) => {
     const [match] = await tx
-      .select({ id: matches.id, status: matches.status, createdBy: matches.createdBy, cancelReason: matches.cancelReason, overdue: sql<boolean>`${matches.expiresAt} <= now()` })
+      .select({ id: matches.id, status: matches.status, createdBy: matches.createdBy, cancelReason: matches.cancelReason, expiresAt: matches.expiresAt })
       .from(matches)
       .where(and(eq(matches.code, code), eq(matches.mode, 'versus')))
       .for('update')
-    if (match?.status === 'waiting' && match.overdue) {
+    // Judged after the wait for the lock, on a fresh reading of the clock.
+    if (match?.status === 'waiting' && match.expiresAt && match.expiresAt <= (await clock(tx))) {
       await tx.update(matches).set({ status: 'expired' }).where(eq(matches.id, match.id))
       return { ...match, status: 'expired' as const }
     }
@@ -163,24 +184,24 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
   })
 
   /** Creator only, while waiting. Cancelling again is a success; a stranger sees the same `not-found` as an unknown code. */
-  const cancel = async ({ userId, code }: { userId: string; code: string }): Promise<{ ok: true } | MatchFailure> =>
+  const cancel = async ({ userId, sessionId, code }: { userId: string; sessionId: string; code: string }): Promise<{ ok: true; matchId: string; changed: boolean } | MatchFailure> =>
     db.transaction(async tx => {
-      if (!(await touchUserActivity(tx, userId))) return { ok: false, error: 'unauthorized' } as const
+      if (!(await authorize(tx, userId, sessionId))) return { ok: false, error: 'unauthorized' } as const
       const match = await lockMatch(tx, code)
       if (!match || match.createdBy !== userId) return { ok: false, error: 'not-found' } as const
-      if (match.status === 'cancelled' && match.cancelReason === 'creator-cancelled') return { ok: true } as const
+      if (match.status === 'cancelled' && match.cancelReason === 'creator-cancelled') return { ok: true, matchId: match.id, changed: false } as const
       if (match.status !== 'waiting') return stateFailure(match.status)
       await tx
         .update(matches)
         .set({ status: 'cancelled', cancelReason: 'creator-cancelled', finishedAt: sql`now()` })
         .where(eq(matches.id, match.id))
-      return { ok: true } as const
+      return { ok: true, matchId: match.id, changed: true } as const
     })
 
   /** The challenger gives up a reserved seat while the match is waiting. Anyone else sees `not-found`. */
-  const release = async ({ userId, code }: { userId: string; code: string }): Promise<{ ok: true } | MatchFailure> =>
+  const release = async ({ userId, sessionId, code }: { userId: string; sessionId: string; code: string }): Promise<{ ok: true; matchId: string } | MatchFailure> =>
     db.transaction(async tx => {
-      if (!(await touchUserActivity(tx, userId))) return { ok: false, error: 'unauthorized' } as const
+      if (!(await authorize(tx, userId, sessionId))) return { ok: false, error: 'unauthorized' } as const
       const match = await lockMatch(tx, code)
       if (!match) return { ok: false, error: 'not-found' } as const
       const [seat] = await tx
@@ -191,7 +212,7 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
       if (!seat) return { ok: false, error: 'not-found' } as const
       if (match.status !== 'waiting') return stateFailure(match.status)
       await tx.delete(matchPlayers).where(and(eq(matchPlayers.matchId, match.id), eq(matchPlayers.seat, 1)))
-      return { ok: true } as const
+      return { ok: true, matchId: match.id } as const
     })
 
   return { create, preview, cancel, release }
