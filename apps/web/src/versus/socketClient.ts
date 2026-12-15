@@ -17,6 +17,8 @@ export interface VersusSocket {
    * buffered, when the transport is not writable (`connected` can stay true until the ping expires), so
    * a stale command can not replay after a reconnection; the timeout also unregisters the ack callback.
    */
+  /** Packets Socket.IO flushes on reconnect: the hook empties it on every `disconnect`. */
+  readonly sendBuffer: unknown[]
   readonly volatile: {
     timeout(ms: number): {
       emit(event: string, payload: unknown, callback: (error: Error | null, result?: unknown) => void): unknown

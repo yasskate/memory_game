@@ -6,6 +6,8 @@ type Listener = (...args: unknown[]) => void
 export class FakeSocket implements VersusSocket {
   connected = false
   connectCalls = 0
+  /** socket.io-client keeps packets here while it is not connected and flushes them on reconnect. */
+  sendBuffer: unknown[] = []
   disconnectCalls = 0
   /** The ping expired but the client has not noticed yet: `connected` is still true, packets go nowhere. */
   transportWritable = true

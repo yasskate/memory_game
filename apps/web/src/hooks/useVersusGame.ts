@@ -51,7 +51,10 @@ export type VersusFailure =
   /** Joining a room failed `JOIN_ATTEMPTS` times; the cause is the last ack error. */
   | { kind: 'join-failed'; error: string }
 
-/** A command the client refused to send (nothing was emitted) or that got no usable answer. */
+/**
+ * A command the client refused to send or that got no usable answer. `disconnected` and `timeout` are
+ * ambiguous: the server may have applied the command. Callers reconcile from the next authoritative `room:state`.
+ */
 export type LocalCommandError = 'disconnected' | 'no-room' | 'pending' | 'timeout' | 'invalid'
 export type LocalFailure = { ok: false; error: LocalCommandError }
 
@@ -89,6 +92,10 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   const joinRef = useRef<JoinState | null>(null)
   const pendingFlipRef = useRef<number | null>(null)
   const tokenRef = useRef(0)
+  /** Token of the flip awaiting its ack; independent of the other commands. */
+  const flipTokenRef = useRef<number | null>(null)
+  /** The room the player asked to join, kept until `leave`, a new `join` or unmount, so a reconnection can recover it. */
+  const joinTargetRef = useRef<string | null>(null)
   const stoppedRef = useRef(false)
   const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
   /** Every command awaiting its ack; each entry settles its promise. */
@@ -119,7 +126,8 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
           if (settled) return
           settled = true
           opsRef.current.delete(settle)
-          if (flipIndex !== undefined && tokenRef.current === token) {
+          if (flipIndex !== undefined && flipTokenRef.current === token) {
+            flipTokenRef.current = null
             pendingFlipRef.current = null
             setPendingFlip(null)
           }
@@ -127,6 +135,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
         }
         opsRef.current.add(settle)
         if (flipIndex !== undefined) {
+          flipTokenRef.current = token
           pendingFlipRef.current = flipIndex
           setPendingFlip(flipIndex)
         }
@@ -222,11 +231,15 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       // A reconnection rebuilds from `room:state`: join again (the successor once accepted). Nothing else is replayed.
       joinRef.current = null
       const current = roomRef.current
-      const target = successorRef.current?.code ?? (current && !TERMINAL_PHASES.includes(current.phase) ? current.code : null)
+      const target =
+        successorRef.current?.code ??
+        (current ? (TERMINAL_PHASES.includes(current.phase) ? null : current.code) : joinTargetRef.current)
       if (target) ensureJoined(target)
     }
 
     const onDisconnect = () => {
+      // Before any reconnection: nothing Socket.IO buffered may reach the new connection.
+      socket.sendBuffer.length = 0
       setConnection('disconnected')
       settleAll()
     }
@@ -298,7 +311,9 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
       joinRef.current = null
+      joinTargetRef.current = null
       settleAll()
+      socket.sendBuffer.length = 0
       socket.disconnect()
     }
   }, [socket, send, settleAll])
@@ -308,10 +323,16 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     return current ? run(current.matchId) : Promise.resolve({ ok: false, error: 'no-room' })
   }
 
-  const join = (code: string) => send('room:join', { code }, joinAckSchema, COMMAND_ACK_TIMEOUT_MS)
+  const join = (code: string) => {
+    joinTargetRef.current = code
+    return send('room:join', { code }, joinAckSchema, COMMAND_ACK_TIMEOUT_MS)
+  }
   const flip = (cardIndex: number) =>
     withRoom(matchId => send('card:flip', { matchId, cardIndex }, flipAckSchema, FLIP_ACK_TIMEOUT_MS, cardIndex))
-  const leave = () => withRoom(matchId => send('room:leave', { matchId }, leaveAckSchema, COMMAND_ACK_TIMEOUT_MS))
+  const leave = () => {
+    joinTargetRef.current = null
+    return withRoom(matchId => send('room:leave', { matchId }, leaveAckSchema, COMMAND_ACK_TIMEOUT_MS))
+  }
   const requestRematch = () => withRoom(matchId => send('rematch:request', { matchId }, rematchAckSchema, COMMAND_ACK_TIMEOUT_MS))
   const respondRematch = (offerId: string, accept: boolean) =>
     withRoom(matchId => send('rematch:respond', { matchId, offerId, accept }, rematchAckSchema, COMMAND_ACK_TIMEOUT_MS))

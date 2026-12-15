@@ -1,6 +1,7 @@
 import { FLIP_ACK_TIMEOUT_MS, VERSION_RETRY_INTERVAL_MS, VERSION_RETRY_MAX_MS, type RoomView } from '@memory-game/game'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createVersusSocket } from '../versus/socketClient'
 import { FakeSocket } from '../test/fakeSocket'
 import { useVersusGame } from './useVersusGame'
 
@@ -461,6 +462,106 @@ describe('useVersusGame', () => {
       expect(result.current.room?.turn).toBe(1)
       act(() => socket.serverEmit('room:state', view({ version: 3, serverNow: new Date(NOW + 9000).toISOString() })))
       expect(result.current.clockSkewMs).toBe(7000)
+    })
+  })
+  describe('review round 2', () => {
+    it('empties the send buffer on disconnect, before any reconnection can flush it', () => {
+      const { socket } = connected()
+      socket.sendBuffer.push({ type: 2, data: ['card:flip'] })
+      act(() => socket.drop())
+      expect(socket.sendBuffer).toHaveLength(0)
+    })
+
+    it('empties the buffer of the real socket.io-client Socket on disconnect', () => {
+      const real = createVersusSocket({ baseUrl: 'http://localhost:1' }) as unknown as {
+        sendBuffer: unknown[]
+        connect: () => unknown
+        onclose: (reason: string) => void
+        connected: boolean
+        off: (...args: unknown[]) => unknown
+      }
+      vi.spyOn(real, 'connect').mockReturnValue(real) // no network in the test
+      const { unmount } = renderHook(() => useVersusGame({ socket: real as never }))
+      real.sendBuffer.push({ type: 2, data: ['card:flip', {}] })
+      act(() => real.onclose('transport close'))
+      expect(real.sendBuffer).toHaveLength(0)
+      unmount()
+    })
+
+    it('a flip overlapping another command still clears its pending state on ack', async () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', view()))
+      act(() => {
+        void result.current.flip(3)
+        void result.current.leave()
+      })
+      await act(async () => socket.emitsOf('card:flip')[0].ack?.({ ok: true }))
+      expect(result.current.pendingFlip).toBeNull()
+      act(() => {
+        void result.current.flip(4)
+      })
+      expect(result.current.pendingFlip).toBe(4)
+    })
+
+    it('a flip overlapping another command clears on timeout and on disconnect', async () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', view()))
+      act(() => {
+        void result.current.flip(3)
+        void result.current.join('aB3dE6gH9k')
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(FLIP_ACK_TIMEOUT_MS)
+      })
+      expect(result.current.pendingFlip).toBeNull()
+      act(() => {
+        void result.current.flip(5)
+        void result.current.requestRematch()
+      })
+      expect(result.current.pendingFlip).toBe(5)
+      await act(async () => socket.drop())
+      expect(result.current.pendingFlip).toBeNull()
+    })
+
+    it('rejoins a join that was dropped while disconnected', async () => {
+      const { socket, result } = setup()
+      let outcome: unknown
+      await act(async () => {
+        outcome = await result.current.join('aB3dE6gH9k')
+      })
+      expect(outcome).toEqual({ ok: false, error: 'disconnected' })
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join').map(e => e.payload)).toEqual([{ code: 'aB3dE6gH9k' }])
+    })
+
+    it('rejoins an applied join whose first room:state was lost', async () => {
+      const { socket, result } = connected()
+      act(() => {
+        void result.current.join('aB3dE6gH9k')
+      })
+      await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: true, seat: 1 }))
+      act(() => socket.drop())
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join').map(e => e.payload)).toEqual([{ code: 'aB3dE6gH9k' }, { code: 'aB3dE6gH9k' }])
+    })
+
+    it('forgets the join target on leave and replaces it on a new join', async () => {
+      const { socket, result } = connected()
+      act(() => {
+        void result.current.join('aB3dE6gH9k')
+      })
+      await act(async () => {
+        await result.current.leave()
+      })
+      act(() => socket.drop())
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join')).toHaveLength(1)
+      act(() => {
+        void result.current.join('zY9xW8vU7t')
+      })
+      act(() => socket.drop())
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join').map(e => e.payload).at(-1)).toEqual({ code: 'zY9xW8vU7t' })
     })
   })
 })
