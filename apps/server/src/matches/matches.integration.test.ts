@@ -71,9 +71,10 @@ const sessionOf = async (who: Guest) =>
   (await database.pool.query('select id from session where user_id = $1', [who.id])).rows[0].id as string
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-/** Bounded polling: resolves when `check` holds, fails the test (never hangs) when it does not within 5 s. */
+/** Bounded polling: resolves when `check` holds, fails with its own error well before the test timeout otherwise. */
+const BARRIER_TIMEOUT_MS = 3000
 const until = async (what: string, check: () => Promise<boolean>) => {
-  for (let waited = 0; waited < 5000; waited += 20) {
+  for (let waited = 0; waited < BARRIER_TIMEOUT_MS; waited += 20) {
     if (await check()) return
     await sleep(20)
   }
@@ -97,7 +98,19 @@ const startHolder = async () => {
   const client = await database.pool.connect()
   await client.query('begin')
   const pid = (await client.query('select pg_backend_pid() as pid')).rows[0].pid as number
-  return { client, pid }
+  const tracked: Promise<unknown>[] = []
+  return {
+    client,
+    pid,
+    /** Registers a request that waits on the holder, so `close` can settle it. */
+    track: <T>(request: Promise<T>) => (tracked.push(request), request),
+    /** Always call in `finally`: rolls back whatever is still open (so no lock outlives a failed barrier), then settles the requests. */
+    close: async () => {
+      await client.query('rollback').catch(() => undefined)
+      client.release()
+      await Promise.allSettled(tracked)
+    },
+  }
 }
 const error = (response: { json: () => unknown }) => httpErrorSchema.parse(response.json())
 
@@ -632,7 +645,7 @@ describe('authorization is re-checked inside the write (ADR-0019)', () => {
     const holder = await startHolder()
     try {
       await holder.client.query('select 1 from session where id = $1 for update', [sessionId])
-      const pending = repository().create({ userId: ana.id, sessionId, difficulty: 'easy' })
+      const pending = holder.track(repository().create({ userId: ana.id, sessionId, difficulty: 'easy' }))
       await waitUntilBlockedBy(holder.pid)
       await holder.client.query('delete from session where id = $1', [sessionId])
       await holder.client.query('commit')
@@ -640,7 +653,7 @@ describe('authorization is re-checked inside the write (ADR-0019)', () => {
       expect(await pending).toEqual({ ok: false, error: 'unauthorized' })
       expect(await count('matches')).toBe(0)
     } finally {
-      holder.client.release()
+      await holder.close()
     }
   })
 
@@ -655,7 +668,7 @@ describe('authorization is re-checked inside the write (ADR-0019)', () => {
     const holder = await startHolder()
     try {
       await holder.client.query('select 1 from session where id = $1 for update', [sessionId])
-      const pending = repository().create({ userId: ana.id, sessionId, difficulty: 'easy' })
+      const pending = holder.track(repository().create({ userId: ana.id, sessionId, difficulty: 'easy' }))
       await waitUntilBlockedBy(holder.pid)
       await waitUntilPast(rows[0].expires_at.toISOString())
       await holder.client.query('commit')
@@ -663,7 +676,7 @@ describe('authorization is re-checked inside the write (ADR-0019)', () => {
       expect(await pending).toEqual({ ok: false, error: 'unauthorized' })
       expect(await count('matches')).toBe(0)
     } finally {
-      holder.client.release()
+      await holder.close()
     }
   })
 
@@ -692,8 +705,8 @@ describe('expiry is judged after the locks are taken', () => {
     const holder = await startHolder()
     try {
       await holder.client.query('select 1 from matches where code in ($1, $2) for update', [forCancel, forRelease])
-      const cancelling = cancel(app, forCancel, ana)
-      const releasing = release(app, forRelease, bea)
+      const cancelling = holder.track(cancel(app, forCancel, ana))
+      const releasing = holder.track(release(app, forRelease, bea))
       await waitUntilBlockedBy(holder.pid, 2)
       await waitUntilPast((await matchRow(forCancel)).expires_at.toISOString())
       await holder.client.query('commit')
@@ -705,7 +718,7 @@ describe('expiry is judged after the locks are taken', () => {
       expect((await matchRow(forCancel)).status).toBe('expired')
       expect(await count('match_players')).toBe(3)
     } finally {
-      holder.client.release()
+      await holder.close()
     }
   })
 
@@ -725,7 +738,7 @@ describe('expiry is judged after the locks are taken', () => {
     const holder = await startHolder()
     try {
       await holder.client.query('select 1 from matches where code = $1 for update', [overdue])
-      const creating = create(app, ana)
+      const creating = holder.track(create(app, ana))
       await waitUntilBlockedBy(holder.pid)
       await waitUntilPast(rows[0].expires_at.toISOString())
       await holder.client.query('commit')
@@ -733,7 +746,7 @@ describe('expiry is judged after the locks are taken', () => {
       // Open now: the two long-lived challenges; the one that expired during the wait no longer counts.
       expect((await creating).statusCode).toBe(201)
     } finally {
-      holder.client.release()
+      await holder.close()
     }
   })
 })
