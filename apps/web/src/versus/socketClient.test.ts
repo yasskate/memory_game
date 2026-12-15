@@ -14,6 +14,7 @@ describe('createVersusSocket', () => {
     expect(options.auth).toEqual({ protocolVersion: PROTOCOL_VERSION, cardFaceIds: [...CARD_FACE_IDS] })
     expect(options.transports).toEqual(['websocket', 'polling'])
     expect(options.reconnection).toBe(true)
+    expect(options.tryAllTransports).toBe(true)
     // The hook decides when to connect.
     expect(options.autoConnect).toBe(false)
   })

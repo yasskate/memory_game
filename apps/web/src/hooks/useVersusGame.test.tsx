@@ -347,4 +347,120 @@ describe('useVersusGame', () => {
     act(() => vi.advanceTimersByTime(VERSION_RETRY_MAX_MS))
     expect(socket.connectCalls).toBe(calls)
   })
+  describe('review round 1', () => {
+    const next = { matchId: B, code: 'zY9xW8vU7t' }
+    const finishedWithSuccessor = (version = 9) =>
+      view({ phase: 'finished', rematch: { state: 'accepted', next }, version })
+
+    it('sends every command volatile, so a ping-expired transport drops it instead of replaying it later', async () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', view()))
+      socket.transportWritable = false // ping expired, `connected` still true
+      let outcome: unknown
+      act(() => {
+        void result.current.flip(3).then(r => (outcome = r))
+      })
+      expect(socket.emitted).toHaveLength(0)
+      expect(socket.dropped.map(d => d.event)).toEqual(['card:flip'])
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(FLIP_ACK_TIMEOUT_MS)
+      })
+      expect(outcome).toEqual({ ok: false, error: 'timeout' })
+      expect(result.current.pendingFlip).toBeNull()
+      // The connection comes back: the dropped flip is not replayed.
+      socket.transportWritable = true
+      act(() => socket.drop())
+      act(() => socket.open())
+      expect(socket.emitted.filter(e => e.event === 'card:flip')).toHaveLength(0)
+      expect(socket.emitted.every(e => e.volatile)).toBe(true)
+    })
+
+    it('settles an awaited flip with disconnected when the connection drops', async () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', view()))
+      let outcome: unknown
+      act(() => {
+        void result.current.flip(3).then(r => (outcome = r))
+      })
+      await act(async () => socket.drop())
+      expect(outcome).toEqual({ ok: false, error: 'disconnected' })
+      expect(result.current.pendingFlip).toBeNull()
+    })
+
+    it('settles every in-flight command on unmount', async () => {
+      const { socket, result, unmount } = connected()
+      act(() => socket.serverEmit('room:state', view()))
+      const outcomes: unknown[] = []
+      act(() => {
+        void result.current.flip(1).then(r => outcomes.push(r))
+        void result.current.leave().then(r => outcomes.push(r))
+        void result.current.join('aB3dE6gH9k').then(r => outcomes.push(r))
+      })
+      unmount()
+      await act(async () => {})
+      expect(outcomes).toEqual(Array(3).fill({ ok: false, error: 'disconnected' }))
+      await act(async () => socket.emitted[0].ack?.({ ok: true })) // a late ack changes nothing
+      expect(outcomes).toHaveLength(3)
+    })
+
+    it('settles in-flight commands when the socket is replaced', async () => {
+      const first = new FakeSocket()
+      const second = new FakeSocket()
+      const hook = renderHook(({ socket }) => useVersusGame({ socket }), { initialProps: { socket: first } })
+      act(() => first.open())
+      let outcome: unknown
+      act(() => {
+        void hook.result.current.join('aB3dE6gH9k').then(r => (outcome = r))
+      })
+      hook.rerender({ socket: second })
+      await act(async () => {})
+      expect(outcome).toEqual({ ok: false, error: 'disconnected' })
+      expect(first.listenerCount()).toBe(0)
+      expect(second.connectCalls).toBe(1)
+    })
+
+    it('retries a failed successor join, bounded, then exposes a recoverable error', async () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', finishedWithSuccessor()))
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        expect(socket.emitsOf('room:join')).toHaveLength(attempt)
+        await act(async () => socket.emitsOf('room:join')[attempt - 1].ack?.({ ok: false, error: 'not-found' }))
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000)
+        })
+      }
+      expect(socket.emitsOf('room:join')).toHaveLength(3)
+      expect(result.current.error).toEqual({ kind: 'join-failed', error: 'not-found' })
+    })
+
+    it('a successor join that succeeds is not repeated, and a reconnection rejoins the successor', async () => {
+      const { socket } = connected()
+      act(() => socket.serverEmit('room:state', finishedWithSuccessor()))
+      await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: true, seat: 0 }))
+      act(() => socket.serverEmit('room:state', finishedWithSuccessor(10)))
+      expect(socket.emitsOf('room:join')).toHaveLength(1)
+      act(() => socket.drop())
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join').map(e => e.payload)).toEqual([{ code: next.code }, { code: next.code }])
+    })
+
+    it('an interrupted successor join is redone after reconnecting, to the successor', async () => {
+      const { socket } = connected()
+      act(() => socket.serverEmit('room:state', finishedWithSuccessor()))
+      await act(async () => socket.drop())
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join').map(e => e.payload)).toEqual([{ code: next.code }, { code: next.code }])
+    })
+
+    it('refreshes the clock skew from an equal-version snapshot, but not from a stale one', () => {
+      const { socket, result } = connected()
+      act(() => socket.serverEmit('room:state', view({ version: 4, turn: 1 })))
+      expect(result.current.clockSkewMs).toBe(0)
+      act(() => socket.serverEmit('room:state', view({ version: 4, turn: 0, serverNow: new Date(NOW + 7000).toISOString() })))
+      expect(result.current.clockSkewMs).toBe(7000)
+      expect(result.current.room?.turn).toBe(1)
+      act(() => socket.serverEmit('room:state', view({ version: 3, serverNow: new Date(NOW + 9000).toISOString() })))
+      expect(result.current.clockSkewMs).toBe(7000)
+    })
+  })
 })

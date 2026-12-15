@@ -7,7 +7,12 @@ export class FakeSocket implements VersusSocket {
   connected = false
   connectCalls = 0
   disconnectCalls = 0
-  readonly emitted: { event: string; payload: unknown; ack?: (result: unknown) => void }[] = []
+  /** The ping expired but the client has not noticed yet: `connected` is still true, packets go nowhere. */
+  transportWritable = true
+  /** Commands that reached the transport. All of them must be volatile and carry an ack timeout. */
+  readonly emitted: { event: string; payload: unknown; volatile: boolean; ack?: (result: unknown) => void }[] = []
+  /** Commands dropped because the transport was not writable. */
+  readonly dropped: { event: string; payload: unknown }[] = []
   private readonly listeners = new Map<string, Set<Listener>>()
 
   on(event: string, listener: Listener) {
@@ -22,9 +27,29 @@ export class FakeSocket implements VersusSocket {
     return this
   }
 
-  emit(event: string, payload: unknown, ack?: (result: unknown) => void) {
-    this.emitted.push({ event, payload, ack })
-    return this
+  /** `socket.volatile.timeout(ms).emit(...)`: dropped, never buffered, when the transport is not writable. */
+  get volatile() {
+    return {
+      timeout: (ms: number) => ({
+        emit: (event: string, payload: unknown, callback: (error: Error | null, result?: unknown) => void) => {
+          let answered = false
+          const timer = setTimeout(() => {
+            if (answered) return
+            answered = true
+            callback(new Error('operation has timed out'))
+          }, ms)
+          const ack = (result: unknown) => {
+            if (answered) return
+            answered = true
+            clearTimeout(timer)
+            callback(null, result)
+          }
+          if (this.transportWritable) this.emitted.push({ event, payload, volatile: true, ack })
+          else this.dropped.push({ event, payload })
+          return this
+        },
+      }),
+    }
   }
 
   connect() {

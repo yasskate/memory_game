@@ -12,8 +12,16 @@ export interface VersusSocket {
   on(event: string, listener: (...args: any[]) => void): unknown
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   off(event: string, listener: (...args: any[]) => void): unknown
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  emit(event: string, ...args: any[]): unknown
+  /**
+   * Game commands are sent with `volatile.timeout(ms).emit(...)`: a volatile packet is dropped, never
+   * buffered, when the transport is not writable (`connected` can stay true until the ping expires), so
+   * a stale command can not replay after a reconnection; the timeout also unregisters the ack callback.
+   */
+  readonly volatile: {
+    timeout(ms: number): {
+      emit(event: string, payload: unknown, callback: (error: Error | null, result?: unknown) => void): unknown
+    }
+  }
   connect(): unknown
   disconnect(): unknown
 }
@@ -42,6 +50,8 @@ export function createVersusSocket({ baseUrl, cardFaceIds = CARD_FACE_IDS, io = 
     auth,
     transports: ['websocket', 'polling'],
     reconnection: true,
+    // Without this, polling is never tried after a WebSocket that failed to open.
+    tryAllTransports: true,
   })
 }
 
