@@ -1,6 +1,6 @@
 import styled from 'styled-components'
 import { primaryButton, secondaryButton } from './controls'
-import { colors, radii, shadows, typography } from './tokens'
+import { colors, radii, shadows, spacing, typography } from './tokens'
 
 export const WinDialogContainer = styled.dialog`
   width: min(calc(100% - 2rem), 26rem);
@@ -30,14 +30,14 @@ export const WinDialogContainer = styled.dialog`
 
   .win-difficulty {
     color: ${colors.accent};
-    font-size: 0.75rem;
+    font-size: ${typography.size.label};
     font-weight: 700;
     letter-spacing: 0.14em;
     text-transform: uppercase;
   }
 
   h2 {
-    margin: 0.25rem 0 0.75rem;
+    margin: ${spacing[1]} 0 ${spacing[3]};
     color: ${colors.text};
     font-family: ${typography.display};
     font-size: ${typography.size.title};
@@ -53,8 +53,8 @@ export const WinDialogContainer = styled.dialog`
 
   .win-record {
     display: inline-block;
-    margin-top: 0.75rem;
-    padding: 0.25rem 0.75rem;
+    margin-top: ${spacing[3]};
+    padding: ${spacing[1]} ${spacing[3]};
     color: ${colors.onAccent};
     background: ${colors.accent};
     border-radius: ${radii.pill};
@@ -63,7 +63,7 @@ export const WinDialogContainer = styled.dialog`
   }
 
   .win-best {
-    margin-top: 0.75rem;
+    margin-top: ${spacing[3]};
     color: ${colors.textMuted};
   }
 
@@ -72,7 +72,7 @@ export const WinDialogContainer = styled.dialog`
     flex-wrap: wrap;
     gap: 0.6rem;
     justify-content: center;
-    margin-top: 1.5rem;
+    margin-top: ${spacing[5]};
 
     button {
       flex: 1 1 8rem;

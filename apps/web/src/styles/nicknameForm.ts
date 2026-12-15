@@ -1,10 +1,10 @@
 import styled from 'styled-components'
 import { primaryButton, secondaryButton } from './controls'
-import { colors, focus, radii, touchTarget, typography } from './tokens'
+import { colors, focus, radii, spacing, touchTarget, typography } from './tokens'
 
 export const NicknameFormContainer = styled.form`
   display: grid;
-  gap: 0.75rem;
+  gap: ${spacing[3]};
   width: min(100%, 26rem);
   padding: 1.25rem;
   color: ${colors.textMuted};

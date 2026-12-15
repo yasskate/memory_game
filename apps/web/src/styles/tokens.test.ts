@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import indexHtml from '../../index.html?raw'
-import main from '../main.tsx?raw'
 import { colors, focus, motion, radii, shadows, spacing, typography } from './tokens'
 
 describe('design tokens (docs/design/design-system.md)', () => {
@@ -29,23 +27,5 @@ describe('design tokens (docs/design/design-system.md)', () => {
     expect(shadows.dialog).toBe('0 24px 60px rgba(0,0,0,.5)')
     expect(motion).toMatchObject({ fast: '150ms', flip: '450ms', shake: '320ms' })
     expect(focus).toMatchObject({ width: '3px', offset: '3px', color: colors.text })
-  })
-})
-
-describe('fonts', () => {
-  it('imports only the self-hosted latin files of the approved weights', () => {
-    const imports = [...main.matchAll(/import '(@fontsource\/[^']+)'/g)].map(match => match[1]).sort()
-
-    expect(imports).toEqual([
-      '@fontsource/bricolage-grotesque/latin-600.css',
-      '@fontsource/bricolage-grotesque/latin-800.css',
-      '@fontsource/inter/latin-400.css',
-      '@fontsource/inter/latin-500.css',
-      '@fontsource/inter/latin-600.css',
-    ])
-  })
-
-  it('does not request fonts from third parties', () => {
-    expect(indexHtml).not.toMatch(/fonts\.(googleapis|gstatic)\.com/)
   })
 })

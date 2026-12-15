@@ -1,6 +1,6 @@
 import styled from 'styled-components'
 import { primaryButton, segmentedControl } from './controls'
-import { colors, radii, typography } from './tokens'
+import { colors, radii, spacing, typography } from './tokens'
 
 export const BoardContainer = styled.section`
   width: 100%;
@@ -43,11 +43,11 @@ export const BoardControllersContainer = styled.div`
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px 16px;
+  gap: ${spacing[3]} ${spacing[4]};
   justify-content: space-between;
   max-width: 48rem;
-  margin: 24px auto 0;
-  padding: 16px;
+  margin: ${spacing[5]} auto 0;
+  padding: ${spacing[4]};
   background: ${colors.surface};
   border: 1px solid ${colors.border};
   border-radius: ${radii.panel};
@@ -55,7 +55,7 @@ export const BoardControllersContainer = styled.div`
   .stats {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px 16px;
+    gap: ${spacing[1]} ${spacing[4]};
   }
 
   p {
@@ -79,7 +79,7 @@ export const BoardControllersContainer = styled.div`
 
       button {
         flex: 1;
-        padding: 0 8px;
+        padding: 0 ${spacing[2]};
       }
     }
 

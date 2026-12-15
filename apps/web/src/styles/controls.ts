@@ -1,5 +1,5 @@
 import { css } from 'styled-components'
-import { colors, focus, motion, radii, touchTarget, typography } from './tokens'
+import { colors, focus, motion, radii, spacing, touchTarget, typography } from './tokens'
 
 /** Shared look of every button; variants below add the colors. Interactive targets are at least 44px. */
 const buttonBase = css`
@@ -8,7 +8,7 @@ const buttonBase = css`
   justify-content: center;
   min-width: ${touchTarget};
   min-height: ${touchTarget};
-  padding: 0 20px;
+  padding: 0 ${spacing[5]};
   border: 1px solid transparent;
   border-radius: ${radii.control};
   cursor: pointer;
@@ -74,8 +74,8 @@ export const secondaryButton = css`
 /** Container of a segmented control (language, difficulty): `aria-pressed` buttons inside. */
 export const segmentedControl = css`
   display: inline-flex;
-  gap: 4px;
-  padding: 4px;
+  gap: ${spacing[1]};
+  padding: ${spacing[1]};
   background: ${colors.inset};
   border: 1px solid ${colors.border};
   border-radius: ${radii.control};
@@ -83,7 +83,7 @@ export const segmentedControl = css`
   button {
     min-width: ${touchTarget};
     min-height: ${touchTarget};
-    padding: 0 16px;
+    padding: 0 ${spacing[4]};
     color: ${colors.textMuted};
     background: transparent;
     border: 1px solid transparent;
