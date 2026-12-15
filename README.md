@@ -45,7 +45,7 @@ pnpm --filter @memory-game/web test:coverage
 - `src/hooks/useGame.ts`: coordina el retraso de cartas no emparejadas, limpia el temporizador al reiniciar y guarda el progreso.
 - `src/utils/progressStorage.ts`: lee y guarda en `localStorage` el nivel y los récords, tolerando datos corruptos o almacenamiento bloqueado.
 - `src/components/`: UI accesible del tablero y los controles.
-- `src/styles/`: estilos responsive. En móvil y tablet, cuatro columnas en todos los niveles; en pantallas anchas, seis columnas en fácil y medio, y ocho en difícil.
+- `src/styles/`: estilos responsive basados en los tokens del sistema de diseño (`tokens.ts`, ver `docs/design/design-system.md`); las fuentes se sirven desde el propio sitio. Bajo 48rem, cuatro columnas en todos los niveles; desde 48rem, seis en fácil y medio; difícil sigue en cuatro hasta 64rem y pasa a ocho desde ahí.
 - `src/assets/cards/`: caras de las cartas en WebP de 250 × 324; al agregar una, también se agrega su número a `CARD_FACE_IDS` en `packages/game/src/cards.ts`. `design/cards/` contiene la herramienta para generar cartas nuevas.
 
 ## Deploy en Vercel

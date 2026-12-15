@@ -5,6 +5,7 @@ import WinDialog from './components/winDialog/winDialog'
 import useGame from './hooks/useGame'
 import { translations, type Language } from './i18n/translations'
 import { AppContainer } from './styles/app'
+import { colors } from './styles/tokens'
 
 function App() {
   const {
@@ -37,21 +38,30 @@ function App() {
   return (
     <AppContainer lang={language}>
       <header className='app-header'>
+        <div className='brand'>
+          <svg className='brand-logo' viewBox='0 0 40 40' fill='none' aria-hidden='true' focusable='false'>
+            <rect x='4' y='9' width='20' height='27' rx='4' stroke={colors.accent} strokeWidth='2.5' />
+            <rect x='16' y='4' width='20' height='27' rx='4' fill={colors.bg} stroke={colors.text} strokeWidth='2.5' />
+            <path d='M21.5 18l4.5 4.5 7-8' stroke={colors.success} strokeWidth='2.5' strokeLinecap='round' strokeLinejoin='round' />
+          </svg>
+          <h1>
+            Memo <span>Clash</span>
+          </h1>
+        </div>
         <div className='language-switch' role='group' aria-label={strings.languageLabel}>
           {(['es', 'en'] as const).map(option => (
             <button
               key={option}
               type='button'
+              lang={option}
+              aria-label={option === 'es' ? 'Español' : 'English'}
               aria-pressed={language === option}
               onClick={() => setLanguage(option)}
             >
-              {option === 'es' ? 'Español' : 'English'}
+              {option.toUpperCase()}
             </button>
           ))}
         </div>
-        <p className='eyebrow'>{strings.eyebrow}</p>
-        <h1>{strings.title}</h1>
-        <p className='intro'>{strings.intro}</p>
       </header>
 
       <BoardControllers

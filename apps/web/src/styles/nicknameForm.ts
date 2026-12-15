@@ -1,20 +1,22 @@
 import styled from 'styled-components'
+import { primaryButton, secondaryButton } from './controls'
+import { colors, focus, radii, spacing, touchTarget, typography } from './tokens'
 
 export const NicknameFormContainer = styled.form`
   display: grid;
-  gap: 0.75rem;
+  gap: ${spacing[3]};
   width: min(100%, 26rem);
   padding: 1.25rem;
-  color: #e7e2d9;
-  background: #24262a;
-  border: 1px solid #3b3d42;
-  border-radius: 1.25rem;
+  color: ${colors.textMuted};
+  background: ${colors.surface};
+  border: 1px solid ${colors.border};
+  border-radius: ${radii.panel};
 
   h2 {
-    color: #fff7e7;
-    font-family: Georgia, 'Times New Roman', serif;
-    font-size: 1.5rem;
-    letter-spacing: -0.03em;
+    color: ${colors.text};
+    font-family: ${typography.display};
+    font-size: ${typography.size.subtitle};
+    font-weight: ${typography.weight.extrabold};
   }
 
   label {
@@ -23,28 +25,28 @@ export const NicknameFormContainer = styled.form`
 
   input {
     width: 100%;
-    min-height: 2.75rem;
+    min-height: ${touchTarget};
     padding: 0.6rem 0.8rem;
-    color: #fff7e7;
+    color: ${colors.text};
     font: inherit;
-    background: #161719;
-    border: 1px solid #55565a;
-    border-radius: 0.65rem;
+    background: ${colors.bg};
+    border: 1px solid ${colors.borderStrong};
+    border-radius: ${radii.control};
 
     &:focus-visible {
-      outline: 3px solid #fff7e7;
-      outline-offset: 2px;
-      border-color: #f9ce73;
+      outline: ${focus.width} solid ${focus.color};
+      outline-offset: ${focus.offset};
+      border-color: ${colors.accent};
     }
 
     &[aria-invalid='true'] {
-      border-color: #ff9d8f;
+      border-color: ${colors.danger};
     }
   }
 
   .nickname-rules,
   .nickname-status {
-    color: #c6c0b8;
+    color: ${colors.textMuted};
     font-size: 0.9rem;
   }
 
@@ -54,7 +56,7 @@ export const NicknameFormContainer = styled.form`
   }
 
   .nickname-error {
-    color: #ffb4a8;
+    color: ${colors.danger};
     font-weight: 700;
   }
 
@@ -65,36 +67,18 @@ export const NicknameFormContainer = styled.form`
 
     button {
       flex: 1 1 8rem;
-      min-height: 2.75rem;
-      padding: 0.7rem 0.9rem;
-      border-radius: 0.65rem;
-      cursor: pointer;
-      font-weight: 800;
 
       &:disabled {
         cursor: not-allowed;
-        opacity: 0.6;
       }
     }
   }
 
   .nickname-primary {
-    color: #1d1c1a;
-    background: #f9ce73;
-    border: 1px solid #f9ce73;
-
-    &:hover:not(:disabled) {
-      background: #ffe3a5;
-    }
+    ${primaryButton}
   }
 
   .nickname-secondary {
-    color: #e7e2d9;
-    background: transparent;
-    border: 1px solid #55565a;
-
-    &:hover:not(:disabled) {
-      border-color: #f9ce73;
-    }
+    ${secondaryButton}
   }
 `

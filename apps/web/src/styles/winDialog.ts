@@ -1,18 +1,20 @@
 import styled from 'styled-components'
+import { primaryButton, secondaryButton } from './controls'
+import { colors, radii, shadows, spacing, typography } from './tokens'
 
 export const WinDialogContainer = styled.dialog`
   width: min(calc(100% - 2rem), 26rem);
   margin: auto;
   padding: clamp(1.5rem, 5vw, 2rem);
-  color: #e7e2d9;
+  color: ${colors.textMuted};
   text-align: center;
-  background: #24262a;
-  border: 1px solid #3b3d42;
-  border-radius: 1.25rem;
-  box-shadow: 0 1.5rem 3rem rgba(0, 0, 0, 0.45);
+  background: ${colors.surface};
+  border: 1px solid ${colors.border};
+  border-radius: ${radii.dialog};
+  box-shadow: ${shadows.dialog};
 
   &::backdrop {
-    background: rgba(10, 10, 12, 0.7);
+    background: ${colors.scrim};
   }
 
   &[open] {
@@ -27,42 +29,42 @@ export const WinDialogContainer = styled.dialog`
   }
 
   .win-difficulty {
-    color: #f9ce73;
-    font-size: 0.75rem;
+    color: ${colors.accent};
+    font-size: ${typography.size.label};
     font-weight: 700;
     letter-spacing: 0.14em;
     text-transform: uppercase;
   }
 
   h2 {
-    margin: 0.25rem 0 0.75rem;
-    color: #fff7e7;
-    font-family: Georgia, 'Times New Roman', serif;
-    font-size: clamp(2rem, 8vw, 2.5rem);
-    letter-spacing: -0.04em;
-    line-height: 1;
+    margin: ${spacing[1]} 0 ${spacing[3]};
+    color: ${colors.text};
+    font-family: ${typography.display};
+    font-size: ${typography.size.title};
+    font-weight: ${typography.weight.extrabold};
+    line-height: ${typography.lineHeight.display};
   }
 
   .win-moves {
-    color: #fff7e7;
+    color: ${colors.text};
     font-size: 1.1rem;
     font-weight: 700;
   }
 
   .win-record {
     display: inline-block;
-    margin-top: 0.75rem;
-    padding: 0.25rem 0.75rem;
-    color: #1d1c1a;
-    background: #f9ce73;
-    border-radius: 999px;
+    margin-top: ${spacing[3]};
+    padding: ${spacing[1]} ${spacing[3]};
+    color: ${colors.onAccent};
+    background: ${colors.accent};
+    border-radius: ${radii.pill};
     font-size: 0.85rem;
     font-weight: 800;
   }
 
   .win-best {
-    margin-top: 0.75rem;
-    color: #c6c0b8;
+    margin-top: ${spacing[3]};
+    color: ${colors.textMuted};
   }
 
   .win-actions {
@@ -70,36 +72,20 @@ export const WinDialogContainer = styled.dialog`
     flex-wrap: wrap;
     gap: 0.6rem;
     justify-content: center;
-    margin-top: 1.5rem;
+    margin-top: ${spacing[5]};
 
     button {
       flex: 1 1 8rem;
-      padding: 0.7rem 0.9rem;
-      border-radius: 0.65rem;
-      cursor: pointer;
-      font-weight: 800;
       white-space: nowrap;
     }
   }
 
   .win-primary {
-    color: #1d1c1a;
-    background: #f9ce73;
-    border: 1px solid #f9ce73;
-
-    &:hover {
-      background: #ffe3a5;
-    }
+    ${primaryButton}
   }
 
   .win-secondary {
-    color: #e7e2d9;
-    background: transparent;
-    border: 1px solid #55565a;
-
-    &:hover {
-      border-color: #f9ce73;
-    }
+    ${secondaryButton}
   }
 
   @media (prefers-reduced-motion: reduce) {

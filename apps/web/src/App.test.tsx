@@ -27,6 +27,37 @@ const winGame = async (user: User) => {
   return pairs.size
 }
 
+describe('App header', () => {
+  it('shows the Memo Clash wordmark with a gold "Clash" and a decorative logo', () => {
+    render(<App />)
+
+    const heading = screen.getByRole('heading', { level: 1, name: 'Memo Clash' })
+    expect(within(heading).getByText('Clash')).toBeInTheDocument()
+    expect(document.querySelector('header svg')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.queryByText('Juego de memoria')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Encuentra todas las parejas/)).not.toBeInTheDocument()
+  })
+
+  it('switches language with ES/EN buttons that keep a full accessible name and lang', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+
+    const es = screen.getByRole('button', { name: 'Español' })
+    const en = screen.getByRole('button', { name: 'English' })
+    expect(es).toHaveTextContent('ES')
+    expect(en).toHaveTextContent('EN')
+    expect(es).toHaveAttribute('lang', 'es')
+    expect(en).toHaveAttribute('lang', 'en')
+    expect(es).toHaveAttribute('aria-pressed', 'true')
+    expect(en).toHaveAttribute('aria-pressed', 'false')
+
+    await user.click(en)
+
+    expect(en).toHaveAttribute('aria-pressed', 'true')
+    expect(es).toHaveAttribute('aria-pressed', 'false')
+  })
+})
+
 describe('App', () => {
   it('renders a complete, playable board at the default medium difficulty', () => {
     render(<App />)
@@ -147,7 +178,6 @@ describe('App', () => {
 
     // The brand name is not translated.
     expect(screen.getByRole('heading', { name: 'Memo Clash' })).toBeInTheDocument()
-    expect(screen.getByText('Find every pair using as few moves as you can.')).toBeInTheDocument()
     expect(screen.getByText('Moves:')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'New game' })).toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Difficulty' })).toBeInTheDocument()

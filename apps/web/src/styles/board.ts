@@ -1,4 +1,6 @@
 import styled from 'styled-components'
+import { primaryButton, segmentedControl } from './controls'
+import { colors, radii, spacing, typography } from './tokens'
 
 export const BoardContainer = styled.section`
   width: 100%;
@@ -15,9 +17,9 @@ export const BoardContainer = styled.section`
     width: 100%;
     margin: clamp(1.5rem, 4vw, 2.5rem) 0;
     padding: clamp(0.65rem, 2vw, 1.1rem);
-    background: rgba(255, 247, 231, 0.05);
-    border: 1px solid rgba(255, 247, 231, 0.1);
-    border-radius: 1.25rem;
+    background: ${colors.surface};
+    border: 1px solid ${colors.border};
+    border-radius: ${radii.panel};
   }
 
   /* Wider screens: easy and medium use six columns (6 x 3 and 6 x 4), hard uses eight (8 x 4). */
@@ -41,73 +43,43 @@ export const BoardControllersContainer = styled.div`
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.75rem 1rem;
+  gap: ${spacing[3]} ${spacing[4]};
   justify-content: space-between;
   max-width: 48rem;
-  margin: 1.5rem auto 0;
-  padding: 0.9rem 1rem;
-  background: #24262a;
-  border: 1px solid #3b3d42;
-  border-radius: 0.9rem;
+  margin: ${spacing[5]} auto 0;
+  padding: ${spacing[4]};
+  background: ${colors.surface};
+  border: 1px solid ${colors.border};
+  border-radius: ${radii.panel};
 
   .stats {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.25rem 1rem;
+    gap: ${spacing[1]} ${spacing[4]};
   }
 
   p {
-    color: #e7e2d9;
-    font-weight: 600;
+    color: ${colors.textMuted};
+    font-weight: ${typography.weight.semibold};
   }
 
   .difficulty-switch {
-    display: flex;
-    gap: 0.35rem;
-
-    button {
-      padding: 0.45rem 0.75rem;
-      color: #c6c0b8;
-      background: transparent;
-      border: 1px solid #55565a;
-      border-radius: 999px;
-      cursor: pointer;
-      font-size: 0.85rem;
-      font-weight: 700;
-
-      &:hover {
-        border-color: #f9ce73;
-      }
-    }
-
-    button[aria-pressed='true'] {
-      color: #1d1c1a;
-      background: #f9ce73;
-      border-color: #f9ce73;
-    }
+    ${segmentedControl}
   }
 
   .reset-board-button {
-    border: none;
-    color: #1d1c1a;
-    background-color: #f9ce73;
-    cursor: pointer;
-    border-radius: 0.65rem;
-    padding: 0.7rem 0.9rem;
-    font-weight: 800;
-
-    &:hover {
-      background-color: #ffe3a5;
-    }
+    ${primaryButton}
   }
 
   /* Phones: stats, then the difficulty switch and the new game button each on a full-width row. */
   @media (max-width: 30rem) {
     .difficulty-switch {
+      display: flex;
       width: 100%;
 
       button {
         flex: 1;
+        padding: 0 ${spacing[2]};
       }
     }
 
