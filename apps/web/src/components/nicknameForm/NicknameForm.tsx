@@ -82,7 +82,7 @@ const NicknameForm = ({
 
   /** Hint for a value the user typed: advisory only, never changes the value. */
   const check = async (nickname: string) => {
-    if (!checkAvailability || lastCheckedRef.current === nickname) return
+    if (!checkAvailability || submittingRef.current || lastCheckedRef.current === nickname) return
     const validation = validateNickname(nickname)
     if (!validation.ok) return
     lastCheckedRef.current = nickname
@@ -158,7 +158,10 @@ const NicknameForm = ({
       const result = await onSubmit(validation.nickname)
       if (result.ok) {
         setValue(result.identity.nickname)
-        setAvailability('idle') // the write is authoritative; an older advisory result no longer applies
+        // The write is authoritative: drop any in-flight check and never re-check the saved (own) nickname.
+        checkRef.current += 1
+        lastCheckedRef.current = result.identity.nickname
+        setAvailability('idle')
         setSaved(mode === 'edit')
       } else {
         const reload = result.error.kind === 'version-unsupported' && result.error.client === 'old'

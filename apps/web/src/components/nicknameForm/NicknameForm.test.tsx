@@ -109,6 +109,36 @@ describe('NicknameForm', () => {
       expect(input()).not.toHaveAttribute('data-field-state', 'taken')
     })
 
+    it('ignores a blur during a pending save, so a late taken answer cannot override the saved nickname', async () => {
+      let finishSave!: (result: IdentityResult) => void
+      const onSubmit = vi.fn(() => new Promise<IdentityResult>(resolve => (finishSave = resolve)))
+      let answerCheck!: (available: boolean) => void
+      const checkAvailability = vi.fn(() => new Promise<boolean>(resolve => (answerCheck = resolve)))
+      const { user } = setup({ mode: 'edit', initialNickname: 'ZorroVeloz42', onSubmit, checkAvailability })
+      await user.click(input())
+      await user.keyboard('{Enter}')
+      await user.tab() // blur while the save is pending
+      await act(async () => finishSave(ok('ZorroVeloz42')))
+      await screen.findByText(translations.es.nickname.saved)
+      await act(async () => answerCheck?.(false))
+      expect(screen.queryByText('Este apodo ya está en uso.')).not.toBeInTheDocument()
+      expect(input()).not.toHaveAttribute('data-field-state', 'taken')
+      expect(checkAvailability).not.toHaveBeenCalled()
+    })
+
+    it('does not re-check the saved nickname on a later blur until it is edited', async () => {
+      const checkAvailability = vi.fn(async () => true)
+      const { user } = setup({ mode: 'edit', initialNickname: 'ZorroVeloz42', checkAvailability })
+      await user.click(screen.getByRole('button', { name: 'Guardar apodo' }))
+      await screen.findByText(translations.es.nickname.saved)
+      await user.click(input())
+      await user.tab()
+      expect(checkAvailability).not.toHaveBeenCalled()
+      await user.type(input(), '7')
+      await user.tab()
+      expect(checkAvailability).toHaveBeenCalledWith('ZorroVeloz427')
+    })
+
     it('shows error with aria-invalid and the message linked by aria-describedby', async () => {
       const { user } = setup()
       await user.clear(input())
