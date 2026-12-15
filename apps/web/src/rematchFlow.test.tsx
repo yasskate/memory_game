@@ -171,6 +171,19 @@ describe('room states', () => {
       expect(onCreateOwnChallenge).toHaveBeenCalledTimes(1)
     })
 
+    it('keeps the ambiguity across an intervening failure: network, rate-limited, then not-found goes on', async () => {
+      fakeClock()
+      const releaseReservation = vi.fn().mockRejectedValueOnce({ kind: 'network' }).mockRejectedValueOnce({ kind: 'rate-limited' }).mockRejectedValueOnce({ kind: 'not-found' })
+      const onCreateOwnChallenge = vi.fn()
+      await mountRoom('es', absent(endsAt), undefined, { releaseReservation, onCreateOwnChallenge })
+      act(() => vi.advanceTimersByTime(60_000))
+      await pressCreate()
+      await pressCreate()
+      expect(onCreateOwnChallenge).not.toHaveBeenCalled()
+      await pressCreate()
+      expect(onCreateOwnChallenge).toHaveBeenCalledTimes(1)
+    })
+
     it('shows not-found when no earlier release was ambiguous', async () => {
       fakeClock()
       const onCreateOwnChallenge = vi.fn()

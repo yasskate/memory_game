@@ -98,9 +98,13 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   const choosingRef = useRef(false)
   choosingRef.current = challengerGone
   useEffect(() => () => void (releaseToken.current += 1), [])
+  useEffect(() => {
+    if (!challengerGone) ambiguousRelease.current = false
+  }, [challengerGone])
 
   const leaveRoom = () => {
     releaseToken.current += 1
+    ambiguousRelease.current = false
     leave()
     onLeave()
   }
@@ -117,7 +121,8 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
       // An earlier answer may have been lost after the server released it: a `not-found` now says it is gone.
       if (!(failure.kind === 'not-found' && ambiguousRelease.current)) {
         if (token === releaseToken.current) {
-          ambiguousRelease.current = ['network', 'timeout', 'server'].includes(failure.kind)
+          // Sticky: a later definitive failure does not make the earlier lost answer less likely to have released it.
+          if (['network', 'timeout', 'server'].includes(failure.kind)) ambiguousRelease.current = true
           setReleasing(false)
           setCreateFailure(failure)
         }
