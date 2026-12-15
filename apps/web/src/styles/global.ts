@@ -1,4 +1,5 @@
 import { createGlobalStyle } from 'styled-components'
+import { colors, focus, typography } from './tokens'
 
 const GlobalStyle = createGlobalStyle`
   * {
@@ -8,16 +9,17 @@ const GlobalStyle = createGlobalStyle`
   }
 
   :root {
-    background: #161719;
-    color: #f5f0e8;
-    font-family: 'Avenir Next', Avenir, 'Segoe UI', sans-serif;
-    line-height: 1.5;
+    background: ${colors.bg};
+    color: ${colors.text};
+    font-family: ${typography.body};
+    font-size: ${typography.size.body};
+    line-height: ${typography.lineHeight.text};
   }
 
   body {
     min-width: 20rem;
     min-height: 100dvh;
-    background: radial-gradient(circle at top, #30343a 0, #161719 46rem);
+    background: ${colors.bg};
   }
 
   button {
@@ -25,10 +27,19 @@ const GlobalStyle = createGlobalStyle`
   }
 
   button:focus-visible {
-    outline: 3px solid #fff7e7;
-    outline-offset: 3px;
+    outline: ${focus.width} solid ${focus.color};
+    outline-offset: ${focus.offset};
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 `
 
 export default GlobalStyle
-

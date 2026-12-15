@@ -28,4 +28,4 @@ The rest is relative to `apps/web`:
 
 - Add or adjust reducer tests in `packages/game` for every game-rule change, including mismatches, turns, new games, difficulty changes, best results, winning, draw, and forfeit states.
 - Do not introduce global state for game state unless it is required by a user-facing feature.
-- Avoid a visual redesign unless it is explicitly in scope; responsive and accessibility improvements are expected.
+- Follow the approved design system (`docs/design/design-system.md`, values in `apps/web/src/styles/tokens.ts`); do not hardcode values that exist as tokens. Responsive and accessibility improvements are expected.

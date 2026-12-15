@@ -16,6 +16,8 @@
     "verify": "pnpm test && pnpm build"
   },
   "dependencies": {
+    "@fontsource/bricolage-grotesque": "^5.3.2",
+    "@fontsource/inter": "^5.3.2",
     "@memory-game/game": "workspace:*",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",

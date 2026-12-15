@@ -79,7 +79,7 @@ Game state stays local to `useGame`; don't introduce global state (context/store
 - Card controls must stay keyboard-accessible with visible focus styles.
 - Styles live in `src/styles/` as styled-components. Below 48rem the board is four columns at every difficulty; keep cards at least 44px wide on a 320px screen. Wider screens: easy and medium use six columns from 48rem, hard eight from 64rem.
 - New card faces go in `src/assets/cards/` as numbered 250 x 324 WebP files, and their number must be added to `CARD_FACE_IDS` in `packages/game/src/cards.ts` (the server deals from that list); `src/utils/images.test.ts` fails when the two disagree.
-- No visual redesigns unless explicitly requested; responsive and accessibility improvements are welcome.
+- The visual design follows `docs/design/design-system.md` ("Noche ártica"); its values live in `src/styles/tokens.ts` and shared button/segmented-control styles in `src/styles/controls.ts`. Components use those tokens and never hardcode a color, size or duration that exists there. Changes to the design system are agreed with the user and recorded in that document. Fonts (Bricolage Grotesque 600/800, Inter 400/500/600) are self-hosted through `@fontsource` latin CSS imports in `src/main.tsx`; no third-party font requests.
 
 ## Upgrading the local Postgres volume
 

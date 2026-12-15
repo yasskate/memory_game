@@ -28,7 +28,6 @@ export interface NicknameStrings {
 }
 
 export interface TranslationStrings {
-  eyebrow: string
   title: string
   intro: string
   languageLabel: string
@@ -61,7 +60,6 @@ const englishMoves = (moves: number) => `${moves} ${moves === 1 ? 'move' : 'move
 
 export const translations: Record<Language, TranslationStrings> = {
   es: {
-    eyebrow: 'Juego de memoria',
     title: 'Memo Clash',
     intro: 'Encuentra todas las parejas con el menor número de movimientos.',
     languageLabel: 'Idioma',
@@ -121,9 +119,8 @@ export const translations: Record<Language, TranslationStrings> = {
     },
   },
   en: {
-    eyebrow: 'Memory game',
     title: 'Memo Clash',
-    intro: 'Find every pair using as few moves as you can.',
+    intro: 'Find every pair in as few moves as you can.',
     languageLabel: 'Language',
     movesLabel: 'Moves',
     bestLabel: 'Best',
