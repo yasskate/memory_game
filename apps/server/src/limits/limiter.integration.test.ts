@@ -62,17 +62,38 @@ describe('Postgres limiter', () => {
     expect((await limiter.consume(def, 'ip:a')).allowed).toBe(true)
   })
 
+  it('refunds each reservation at most once, even concurrently, and never takes another reservation slot', async () => {
+    const limiter = createLimiter({ pool: database.pool, now: () => T0 })
+    const def = { name: 't', limit: 2, windowMs: HOUR }
+    const first = await limiter.enforce(def, 'ip:a')
+    await limiter.enforce(def, 'ip:a')
+
+    await Promise.all([first.refund(), first.refund(), first.refund()])
+    await first.refund()
+
+    const { rows } = await database.pool.query('select count from rate_limit_windows')
+    expect(rows).toEqual([{ count: 1 }])
+    expect((await limiter.consume(def, 'ip:a')).allowed).toBe(true)
+    expect((await limiter.consume(def, 'ip:a')).allowed).toBe(false)
+  })
+
   it('cleanup removes expired windows and keeps current ones', async () => {
     const real = Date.now()
-    const limiter = createLimiter({ pool: database.pool, now: () => real - 2 * HOUR })
+    const limiter = createLimiter({ pool: database.pool, now: () => real - 3 * HOUR })
     const def = { name: 't', limit: 5, windowMs: HOUR }
     await limiter.consume(def, 'old')
     await createLimiter({ pool: database.pool, now: () => real }).consume(def, 'current')
+
+    // Ended 30 minutes ago: inside the grace period, so clock skew or a late request cannot hit a deleted window.
+    await database.pool.query(
+      `insert into rate_limit_windows (key, window_start, count, expires_at)
+       values ('t:recent', now() - interval '90 minutes', 1, now() - interval '30 minutes')`,
+    )
 
     const result = await runCleanup(database.pool)
 
     expect(result.expiredRateLimits).toBe(1)
     const { rows } = await database.pool.query('select key from rate_limit_windows')
-    expect(rows).toEqual([{ key: 't:current' }])
+    expect(rows.map(row => row.key).sort()).toEqual(['t:current', 't:recent'])
   })
 })

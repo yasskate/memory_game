@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { clientKeyOf, resolveClientIp } from './clientIp'
 
@@ -28,5 +29,10 @@ describe('clientKeyOf', () => {
     expect(a).not.toContain('203.0.113.7')
     expect(a).not.toBe(clientKeyOf('203.0.113.8', 'secret-one'))
     expect(a).not.toBe(clientKeyOf('203.0.113.7', 'secret-two'))
+  })
+
+  it('does not use the auth secret directly as the HMAC key (domain separation)', () => {
+    const direct = `ip:${createHmac('sha256', 'secret-one').update('203.0.113.7').digest('hex').slice(0, 32)}`
+    expect(clientKeyOf('203.0.113.7', 'secret-one')).not.toBe(direct)
   })
 })

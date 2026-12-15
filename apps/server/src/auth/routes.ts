@@ -5,7 +5,6 @@ import type { IncomingHttpHeaders } from 'node:http'
 import { FORBIDDEN, NICKNAME_TAKEN, UNAUTHORIZED, toPublicIdentity } from './guestPlugin'
 import type { Identity } from './identity'
 import { isRegisteredNickname } from './nicknameLock'
-import { GUEST_CREATION_LIMIT } from '../limits/definitions'
 import type { HttpLimits } from '../limits/http'
 import { RateLimitedError } from '../limits/limiter'
 
@@ -116,15 +115,12 @@ export const registerIdentityRoutes = (app: FastifyInstance, { auth, db }: Ident
     scope.post('/api/guests', async (request, reply) => {
       const nickname = readNickname(request.body)
       if (!nickname.ok) return invalidNickname(reply, nickname.error)
-      // 20 requests/h per IP. A request that only reuses an existing session creates nothing, so it gets its slot back.
-      const slot = await limits?.limiter.enforce(GUEST_CREATION_LIMIT, limits.clientKey(request))
       const { headers, response } = await auth.api.createGuest({
         headers: toWebHeaders(request.headers),
-        body: { nickname: nickname.nickname },
+        body: { nickname: nickname.nickname, ...(limits && { quotaKey: limits.clientKey(request) }) },
         returnHeaders: true,
       })
       copyHeaders(headers, reply)
-      if (!response.created) await slot?.refund()
       return noStore(reply).code(response.created ? 201 : 200).send(response.identity)
     })
 

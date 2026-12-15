@@ -30,6 +30,21 @@ export const createRejectionLog = ({ log, now = Date.now }: RejectionLogOptions)
     }
   }
 
+  // Without it an isolated burst would stay pending until a later rejection or shutdown. One unref'd timer at
+  // a time, aimed at the end of the current minute, so it never keeps the process alive.
+  let timer: NodeJS.Timeout | undefined
+  const schedule = () => {
+    if (timer) return
+    const current = now()
+    const delay = (Math.floor(current / MINUTE) + 1) * MINUTE - current
+    timer = setTimeout(() => {
+      timer = undefined
+      flushBefore(Math.floor(now() / MINUTE) * MINUTE)
+      if (pending.size > 0) schedule()
+    }, delay)
+    timer.unref()
+  }
+
   return {
     record(limit: string, scope?: string) {
       const minute = Math.floor(now() / MINUTE) * MINUTE
@@ -38,8 +53,12 @@ export const createRejectionLog = ({ log, now = Date.now }: RejectionLogOptions)
       const entry = pending.get(key)
       if (entry) entry.rejected += 1
       else pending.set(key, { limit, ...(scope !== undefined && { scope }), rejected: 1, minute })
+      schedule()
     },
+    /** Emits everything pending and stops the timer (shutdown). */
     flush() {
+      if (timer) clearTimeout(timer)
+      timer = undefined
       flushBefore(Infinity)
     },
   }

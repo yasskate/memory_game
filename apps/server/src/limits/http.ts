@@ -1,6 +1,7 @@
 import type { FastifyRequest } from 'fastify'
 import type pg from 'pg'
 import { clientKeyOf, resolveClientIp, type ClientIpHeader } from './clientIp'
+import { GUEST_CREATION_LIMIT } from './definitions'
 import { createLimiter } from './limiter'
 import { createRejectionLog } from './rejections'
 
@@ -15,11 +16,16 @@ export interface HttpLimitsOptions {
 }
 
 /** What HTTP routes need to apply Postgres-backed limits per client IP. */
-export const createHttpLimits = ({ pool, secret, clientIpHeader, now, log }: HttpLimitsOptions) => ({
-  limiter: createLimiter({ pool, ...(now && { now }) }),
-  rejections: createRejectionLog({ log: log ?? (() => {}), ...(now && { now }) }),
-  /** Subject for per-IP limits. */
-  clientKey: (request: FastifyRequest) => clientKeyOf(resolveClientIp(request, clientIpHeader), secret),
-})
+export const createHttpLimits = ({ pool, secret, clientIpHeader, now, log }: HttpLimitsOptions) => {
+  const limiter = createLimiter({ pool, ...(now && { now }) })
+  return {
+    limiter,
+    /** Passed to the identity plugin: takes a guest-creation slot only when a creation is really attempted. */
+    reserveGuestSlot: (subject: string) => limiter.enforce(GUEST_CREATION_LIMIT, subject),
+    rejections: createRejectionLog({ log: log ?? (() => {}), ...(now && { now }) }),
+    /** Subject for per-IP limits. */
+    clientKey: (request: FastifyRequest) => clientKeyOf(resolveClientIp(request, clientIpHeader), secret),
+  }
+}
 
 export type HttpLimits = ReturnType<typeof createHttpLimits>

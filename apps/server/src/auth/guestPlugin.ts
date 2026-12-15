@@ -22,6 +22,11 @@ export const toPublicIdentity = (user: { id: string; nickname?: unknown; isAnony
 
 // Already validated by the route (@memory-game/game); this only types the internal call.
 const nicknameBody = z.object({ nickname: z.string() })
+// createGuest also receives the quota subject (a keyed hash computed by the route). Internal: this endpoint is not mounted over HTTP.
+const createGuestBody = nicknameBody.extend({ quotaKey: z.string().optional() })
+
+/** Reserves one guest-creation slot for a subject (throws when the quota is spent). `refund` returns it, once. */
+export type ReserveGuestSlot = (subject: string) => Promise<{ refund: () => Promise<void> }>
 
 type CookieArgs = Parameters<typeof setSessionCookie>[1]
 type Session = CookieArgs['session']
@@ -91,7 +96,7 @@ export const UNAUTHORIZED = { code: 'UNAUTHORIZED', message: 'unauthorized' } as
  * (phase 4 proof of concept), hence these.
  * Nicknames arrive already validated by the route; the key is recomputed here from the same shared function.
  */
-export const guestIdentity = () => ({
+export const guestIdentity = ({ reserveSlot }: { reserveSlot?: ReserveGuestSlot } = {}) => ({
   id: 'guest-identity',
   endpoints: {
     // The session as the public identity. Renewal goes through confirmAndRenew, not Better Auth's getSession,
@@ -119,8 +124,8 @@ export const guestIdentity = () => ({
       return ctx.json({ identity: toPublicIdentity(current.user) })
     }),
 
-    createGuest: createAuthEndpoint('/guests/create', { method: 'POST', body: nicknameBody }, async ctx => {
-      const { nickname } = ctx.body
+    createGuest: createAuthEndpoint('/guests/create', { method: 'POST', body: createGuestBody }, async ctx => {
+      const { nickname, quotaKey } = ctx.body
       const key = nicknameKey(nickname)
 
       // One identity per browser: a valid session wins over creating a second user.
@@ -131,41 +136,53 @@ export const guestIdentity = () => ({
         return ctx.json({ identity: toPublicIdentity(existing.user), created: false })
       }
 
+      // Only a real creation attempt takes a slot (reusing a session above never does). It is given back when
+      // the transaction fails (validation, nickname conflict, rollback) and kept once it has committed.
+      const slot = quotaKey !== undefined ? await reserveSlot?.(quotaKey) : undefined
+
       // The adapter's own transaction object (`trx`) is the one that rolls back: Better Auth's internalAdapter
       // helpers do not join a transaction opened from here (proof of concept, better-auth.integration.test.ts).
-      const { user, session } = await ctx.context.adapter.transaction(async trx => {
-        const transaction = currentTransaction()
-        await lockNickname(transaction, key)
-        if (await isRegisteredNickname(transaction, key)) throw APIError.from('CONFLICT', NICKNAME_TAKEN)
-
-        const now = new Date()
-        const user = await trx.create<User>({
-          model: 'user',
-          data: {
-            // A placeholder that is never shown or mailed (`.invalid` cannot resolve).
-            email: `guest-${randomUUID()}@anonymous.invalid`,
-            emailVerified: false,
-            isAnonymous: true,
-            name: 'Anonymous',
-            nickname,
-            nicknameKey: key,
-            createdAt: now,
-            updatedAt: now,
-          },
+      let created: { user: User; session: Session }
+      try {
+        created = await ctx.context.adapter.transaction(async trx => {
+          const transaction = currentTransaction()
+          await lockNickname(transaction, key)
+          if (await isRegisteredNickname(transaction, key)) throw APIError.from('CONFLICT', NICKNAME_TAKEN)
+  
+          const now = new Date()
+          const user = await trx.create<User>({
+            model: 'user',
+            data: {
+              // A placeholder that is never shown or mailed (`.invalid` cannot resolve).
+              email: `guest-${randomUUID()}@anonymous.invalid`,
+              emailVerified: false,
+              isAnonymous: true,
+              name: 'Anonymous',
+              nickname,
+              nicknameKey: key,
+              createdAt: now,
+              updatedAt: now,
+            },
+          })
+          const session = await trx.create<Session>({
+            model: 'session',
+            data: {
+              userId: user.id,
+              token: randomBytes(24).toString('base64url'),
+              expiresAt: new Date(now.getTime() + ctx.context.sessionConfig.expiresIn * 1000),
+              createdAt: now,
+              updatedAt: now,
+            },
+          })
+          return { user, session }
         })
-        const session = await trx.create<Session>({
-          model: 'session',
-          data: {
-            userId: user.id,
-            token: randomBytes(24).toString('base64url'),
-            expiresAt: new Date(now.getTime() + ctx.context.sessionConfig.expiresIn * 1000),
-            createdAt: now,
-            updatedAt: now,
-          },
-        })
-        return { user, session }
-      })
+      } catch (error) {
+        await slot?.refund().catch(() => {})
+        throw error
+      }
 
+      // Committed: the slot stays spent even if setting the cookie fails.
+      const { user, session } = created
       await setSessionCookie(ctx, { session, user })
       return ctx.json({ identity: toPublicIdentity(user), created: true })
     }),

@@ -22,6 +22,13 @@ export const resolveClientIp = (
   return typeof value === 'string' && isIP(value) !== 0 ? value : request.ip
 }
 
-/** Keyed hash of an IP: stable for counting, but the stored key is neither a raw IP nor reversible without the secret. */
-export const clientKeyOf = (ip: string, secret: string) =>
-  `ip:${createHmac('sha256', secret).update(ip).digest('hex').slice(0, 32)}`
+const KEY_DOMAIN = 'memo-clash:rate-limit-ip:v1'
+
+/**
+ * Keyed hash of an IP: stable for counting, but the stored key is neither a raw IP nor reversible without the
+ * secret. The HMAC key is derived from the secret for this one purpose, so the secret itself never keys anything else.
+ */
+export const clientKeyOf = (ip: string, secret: string) => {
+  const key = createHmac('sha256', secret).update(KEY_DOMAIN).digest()
+  return `ip:${createHmac('sha256', key).update(ip).digest('hex').slice(0, 32)}`
+}

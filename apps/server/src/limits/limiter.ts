@@ -79,11 +79,19 @@ export const createLimiter = ({ pool, now = Date.now }: LimiterOptions) => {
     await pool.query(REFUND_SQL, [`${definition.name}:${subject}`, new Date(windowStart)])
   }
 
-  /** Consumes one operation or throws `RateLimitedError`. The returned `refund` undoes it (for no-op requests). */
+  /** Consumes one operation or throws `RateLimitedError`. The returned `refund` undoes it, once (for work that fails before it commits). */
   const enforce = async (definition: LimitDefinition, subject: string) => {
     const result = await consume(definition, subject)
     if (!result.allowed) throw new RateLimitedError(definition.name, result.retryAfterSeconds)
-    return { refund: () => refund(definition, subject, result.windowStart) }
+    // A reservation gives its slot back at most once, however many times (or how concurrently) it is released.
+    let released = false
+    return {
+      refund: async () => {
+        if (released) return
+        released = true
+        await refund(definition, subject, result.windowStart)
+      },
+    }
   }
 
   return { consume, refund, enforce }

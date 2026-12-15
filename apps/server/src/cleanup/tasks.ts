@@ -10,6 +10,12 @@ export const TERMINAL_MATCH_RETENTION = '5 days'
 /** Instance rows nobody references are dropped after this long. */
 export const STALE_INSTANCE_RETENTION = '1 day'
 
+/**
+ * Rate-limit windows are kept this long past their end. Windows are timed by the app clock and cleanup runs on the
+ * database clock, so the grace keeps skew or a late request from hitting a row that was just deleted.
+ */
+export const RATE_LIMIT_GRACE = '1 hour'
+
 export interface CleanupResult {
   expiredChallenges: number
   cancelledOrphans: number
@@ -46,8 +52,10 @@ export const runCleanup = async (pool: pg.Pool): Promise<CleanupResult> => {
     [STALE_INSTANCE_RETENTION],
   )
 
-  // Windows are counted by the app clock; a few seconds of skew against now() only keeps a row a bit longer.
-  const expiredRateLimits = await pool.query('delete from rate_limit_windows where expires_at < now()')
+  const expiredRateLimits = await pool.query(
+    'delete from rate_limit_windows where expires_at < now() - $1::interval',
+    [RATE_LIMIT_GRACE],
+  )
 
   return {
     expiredChallenges: expired.rowCount ?? 0,

@@ -14,6 +14,7 @@ export const createIdentityApp = (
 ) => {
   const identity = createIdentity({
     db: options.db ?? database.db,
+    ...(options.limits && { reserveGuestSlot: options.limits.reserveGuestSlot }),
     config: {
       authSecret: 'integration-test-secret-0123456789abcdef',
       authUrl: API,

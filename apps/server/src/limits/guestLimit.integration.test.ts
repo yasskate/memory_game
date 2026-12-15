@@ -14,6 +14,8 @@ const build = (clientIpHeader?: 'x-real-ip', now?: () => number) =>
   createIdentityApp(database, { limits: createHttpLimits({ pool: database.pool, secret: 'k'.repeat(32), clientIpHeader, now }) })
 
 type App = ReturnType<typeof build>
+const consumed = async () =>
+  Number((await database.pool.query('select coalesce(sum(count), 0) as total from rate_limit_windows')).rows[0].total)
 const create = (app: App, remoteAddress: string, nickname = 'Ana', headers: Record<string, string> = {}, cookie?: string) =>
   app.inject({ method: 'POST', url: '/api/guests', remoteAddress, headers: { ...writeHeaders(cookie), ...headers }, payload: { nickname } })
 
@@ -29,6 +31,48 @@ describe('POST /api/guests rate limit', () => {
     expect(Number(rejected.headers['retry-after'])).toBe(rejected.json().retryAfterSeconds)
     expect(rejected.body).not.toContain('198.51.100.1')
     expect((await create(app, '198.51.100.2')).statusCode).toBe(201)
+  })
+
+  it('still serves an existing session with 200 when the IP bucket is full', async () => {
+    const app = build()
+    const first = await create(app, '198.51.100.6')
+    const cookie = cookieHeader(first)
+    for (let i = 0; i < 19; i++) await create(app, '198.51.100.6')
+    expect((await create(app, '198.51.100.6')).statusCode).toBe(429)
+
+    const reused = await create(app, '198.51.100.6', 'Ana', {}, cookie)
+
+    expect(reused.statusCode).toBe(200)
+    expect(reused.json()).toMatchObject({ nickname: 'Ana' })
+  })
+
+  it('does not consume quota when the nickname is taken by a registered user', async () => {
+    await database.pool.query(
+      `insert into "user" (id, name, email, nickname, nickname_key, is_anonymous) values ('reg-1', 'Ñandú', 'n@example.invalid', 'Ñandú', 'ñandú', false)`,
+    )
+    const app = build()
+    for (let i = 0; i < 25; i++) expect((await create(app, '198.51.100.7', 'Ñandú')).statusCode).toBe(409)
+    expect(await consumed()).toBe(0)
+    expect((await create(app, '198.51.100.7', 'Ana')).statusCode).toBe(201)
+  })
+
+  it('does not consume quota when the creation transaction fails and rolls back', async () => {
+    await database.pool.query(`
+      create or replace function test_fail_session() returns trigger language plpgsql as $$ begin raise exception 'boom'; end $$;
+      drop trigger if exists test_fail_session on session;
+      create trigger test_fail_session before insert on session for each row execute function test_fail_session();`)
+    try {
+      const app = build()
+      for (let i = 0; i < 5; i++) expect((await create(app, '198.51.100.8')).statusCode).toBe(500)
+      expect(await consumed()).toBe(0)
+    } finally {
+      await database.pool.query('drop trigger if exists test_fail_session on session')
+    }
+  })
+
+  it('consumes exactly one slot per successful creation', async () => {
+    await create(build(), '198.51.100.9')
+    expect(await consumed()).toBe(1)
   })
 
   it('does not spend quota on invalid nicknames or on requests that reuse an existing session', async () => {

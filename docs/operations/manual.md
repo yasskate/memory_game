@@ -89,7 +89,7 @@ Ningún valor secreto vive en el repo. `.railway/railway.ts` los declara con `pr
 |---|---|---|
 | `BETTER_AUTH_SECRET` | Dashboard de Railway, servicio `server`, **un valor aleatorio distinto por entorno** | **Pendiente.** Obligatorio desde el PR 2 de la fase 4: el servidor no arranca sin él (falla cerrado). Crearlo en ambos entornos antes de fusionar ese PR. La migración corre en pre-deploy, así que puede quedar aplicada aunque el despliegue falle por falta del secreto |
 | `HEALTHCHECK_URL` | Dashboard de Railway, servicio `cleanup`, por entorno | **Pendiente** (falta la cuenta de Healthchecks.io) |
-| `CLIENT_IP_HEADER` | Dashboard de Railway, servicio `server`, por entorno | **Pendiente, opcional.** `x-real-ip` o sin definir. Ver "Cuotas y IP del cliente" |
+| `CLIENT_IP_HEADER` | Dashboard de Railway, servicio `server`, por entorno | **Pendiente. Bloqueo de activación** del multijugador público. `x-real-ip` o sin definir; declarada con `preserve()` en `railway.ts`. Ver "Cuotas y IP del cliente" |
 | `PRODUCTION_DEPLOY_KEY` | Secreto del GitHub Environment `production-release` | Configurado |
 
 Las demás variables (`DATABASE_URL`, `BETTER_AUTH_URL`, `WEB_ORIGIN`, `HOST`, `LOG_LEVEL`) las declara `railway.ts`. `VITE_API_URL` de la web aún no está definida en Vercel; la web no la consume hasta la fase 4 (ver pendientes).
@@ -104,7 +104,7 @@ Las cuotas viven en Postgres (tabla `rate_limit_windows`, ventanas fijas con ups
 2. Cambiar el valor de `X-Real-IP` en cada petición. Si aun así llega el `429` a la 21.ª, el borde lo sobrescribe y es seguro dejar la variable activa. Si el cambio de valor permite superar las 20 peticiones, el borde lo deja pasar: dejar la variable sin definir.
 3. Un valor ausente o que no sea una IP válida cae a la dirección del socket.
 
-Hasta completar esa verificación, la variable queda sin definir en producción. El servidor no debe ser alcanzable por una vía que no pase por el borde de Railway (red privada de otros servicios) mientras la variable esté activa.
+**Bloqueo de activación:** mientras `CLIENT_IP_HEADER` no esté verificada y definida, todos los clientes comparten un único cupo de 20 invitados por hora. No se debe habilitar el multijugador público (`VERSUS_ENABLED`) en un entorno hasta verificar `X-Real-IP` en staging y definir la variable allí y en producción. `cleanup` conserva cada ventana 1 hora después de su fin, para que la diferencia entre el reloj de la app y el de la base no borre una ventana viva. Un cupo solo se consume al intentar crear un invitado de verdad: reutilizar una sesión no lo toca, y se devuelve si la creación falla antes de confirmarse (nick tomado, error de transacción). El servidor no debe ser alcanzable por una vía que no pase por el borde de Railway (red privada de otros servicios) mientras la variable esté activa.
 
 ### Rotar la llave de despliegue
 

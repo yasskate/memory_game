@@ -5,7 +5,7 @@ import type { ServerConfig } from '../config'
 import type { Database } from '../db/client'
 import * as schema from '../db/schema'
 import { scrubSecrets } from '../logging'
-import { guestIdentity } from './guestPlugin'
+import { guestIdentity, type ReserveGuestSlot } from './guestPlugin'
 import { withTransactionScope } from './nicknameLock'
 
 /** 184 days: the longest six calendar months, so the agreed period is never shortened (phase 4, adjustment 5). */
@@ -16,7 +16,17 @@ export const SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60
 export type AuthConfig = Pick<ServerConfig, 'authSecret' | 'authUrl' | 'webOrigin' | 'secureCookies'>
 export type AuthLog = (level: 'error' | 'warn', message: string) => void
 
-export const createAuth = ({ db, config, log }: { db: Database['db']; config: AuthConfig; log?: AuthLog }) =>
+export const createAuth = ({
+  db,
+  config,
+  log,
+  reserveGuestSlot,
+}: {
+  db: Database['db']
+  config: AuthConfig
+  log?: AuthLog
+  reserveGuestSlot?: ReserveGuestSlot
+}) =>
   betterAuth({
     secret: config.authSecret,
     baseURL: config.authUrl,
@@ -48,7 +58,7 @@ export const createAuth = ({ db, config, log }: { db: Database['db']; config: Au
         if (level === 'error' || level === 'warn') log?.(level, scrubSecrets(String(message)))
       },
     },
-    plugins: [anonymous({ disableDeleteAnonymousUser: true }), guestIdentity()],
+    plugins: [anonymous({ disableDeleteAnonymousUser: true }), guestIdentity({ ...(reserveGuestSlot && { reserveSlot: reserveGuestSlot }) })],
   })
 
 export type Auth = ReturnType<typeof createAuth>
