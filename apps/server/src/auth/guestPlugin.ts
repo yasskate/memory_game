@@ -5,6 +5,7 @@ import { deleteSessionCookie, setSessionCookie } from 'better-auth/cookies'
 import { sql } from 'drizzle-orm'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import type { TransactionLike } from '../limits/limiter'
 import { currentTransaction, isRegisteredNickname, lockNickname } from './nicknameLock'
 
 /** What the web app learns about the user. Never carries tokens, emails or Better Auth internals. */
@@ -25,8 +26,11 @@ const nicknameBody = z.object({ nickname: z.string() })
 // createGuest also receives the quota subject (a keyed hash computed by the route). Internal: this endpoint is not mounted over HTTP.
 const createGuestBody = nicknameBody.extend({ quotaKey: z.string().optional() })
 
-/** Reserves one guest-creation slot for a subject (throws when the quota is spent). `refund` returns it, once. */
-export type ReserveGuestSlot = (subject: string) => Promise<{ refund: () => Promise<void> }>
+/**
+ * Takes one guest-creation slot for a subject inside the creation transaction (throws `RateLimitedError` when the
+ * quota is spent, which rolls the transaction back). Slot and guest commit or roll back together.
+ */
+export type ReserveGuestSlot = (tx: TransactionLike, subject: string) => Promise<void>
 
 type CookieArgs = Parameters<typeof setSessionCookie>[1]
 type Session = CookieArgs['session']
@@ -136,53 +140,43 @@ export const guestIdentity = ({ reserveSlot }: { reserveSlot?: ReserveGuestSlot 
         return ctx.json({ identity: toPublicIdentity(existing.user), created: false })
       }
 
-      // Only a real creation attempt takes a slot (reusing a session above never does). It is given back when
-      // the transaction fails (validation, nickname conflict, rollback) and kept once it has committed.
-      const slot = quotaKey !== undefined ? await reserveSlot?.(quotaKey) : undefined
-
       // The adapter's own transaction object (`trx`) is the one that rolls back: Better Auth's internalAdapter
       // helpers do not join a transaction opened from here (proof of concept, better-auth.integration.test.ts).
-      let created: { user: User; session: Session }
-      try {
-        created = await ctx.context.adapter.transaction(async trx => {
-          const transaction = currentTransaction()
-          await lockNickname(transaction, key)
-          if (await isRegisteredNickname(transaction, key)) throw APIError.from('CONFLICT', NICKNAME_TAKEN)
-  
-          const now = new Date()
-          const user = await trx.create<User>({
-            model: 'user',
-            data: {
-              // A placeholder that is never shown or mailed (`.invalid` cannot resolve).
-              email: `guest-${randomUUID()}@anonymous.invalid`,
-              emailVerified: false,
-              isAnonymous: true,
-              name: 'Anonymous',
-              nickname,
-              nicknameKey: key,
-              createdAt: now,
-              updatedAt: now,
-            },
-          })
-          const session = await trx.create<Session>({
-            model: 'session',
-            data: {
-              userId: user.id,
-              token: randomBytes(24).toString('base64url'),
-              expiresAt: new Date(now.getTime() + ctx.context.sessionConfig.expiresIn * 1000),
-              createdAt: now,
-              updatedAt: now,
-            },
-          })
-          return { user, session }
-        })
-      } catch (error) {
-        await slot?.refund().catch(() => {})
-        throw error
-      }
+      const { user, session } = await ctx.context.adapter.transaction(async trx => {
+        const transaction = currentTransaction()
+        await lockNickname(transaction, key)
+        if (await isRegisteredNickname(transaction, key)) throw APIError.from('CONFLICT', NICKNAME_TAKEN)
+        // Only a real creation attempt takes a slot (reusing a session above never does), in this same transaction.
+        if (quotaKey !== undefined) await reserveSlot?.(transaction, quotaKey)
 
-      // Committed: the slot stays spent even if setting the cookie fails.
-      const { user, session } = created
+        const now = new Date()
+        const user = await trx.create<User>({
+          model: 'user',
+          data: {
+            // A placeholder that is never shown or mailed (`.invalid` cannot resolve).
+            email: `guest-${randomUUID()}@anonymous.invalid`,
+            emailVerified: false,
+            isAnonymous: true,
+            name: 'Anonymous',
+            nickname,
+            nicknameKey: key,
+            createdAt: now,
+            updatedAt: now,
+          },
+        })
+        const session = await trx.create<Session>({
+          model: 'session',
+          data: {
+            userId: user.id,
+            token: randomBytes(24).toString('base64url'),
+            expiresAt: new Date(now.getTime() + ctx.context.sessionConfig.expiresIn * 1000),
+            createdAt: now,
+            updatedAt: now,
+          },
+        })
+        return { user, session }
+      })
+
       await setSessionCookie(ctx, { session, user })
       return ctx.json({ identity: toPublicIdentity(user), created: true })
     }),

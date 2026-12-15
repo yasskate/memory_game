@@ -1,3 +1,4 @@
+import { sql, type SQL } from 'drizzle-orm'
 import type pg from 'pg'
 
 export interface LimitDefinition {
@@ -48,9 +49,10 @@ const CONSUME_SQL = `
   where rate_limit_windows.count < $3
   returning count`
 
-const REFUND_SQL = `
-  update rate_limit_windows set count = count - 1
-  where key = $1 and window_start = $2 and count > 0`
+/** A Drizzle transaction (or database): anything that executes a `sql` template. */
+export interface TransactionLike {
+  execute(query: SQL): Promise<{ rows: unknown[] }>
+}
 
 export interface LimiterOptions {
   pool: Pick<pg.Pool, 'query'>
@@ -75,26 +77,30 @@ export const createLimiter = ({ pool, now = Date.now }: LimiterOptions) => {
     return { allowed: true, remaining: definition.limit - Number(rows[0].count), windowStart }
   }
 
-  const refund = async (definition: LimitDefinition, subject: string, windowStart: number) => {
-    await pool.query(REFUND_SQL, [`${definition.name}:${subject}`, new Date(windowStart)])
-  }
-
-  /** Consumes one operation or throws `RateLimitedError`. The returned `refund` undoes it, once (for work that fails before it commits). */
+  /** Consumes one operation or throws `RateLimitedError`. */
   const enforce = async (definition: LimitDefinition, subject: string) => {
     const result = await consume(definition, subject)
     if (!result.allowed) throw new RateLimitedError(definition.name, result.retryAfterSeconds)
-    // A reservation gives its slot back at most once, however many times (or how concurrently) it is released.
-    let released = false
-    return {
-      refund: async () => {
-        if (released) return
-        released = true
-        await refund(definition, subject, result.windowStart)
-      },
-    }
   }
 
-  return { consume, refund, enforce }
+  /**
+   * Like `enforce`, but on the caller's transaction: the slot and the work it guards commit or roll back together,
+   * so nothing needs refunding (an acknowledgement lost after a commit cannot return a slot whose work exists).
+   * Throws `RateLimitedError` inside the transaction, which rolls it back.
+   */
+  const consumeIn = async (tx: TransactionLike, definition: LimitDefinition, subject: string) => {
+    const current = now()
+    const windowStart = windowStartOf(definition.windowMs, current)
+    const { rows } = await tx.execute(sql`
+      insert into rate_limit_windows (key, window_start, count, expires_at)
+      values (${`${definition.name}:${subject}`}, ${new Date(windowStart)}, 1, ${new Date(windowStart + definition.windowMs)})
+      on conflict (key, window_start) do update set count = rate_limit_windows.count + 1
+      where rate_limit_windows.count < ${definition.limit}
+      returning count`)
+    if (rows.length === 0) throw new RateLimitedError(definition.name, retryAfter(windowStart, definition.windowMs, current))
+  }
+
+  return { consume, enforce, consumeIn }
 }
 
 export type Limiter = ReturnType<typeof createLimiter>

@@ -53,28 +53,51 @@ describe('Postgres limiter', () => {
     await expect(limiter.enforce(def, 'ip:a')).rejects.toBeInstanceOf(RateLimitedError)
   })
 
-  it('refund gives back a consumed slot', async () => {
-    const limiter = createLimiter({ pool: database.pool, now: () => T0 })
-    const def = { name: 't', limit: 1, windowMs: HOUR }
-    const { refund } = await limiter.enforce(def, 'ip:a')
-    await refund()
-    await refund()
-    expect((await limiter.consume(def, 'ip:a')).allowed).toBe(true)
-  })
-
-  it('refunds each reservation at most once, even concurrently, and never takes another reservation slot', async () => {
-    const limiter = createLimiter({ pool: database.pool, now: () => T0 })
+  describe('inside a caller transaction (consumeIn)', () => {
     const def = { name: 't', limit: 2, windowMs: HOUR }
-    const first = await limiter.enforce(def, 'ip:a')
-    await limiter.enforce(def, 'ip:a')
+    const total = async () =>
+      Number((await database.pool.query('select coalesce(sum(count), 0) as total from rate_limit_windows')).rows[0].total)
 
-    await Promise.all([first.refund(), first.refund(), first.refund()])
-    await first.refund()
+    it('counts when the transaction commits', async () => {
+      const limiter = createLimiter({ pool: database.pool, now: () => T0 })
+      await database.db.transaction(tx => limiter.consumeIn(tx, def, 'ip:a'))
+      expect(await total()).toBe(1)
+    })
 
-    const { rows } = await database.pool.query('select count from rate_limit_windows')
-    expect(rows).toEqual([{ count: 1 }])
-    expect((await limiter.consume(def, 'ip:a')).allowed).toBe(true)
-    expect((await limiter.consume(def, 'ip:a')).allowed).toBe(false)
+    it('rolls the count back with the transaction, so a failed or unacknowledged unit of work never keeps a slot', async () => {
+      const limiter = createLimiter({ pool: database.pool, now: () => T0 })
+      await expect(
+        database.db.transaction(async tx => {
+          await limiter.consumeIn(tx, def, 'ip:a')
+          throw new Error('boom after the work')
+        }),
+      ).rejects.toThrow('boom after the work')
+      expect(await total()).toBe(0)
+    })
+
+    it('throws the typed error inside the transaction when over the limit', async () => {
+      const limiter = createLimiter({ pool: database.pool, now: () => T0 })
+      for (let i = 0; i < 2; i++) await database.db.transaction(tx => limiter.consumeIn(tx, def, 'ip:a'))
+      await expect(database.db.transaction(tx => limiter.consumeIn(tx, def, 'ip:a'))).rejects.toMatchObject({
+        limit: 't',
+        retryAfterSeconds: 3600,
+      })
+      expect(await total()).toBe(2)
+    })
+
+    it('never exceeds the limit with concurrent transactions from two pools', async () => {
+      const a = createLimiter({ pool: database.pool, now: () => T0 })
+      const b = createLimiter({ pool: other.pool, now: () => T0 })
+      const results = await Promise.allSettled(
+        Array.from({ length: 12 }, (_, i) =>
+          i % 2
+            ? database.db.transaction(tx => a.consumeIn(tx, def, 'ip:a'))
+            : other.db.transaction(tx => b.consumeIn(tx, def, 'ip:a')),
+        ),
+      )
+      expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(2)
+      expect(await total()).toBe(2)
+    })
   })
 
   it('cleanup removes expired windows and keeps current ones', async () => {

@@ -70,6 +70,15 @@ describe('POST /api/guests rate limit', () => {
     }
   })
 
+  it('never creates more than 20 guests from one IP under concurrent requests', async () => {
+    const app = build()
+    const responses = await Promise.all(Array.from({ length: 40 }, (_, i) => create(app, '198.51.100.10', `Ana${i}`)))
+    expect(responses.filter(r => r.statusCode === 201)).toHaveLength(20)
+    expect(responses.filter(r => r.statusCode === 429)).toHaveLength(20)
+    expect(Number((await database.pool.query('select count(*) from "user"')).rows[0].count)).toBe(20)
+    expect(await consumed()).toBe(20)
+  })
+
   it('consumes exactly one slot per successful creation', async () => {
     await create(build(), '198.51.100.9')
     expect(await consumed()).toBe(1)
