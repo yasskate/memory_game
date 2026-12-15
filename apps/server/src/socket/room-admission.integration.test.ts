@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { connectTestDatabase } from '../integration/database'
 import { cookieHeader, writeHeaders } from '../integration/identityApp'
+import type { RealtimeHooks } from './realtime'
 import { closed, connectClient, lockHolder, opened, recorder, startServer, until, type TestServer, type TestSocket } from '../integration/socketApp'
 
 const database = connectTestDatabase()
@@ -20,7 +21,7 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map(server => server.close()))
 })
 
-const boot = async (instanceId?: string, logger?: Parameters<typeof startServer>[1] extends infer O ? (O extends { logger?: infer L } ? L : never) : never, hooks?: { afterLeaveSnapshot?: () => Promise<void> }) => {
+const boot = async (instanceId?: string, logger?: Parameters<typeof startServer>[1] extends infer O ? (O extends { logger?: infer L } ? L : never) : never, hooks?: RealtimeHooks) => {
   const server = await startServer(database, { ...(instanceId && { instanceId }), ...(logger && { logger }), ...(hooks && { hooks }) })
   servers.push(server)
   return server
@@ -488,29 +489,66 @@ describe('review round 1', () => {
   })
 
   it('a replacement queued in room A does not hit a socket that moved to room B', async () => {
-    const server = await boot()
+    const queued: string[] = []
+    const occupied: number[][] = []
+    let server!: TestServer
+    server = await boot(undefined, undefined, {
+      joinQueued: code => queued.push(code),
+      beforeOccupy: code => occupied.push(server.realtime.occupantsOf(code).map(entry => entry.seat)),
+    })
     const [creator, other] = [await guest(server, 'Cris'), await guest(server, 'Otro')]
     const [a, b] = [await challenge(server, creator), await challenge(server, creator)]
     const [tab1, tab2] = [await connect(server, creator), await connect(server, creator)]
     const visitor = await connect(server, other)
     await join(tab1.socket, a.code)
-    const joins = async () => Number((await database.pool.query(`select coalesce(sum(count), 0) as n from rate_limit_windows where key like 'room-join:%'`)).rows[0].n)
     const holder = await lockSessionOf(other)
     try {
       const blocked = join(visitor.socket, a.code)
       await holder.blocked()
       // Room A's queue is busy: tab 2's replacing join waits behind it.
       const replacing = join(tab2.socket, a.code)
-      await until('the replacing join reached room A', async () => (await joins()) >= 3)
+      await until('the replacing join entered room A', () => queued.filter(code => code === a.code).length >= 3)
       expect(await join(tab1.socket, b.code)).toEqual({ ok: true, seat: 0 })
       await holder.release()
       expect(await blocked).toEqual({ ok: true, seat: 1 })
       expect(await replacing).toEqual({ ok: true, seat: 0 })
+      // When the replacement ran, the old occupant was still registered (and the visitor's seat too).
+      expect(occupied.at(-1)).toEqual([0, 1])
       expect(tab1.rec.named('connection:replaced')).toEqual([])
       expect(tab1.socket.connected).toBe(true)
       expect(await tab1.socket.emitWithAck('room:leave', { matchId: b.matchId })).toEqual({ ok: true })
     } finally {
       await holder.release()
     }
+  })
+
+  it('a stale departure cannot evict a seat taken after the room was rebuilt', async () => {
+    let gate: () => void = () => undefined
+    let paused: () => void = () => undefined
+    let used = false
+    const reached = new Promise<void>(resolve => (paused = resolve))
+    const queued: string[] = []
+    const server = await boot(undefined, undefined, {
+      afterLeaveSnapshot: () => (used ? Promise.resolve() : ((used = true), new Promise<void>(resolve => { paused(); gate = resolve }))),
+      joinQueued: code => queued.push(code),
+    })
+    const [creator, other] = [await guest(server, 'Cris'), await guest(server, 'Otro')]
+    const { code, matchId } = await challenge(server, creator)
+    const [tab1, tab2, visitor] = [await connect(server, creator), await connect(server, creator), await connect(server, other)]
+    await join(tab1.socket, code)
+    // The sole occupant's leave pauses; another tab's join queues behind it; then the first tab goes away.
+    void tab1.socket.emitWithAck('room:leave', { matchId }).catch(() => undefined)
+    await reached
+    const joining = join(tab2.socket, code)
+    await until('the second tab entered the room queue', () => queued.filter(entry => entry === code).length >= 2)
+    const firstId = tab1.socket.id!
+    tab1.socket.close()
+    await until('the server saw the first tab leave', () => !server.realtime.io.sockets.sockets.has(firstId))
+    gate()
+    expect(await joining).toEqual({ ok: true, seat: 0 })
+    // The visitor's join queues after the first tab's stale departure: it must still see the second tab seated.
+    expect(await join(visitor.socket, code)).toEqual({ ok: true, seat: 1 })
+    expect(visitor.rec.states().at(-1)?.players[0]).toMatchObject({ seat: 0, connected: true })
+    await until('the second tab saw the visitor', () => tab2.rec.states().at(-1)?.players.length === 2)
   })
 })

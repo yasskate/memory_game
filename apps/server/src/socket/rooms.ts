@@ -28,7 +28,9 @@ const PHASE = { waiting: 'waiting', playing: 'playing', finished: 'finished', ex
  * itself lives in Postgres; a room here is only a cache of who is connected on this process.
  */
 export const createRoomRegistry = (now: () => Date = () => new Date()) => {
-  const rooms = new Map<string, { seats: [Occupant | null, Occupant | null]; nextGeneration: number }>()
+  // One counter for every room and never reset: a room that is deleted and rebuilt cannot reuse a generation.
+  let lastGeneration = 0
+  const rooms = new Map<string, { seats: [Occupant | null, Occupant | null] }>()
   const queues = new Map<string, Promise<unknown>>()
 
   /** Runs `task` after everything queued before it for the same room; a failing task does not block the next. */
@@ -43,7 +45,7 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
   const roomOf = (code: string) => {
     let room = rooms.get(code)
     if (!room) {
-      room = { seats: [null, null], nextGeneration: 1 }
+      room = { seats: [null, null] }
       rooms.set(code, room)
     }
     return room
@@ -54,15 +56,16 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
     const room = roomOf(code)
     const current = room.seats[seat]
     if (current?.socket === socket) return { replaced: null, generation: current.generation }
-    const generation = room.nextGeneration++
+    const generation = ++lastGeneration
     room.seats[seat] = { socket, generation }
     return { replaced: current ? { socket: current.socket, generation: current.generation } : null, generation }
   }
 
-  /** Frees the seat if this generation still holds it. False means a newer connection owns it: ignore the event. */
-  const vacate = (code: string, seat: 0 | 1, generation: number) => {
+  /** Frees the seat if this generation, held by this very socket, still holds it. False: a newer connection owns it, ignore the event. */
+  const vacate = (code: string, seat: 0 | 1, generation: number, socket: RealtimeSocket) => {
     const room = rooms.get(code)
-    if (room?.seats[seat]?.generation !== generation) return false
+    const holder = room?.seats[seat]
+    if (!room || holder?.generation !== generation || holder.socket !== socket) return false
     room.seats[seat] = null
     if (!room.seats[0] && !room.seats[1]) rooms.delete(code)
     return true

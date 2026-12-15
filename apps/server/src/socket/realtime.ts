@@ -41,6 +41,16 @@ const rateLimited = (definition: LimitDefinition, retryAfterSeconds: number) =>
     retryAfterSeconds,
   }) as const
 
+/** Observation and pause points for race tests; each is called at one fixed place in a command. */
+export interface RealtimeHooks {
+  /** A leave finished reading the match and is about to act on it. May pause the command. */
+  afterLeaveSnapshot?: () => Promise<void>
+  /** A join has entered its room's queue (after its rate limit, before any admission work). */
+  joinQueued?: (code: string) => void
+  /** A join was admitted and is about to take its seat; the previous occupants are still registered. */
+  beforeOccupy?: (code: string) => void
+}
+
 export interface RealtimeOptions {
   identity: Identity
   limits: HttpLimits
@@ -51,12 +61,13 @@ export interface RealtimeOptions {
   instanceId: string
   /** HTTP writes notify it after their commit so connected rooms refresh. */
   roomEvents?: RoomEvents
-  /** Test seam: lets a test pause a command between two of its awaits. Never set in production. */
-  hooks?: { afterLeaveSnapshot?: () => Promise<void> }
+  /** Test seams (see `RealtimeHooks`). Ignored unless `NODE_ENV` is `test`, so production cannot set them. */
+  hooks?: RealtimeHooks
   now?: () => number
 }
 
-export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, hooks, now = Date.now }: RealtimeOptions) => {
+export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, hooks: requestedHooks, now = Date.now }: RealtimeOptions) => {
+  const hooks = process.env.NODE_ENV === 'test' ? requestedHooks : undefined
   const log = (message: string, fields: Record<string, unknown> = {}) => app.log.info(fields, message)
   const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(app.server, {
     // Larger messages close the connection: nothing the protocol sends comes close (ADR-0018).
@@ -119,8 +130,8 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
   const depart = (socket: RealtimeSocket, expected: NonNullable<SocketData['membership']>) =>
     registry
       .enqueue(expected.code, async () => {
-        if (!registry.vacate(expected.code, expected.seat, expected.generation)) return
-        // Generations count per room: only the same match, seat and generation is this membership.
+        if (!registry.vacate(expected.code, expected.seat, expected.generation, socket)) return
+        // Only the same match, seat and generation is this membership.
         if (sameMembership(socket.data.membership, expected)) delete socket.data.membership
         if (!registry.hasPeer(expected.code, expected.seat)) return
         await publish(expected.code)
@@ -134,7 +145,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         await publish(code, snapshot => {
           for (const occupant of registry.occupants(code)) {
             if (snapshot.players.find(player => player.seat === occupant.seat)?.userId === occupant.socket.data.userId) continue
-            registry.vacate(code, occupant.seat, occupant.generation)
+            registry.vacate(code, occupant.seat, occupant.generation, occupant.socket)
             // The socket may have moved to another room while this waited: only its own membership goes.
             const held = { code, matchId: snapshot.matchId, seat: occupant.seat, generation: occupant.generation }
             if (sameMembership(occupant.socket.data.membership, held)) delete occupant.socket.data.membership
@@ -158,6 +169,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         limits.rejections.record(ROOM_JOIN_LIMIT.name, connectionId)
         return rateLimited(ROOM_JOIN_LIMIT, error.retryAfterSeconds)
       }
+      hooks?.joinQueued?.(code)
       return registry.enqueue(code, async () => {
         const result = await admission.admit({ userId: socket.data.userId, sessionId: socket.data.sessionId, code })
         if (!result.ok) {
@@ -171,6 +183,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         // A socket holds one seat: joining another room gives up the previous one.
         const previous = socket.data.membership
         if (previous && previous.code !== code) void depart(socket, previous)
+        hooks?.beforeOccupy?.(code)
         const { replaced, generation } = registry.occupy(code, result.seat, socket)
         socket.data.membership = { code, matchId: result.snapshot.matchId, seat: result.seat, generation }
         if (replaced) {
@@ -209,7 +222,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
           }
         }
         // The creator only goes away: the challenge stays open for them to come back.
-        registry.vacate(held.code, held.seat, held.generation)
+        registry.vacate(held.code, held.seat, held.generation, socket)
         // The release above awaited: only delete the membership that is still this one.
         if (sameMembership(socket.data.membership, held)) delete socket.data.membership
         await publish(held.code)
@@ -245,5 +258,5 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     })
   })
 
-  return { io, instanceId, claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
+  return { io, instanceId, occupantsOf: (code: string) => registry.occupants(code).map(({ seat }) => ({ seat })), claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
 }
