@@ -19,16 +19,21 @@ interface Setup {
   path?: string
   noApi?: boolean
   /** The session lookup fails (server error). */
-  sessionError?: boolean
+  sessionError?: boolean | number
   /** Keep the history entry (a reload or a return to the page). */
   keepHistory?: boolean
 }
 
 const setup = ({ session = null, features = { versus: true }, matches = {}, preview, path = '/', noApi, keepHistory, sessionError }: Setup = {}) => {
   if (!keepHistory) window.history.replaceState(null, '', path)
+  // `true` fails every lookup; a number fails that many lookups and then answers.
+  let sessionFailures: number = sessionError === true ? Infinity : sessionError === false ? 0 : (sessionError ?? 0)
   const identityApi: IdentityApi = {
     getSession: vi.fn(async () => {
-      if (sessionError) throw new IdentityError('server')
+      if (sessionFailures > 0) {
+        sessionFailures -= 1
+        throw new IdentityError('server')
+      }
       return session
     }),
     createGuest: vi.fn(async (nickname: string) => ({ id: 'u2', nickname, isGuest: true })),
@@ -466,6 +471,41 @@ describe('the creator keeps the share panel without depending on the socket', ()
     act(() => socket.emitsOf('room:join')[0]!.ack!({ ok: true, seat: 0 }))
     act(() => socket.serverEmit('room:state', roomView('playing')))
     await waitFor(() => expect(screen.queryByLabelText('Enlace del reto')).not.toBeInTheDocument())
+  })
+})
+
+describe('late answers and stored messages', () => {
+  it('ignores a cancel that completes after leaving the share screen', async () => {
+    let finish!: () => void
+    const cancel = vi.fn(() => new Promise<void>(r => (finish = r)))
+    const { user } = setup({ session: ANA, matches: { cancel } })
+    await startCreate(user)
+    await user.click(await screen.findByRole('button', { name: 'Cancelar reto' }))
+    await user.click(await screen.findByRole('button', { name: 'Apodo: Ana. Cambiar' }))
+    await user.click(screen.getByRole('button', { name: 'Volver al inicio' }))
+    await user.click(await createButton())
+    expect(await screen.findByRole('button', { name: 'Crear reto' })).toBeInTheDocument()
+    await act(async () => finish())
+    expect(screen.getByRole('button', { name: 'Crear reto' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '¿Cómo quieres jugar?' })).not.toBeInTheDocument()
+  })
+
+  it('translates the cancellation notice again when the language changes', async () => {
+    const { user } = setup({ session: ANA })
+    await startCreate(user)
+    await user.click(await screen.findByRole('button', { name: 'Cancelar reto' }))
+    expect(await screen.findByText('Reto cancelado.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'English' }))
+    expect(screen.getByText('Challenge cancelled.')).toBeInTheDocument()
+  })
+
+  it('offers re-entry on a full challenge when the session lookup failed, through the identity gate retry', async () => {
+    const { user } = setup({ session: ANA, sessionError: 1, path: `/r/${CODE}`, preview: { difficulty: 'easy', creatorNickname: 'Zorro', status: 'full', expiresAt: '2026-12-16T12:00:00.000Z' } })
+    expect(await screen.findByText(/ya tiene rival/)).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Volver a la sala' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Intentar de nuevo' }))
+    expect(await screen.findByRole('heading', { name: 'Sala del reto' })).toBeInTheDocument()
   })
 })
 

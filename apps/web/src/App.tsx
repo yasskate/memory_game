@@ -59,7 +59,7 @@ function App({ services: injected }: AppProps) {
   const { route, navigate, replace, navigated } = useRoute()
   const [versusAvailable, setVersusAvailable] = useState(false)
   const [creating, setCreating] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<'cancelled' | null>(null)
   const {
     bestMoves,
     cards,
@@ -93,8 +93,8 @@ function App({ services: injected }: AppProps) {
   const go = (next: Route) => {
     navigate(next)
   }
-  const goHome = (message: string | null = null) => {
-    setNotice(message)
+  const goHome = (next: 'cancelled' | null = null) => {
+    setNotice(next)
     go({ name: 'home' })
   }
 
@@ -175,7 +175,7 @@ function App({ services: injected }: AppProps) {
           difficulty={difficulty}
           versusAvailable={versusAvailable && matchesApi !== null}
           focusHeading={navigated}
-          notice={notice}
+          notice={notice === 'cancelled' ? strings.challenge.cancelled : null}
           onChangeDifficulty={changeDifficulty}
           onSolo={() => go({ name: 'solo' })}
           onChallenge={() => go({ name: 'create' })}
@@ -211,7 +211,7 @@ function App({ services: injected }: AppProps) {
       {route.name === 'share' && (
         <ScreenContainer as='div'>
           {matchesApi ? (
-            <ShareScreen strings={strings} challenge={route.challenge} matches={matchesApi} socket={socket} onExit={cancelled => goHome(cancelled ? strings.challenge.cancelled : null)} />
+            <ShareScreen strings={strings} challenge={route.challenge} matches={matchesApi} socket={socket} onExit={cancelled => goHome(cancelled ? 'cancelled' : null)} />
           ) : null}
         </ScreenContainer>
       )}

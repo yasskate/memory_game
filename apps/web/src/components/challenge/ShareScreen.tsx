@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useScreenFocus } from '../../hooks/useScreenFocus'
 import type { TranslationStrings } from '../../i18n/translations'
 import type { SharedChallenge } from '../../routing/route'
@@ -21,12 +21,24 @@ const ShareScreen = ({ strings, challenge, matches, socket, onExit }: ShareScree
   const [inRoom, setInRoom] = useState(false)
   const [cancelFailure, setCancelFailure] = useState<Failure | null>(null)
   const headingRef = useScreenFocus()
+  // A cancel answered after this screen is gone must not navigate away from whatever the player does now.
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const cancel = () => {
     setCancelFailure(null)
     matches.cancel(challenge.code).then(
-      () => onExit(true),
-      error => setCancelFailure(toFailure(error)),
+      () => {
+        if (mountedRef.current) onExit(true)
+      },
+      error => {
+        if (mountedRef.current) setCancelFailure(toFailure(error))
+      },
     )
   }
 

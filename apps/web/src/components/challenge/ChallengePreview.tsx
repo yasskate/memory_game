@@ -57,7 +57,8 @@ const ChallengePreview = ({ strings, language, code, matches, socket, identity, 
   const preview = load.name === 'ready' ? load.preview : null
   const failure = load.name === 'failed' ? describeFailure(errors, load.failure) : null
   // A seated player (creator, reserved guest, another device) must still be able to re-enter: the server authorizes the seat.
-  const canReturn = preview?.status === 'full' && identity.identity !== null
+  // When the session lookup failed the identity gate offers the retry, so re-entry stays reachable.
+  const canReturn = preview?.status === 'full' && (identity.identity !== null || identity.state.status === 'error')
   const unavailable = preview && preview.status !== 'available' ? errors[preview.status] : null
 
   return (
