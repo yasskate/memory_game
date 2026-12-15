@@ -1,5 +1,5 @@
 import { validateNickname } from '@memory-game/game'
-import { nicknameWords } from './nicknameWords'
+import { animalsOf, nicknameWords } from './nicknameWords'
 import type { Language } from './translations'
 
 export interface SuggestionOptions {
@@ -19,7 +19,7 @@ const pick = <T>(items: readonly T[], random: () => number): T =>
 /** Builds one candidate: animal + adjective + two digits, in the language's own order. */
 export function buildSuggestion(language: Language, random: () => number = Math.random): string {
   const words = nicknameWords[language]
-  const animal = pick(words.animals, random)
+  const animal = pick(animalsOf(language), random)
   const adjective = pick(words.adjectives, random)
   const number = String(Math.min(99, Math.floor(random() * 100))).padStart(2, '0')
   return words.adjectiveFirst ? `${adjective}${animal}${number}` : `${animal}${adjective}${number}`

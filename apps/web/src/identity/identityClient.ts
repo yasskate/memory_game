@@ -27,19 +27,23 @@ export class IdentityError extends Error {
 /** What the UI needs from the server. Tests use a fake; the HTTP implementation is below. */
 export interface IdentityApi {
   /** Current session identity, or `null` when there is none (absent or expired). */
-  getSession(): Promise<Identity | null>
+  getSession(signal?: AbortSignal): Promise<Identity | null>
   /** Creates the guest user, nickname and session in one call. Rejects with `IdentityError`. */
-  createGuest(nickname: string): Promise<Identity>
+  createGuest(nickname: string, signal?: AbortSignal): Promise<Identity>
   /** Advisory only: the write is the authoritative check (phase 4, adjustment 7). */
-  checkAvailability(nickname: string): Promise<boolean>
+  checkAvailability(nickname: string, signal?: AbortSignal): Promise<boolean>
   /** Changes the nickname of the current guest; resolves with the confirmed identity. */
-  updateNickname(nickname: string): Promise<Identity>
+  updateNickname(nickname: string, signal?: AbortSignal): Promise<Identity>
 }
 
 export interface HttpIdentityApiOptions {
   baseUrl: string
   fetch?: typeof fetch
+  /** A request that takes longer than this is aborted and reported as a network failure. */
+  timeoutMs?: number
 }
+
+export const REQUEST_TIMEOUT_MS = 10_000
 
 const availabilitySchema = z.object({ available: z.boolean() })
 
@@ -71,19 +75,47 @@ async function toError(response: Response): Promise<IdentityError> {
   return new IdentityError('server')
 }
 
-export function createHttpIdentityApi({ baseUrl, fetch: fetchImpl }: HttpIdentityApiOptions): IdentityApi {
+export function createHttpIdentityApi({
+  baseUrl,
+  fetch: fetchImpl,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+}: HttpIdentityApiOptions): IdentityApi {
   const root = baseUrl.replace(/\/+$/, '')
 
-  async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  /** Fetches and reads the response under one timeout; an abort (timeout or caller) is a network failure. */
+  async function call<T>(
+    path: string,
+    init: RequestInit,
+    signal: AbortSignal | undefined,
+    handle: (response: Response) => Promise<T>,
+  ): Promise<T> {
     const doFetch = fetchImpl ?? globalThis.fetch.bind(globalThis)
     const headers = new Headers(init.headers)
     headers.set('X-Protocol-Version', String(PROTOCOL_VERSION))
     headers.set('Accept', 'application/json')
     if (init.body !== undefined) headers.set('Content-Type', 'application/json')
+
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    const timer = setTimeout(abort, timeoutMs)
+    if (signal?.aborted) abort()
+    signal?.addEventListener('abort', abort, { once: true })
     try {
-      return await doFetch(`${root}${path}`, { ...init, headers, credentials: 'include' })
-    } catch {
+      const response = await doFetch(`${root}${path}`, {
+        ...init,
+        headers,
+        credentials: 'include',
+        signal: controller.signal,
+      })
+      const result = await handle(response)
+      if (controller.signal.aborted) throw new IdentityError('network')
+      return result
+    } catch (error) {
+      if (error instanceof IdentityError && !controller.signal.aborted) throw error
       throw new IdentityError('network')
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
     }
   }
 
@@ -95,25 +127,19 @@ export function createHttpIdentityApi({ baseUrl, fetch: fetchImpl }: HttpIdentit
     return parsed.data
   }
 
-  const send = (path: string, method: string, nickname: string) =>
-    request(path, { method, body: JSON.stringify({ nickname }) })
+  const write = (path: string, method: string, nickname: string, signal?: AbortSignal) =>
+    call(path, { method, body: JSON.stringify({ nickname }) }, signal, response => parse(response, identitySchema))
 
   return {
-    async getSession() {
-      const response = await request(paths.session)
-      // No session is a normal state, not an error.
-      if (response.status === 401) return null
-      return parse(response, identitySchema.nullable())
-    },
-    async createGuest(nickname) {
-      return parse(await send(paths.createGuest, 'POST', nickname), identitySchema)
-    },
-    async checkAvailability(nickname) {
-      const { available } = await parse(await request(paths.availability(nickname)), availabilitySchema)
-      return available
-    },
-    async updateNickname(nickname) {
-      return parse(await send(paths.me, 'PATCH', nickname), identitySchema)
-    },
+    getSession: (signal) =>
+      call(paths.session, {}, signal, async response => {
+        // No session is a normal state, not an error.
+        if (response.status === 401) return null
+        return parse(response, identitySchema.nullable())
+      }),
+    createGuest: (nickname, signal) => write(paths.createGuest, 'POST', nickname, signal),
+    checkAvailability: (nickname, signal) =>
+      call(paths.availability(nickname), {}, signal, async response => (await parse(response, availabilitySchema)).available),
+    updateNickname: (nickname, signal) => write(paths.me, 'PATCH', nickname, signal),
   }
 }

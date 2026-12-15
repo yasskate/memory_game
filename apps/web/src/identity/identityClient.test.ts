@@ -1,5 +1,5 @@
 import { PROTOCOL_VERSION } from '@memory-game/game'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IdentityError, createHttpIdentityApi } from './identityClient'
 
 const json = (status: number, body: unknown) =>
@@ -89,5 +89,49 @@ describe('createHttpIdentityApi', () => {
     await setup(json(200, identity)).api.createGuest('ZorroVeloz42')
     expect(setItem).not.toHaveBeenCalled()
     setItem.mockRestore()
+  })
+
+  describe('timeouts', () => {
+    beforeEach(() => vi.useFakeTimers())
+    afterEach(() => vi.useRealTimers())
+
+    const hangingFetch = () =>
+      vi.fn<typeof fetch>(
+        (_url, init) =>
+          new Promise((_, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+          }),
+      )
+
+    it('aborts a hung request after the timeout and reports a network failure', async () => {
+      const fetchMock = hangingFetch()
+      const api = createHttpIdentityApi({ baseUrl: 'https://api.test', fetch: fetchMock, timeoutMs: 10_000 })
+      const outcome = failure(api.getSession())
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect((await outcome).kind).toBe('network')
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    })
+
+    it('a slow response under the timeout still succeeds', async () => {
+      const fetchMock = vi.fn<typeof fetch>(
+        () => new Promise(resolve => setTimeout(() => resolve(json(200, identity)), 9_000)),
+      )
+      const api = createHttpIdentityApi({ baseUrl: 'https://api.test', fetch: fetchMock })
+      const result = api.getSession()
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(await result).toEqual(identity)
+    })
+
+    it('aborts the request when the caller aborts', async () => {
+      const fetchMock = hangingFetch()
+      const api = createHttpIdentityApi({ baseUrl: 'https://api.test', fetch: fetchMock })
+      const controller = new AbortController()
+      const outcome = failure(api.getSession(controller.signal))
+      controller.abort()
+      expect((await outcome).kind).toBe('network')
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    })
   })
 })

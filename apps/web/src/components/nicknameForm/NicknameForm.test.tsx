@@ -1,10 +1,11 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { translations, type Language } from '../../i18n/translations'
 import { IdentityError, type Identity } from '../../identity/identityClient'
 import type { IdentityResult } from '../../identity/useIdentity'
-import NicknameForm from './NicknameForm'
+import NicknameForm, { MAX_SUGGESTION_CHECKS } from './NicknameForm'
+import { RETRY_INTERVAL_MS, useIdentity } from '../../identity/useIdentity'
 
 const ok = (nickname: string): IdentityResult => ({
   ok: true,
@@ -28,6 +29,7 @@ interface Options {
   checkAvailability?: (nickname: string) => Promise<boolean>
   random?: () => number
   onReload?: () => void
+  retrying?: boolean
 }
 
 const setup = ({ language = 'es', ...options }: Options = {}) => {
@@ -40,8 +42,9 @@ const setup = ({ language = 'es', ...options }: Options = {}) => {
       initialNickname={options.initialNickname}
       onSubmit={onSubmit}
       checkAvailability={options.checkAvailability}
-      random={options.random ?? sequence([0, 0, 0.42])}
+      random={options.random ?? sequence([0.2, 0, 0.42])}
       onReload={options.onReload}
+      retrying={options.retrying}
     />,
   )
   return { onSubmit, user: userEvent.setup(), ...utils }
@@ -54,7 +57,7 @@ describe('NicknameForm', () => {
   })
 
   it('suggests in English order and regenerates in both languages', async () => {
-    const { user } = setup({ language: 'en', random: sequence([0, 0, 0.42, 0.5, 0.5, 0.07]) })
+    const { user } = setup({ language: 'en', random: sequence([0.2, 0, 0.42, 0.5, 0.5, 0.07]) })
     const input = screen.getByLabelText('Nickname')
     expect(input).toHaveValue('SwiftFox42')
     await user.click(screen.getByRole('button', { name: 'Generate another' }))
@@ -63,7 +66,7 @@ describe('NicknameForm', () => {
   })
 
   it('regenerates in Spanish', async () => {
-    const { user } = setup({ random: sequence([0, 0, 0.42, 0.5, 0.5, 0.07]) })
+    const { user } = setup({ random: sequence([0.2, 0, 0.42, 0.5, 0.5, 0.07]) })
     await user.click(screen.getByRole('button', { name: 'Generar otro' }))
     expect(screen.getByLabelText('Apodo')).not.toHaveValue('ZorroVeloz42')
   })
@@ -205,7 +208,7 @@ describe('NicknameForm', () => {
       await user.clear(input)
       await user.type(input, 'a b')
       await user.tab()
-      expect(checkAvailability).not.toHaveBeenCalled()
+      expect(checkAvailability).toHaveBeenCalledTimes(1) // only the initial suggestion
     })
   })
 
@@ -226,5 +229,132 @@ describe('NicknameForm', () => {
     await user.click(screen.getByRole('button', { name: 'Continuar' }))
     expect(setItem).not.toHaveBeenCalled()
     setItem.mockRestore()
+  })
+
+  it('makes the input read-only while saving, so the result matches the submitted value', async () => {
+    let resolve: (value: IdentityResult) => void = () => {}
+    const onSubmit = vi.fn(() => new Promise<IdentityResult>(r => (resolve = r)))
+    const { user } = setup({ onSubmit })
+    const input = screen.getByLabelText('Apodo')
+    await user.click(screen.getByRole('button', { name: 'Continuar' }))
+    expect(input).toHaveAttribute('readonly')
+    expect(screen.getByRole('status')).toHaveTextContent('Guardando…')
+    input.focus()
+    expect(input).toHaveFocus()
+    await user.type(input, 'XYZ')
+    expect(input).toHaveValue('ZorroVeloz42')
+    resolve(ok('ZorroVeloz42'))
+    await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
+    expect(onSubmit).toHaveBeenCalledWith('ZorroVeloz42')
+  })
+
+  describe('suggestion collisions', () => {
+    // Each suggestion consumes 3 random values: animal, adjective, number.
+    const randoms = () => sequence([0.2, 0, 0.42, 0.1, 0.1, 0.11, 0.2, 0.2, 0.12, 0.3, 0.3, 0.13, 0.4, 0.4, 0.14, 0.5, 0.5, 0.15])
+
+    it('regenerates an unavailable initial suggestion until a free one is found', async () => {
+      const taken = new Set<string>()
+      const checkAvailability = vi.fn(async (nickname: string) => {
+        const free = taken.size >= 2
+        taken.add(nickname)
+        return free
+      })
+      setup({ checkAvailability, random: randoms() })
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('parece disponible'))
+      expect(checkAvailability).toHaveBeenCalledTimes(3)
+      const checked = checkAvailability.mock.calls.map(([n]) => n)
+      expect(new Set(checked).size).toBe(3)
+      expect(screen.getByLabelText('Apodo')).toHaveValue(checked[2])
+    })
+
+    it('stops after a bounded number of attempts and keeps the last suggestion with a hint', async () => {
+      const checkAvailability = vi.fn(async () => false)
+      const { user, onSubmit } = setup({ checkAvailability, random: randoms() })
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ya está en uso'))
+      expect(checkAvailability).toHaveBeenCalledTimes(MAX_SUGGESTION_CHECKS)
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the suggestion and allows submitting when the check fails', async () => {
+      const checkAvailability = vi.fn(async () => {
+        throw new IdentityError('network')
+      })
+      const { user, onSubmit } = setup({ checkAvailability })
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('No pudimos comprobar'))
+      expect(checkAvailability).toHaveBeenCalledTimes(1)
+      expect(screen.getByLabelText('Apodo')).toHaveValue('ZorroVeloz42')
+      await user.click(screen.getByRole('button', { name: 'Continuar' }))
+      expect(onSubmit).toHaveBeenCalledWith('ZorroVeloz42')
+    })
+
+    it('checks and replaces regenerated suggestions too, but only hints at typed values', async () => {
+      const checkAvailability = vi.fn(async (nickname: string) => nickname !== 'Escrito01')
+      const { user } = setup({ checkAvailability, random: randoms() })
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('parece disponible'))
+      const input = screen.getByLabelText('Apodo')
+      await user.clear(input)
+      await user.type(input, 'Escrito01')
+      await user.tab()
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ya está en uso'))
+      expect(input).toHaveValue('Escrito01')
+    })
+  })
+})
+
+describe('NicknameForm with the real identity hook', () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
+  afterEach(() => vi.useRealTimers())
+
+  const Harness = ({ createGuest }: { createGuest: (n: string) => Promise<Identity> }) => {
+    const identity = useIdentity({
+      getSession: async () => null,
+      createGuest,
+      checkAvailability: async () => true,
+      updateNickname: async nickname => ({ id: 'u1', nickname, isGuest: true }),
+    })
+    return (
+      <>
+        <NicknameForm
+          strings={translations.es.nickname}
+          language='es'
+          mode='create'
+          onSubmit={identity.createGuest}
+          random={sequence([0.2, 0, 0.42])}
+          retrying={identity.state.status === 'error' && identity.state.retry === 'waiting'}
+        />
+        <div data-testid='who'>{identity.identity?.nickname ?? ''}</div>
+      </>
+    )
+  }
+
+  it.each([
+    ['success', 'ok'],
+    ['taken', 'taken'],
+    ['network', 'network'],
+  ])('shows an updating message, then the final %s outcome after the retry', async (_label, outcome) => {
+    const createGuest = vi
+      .fn<(n: string) => Promise<Identity>>()
+      .mockRejectedValueOnce(new IdentityError('version-unsupported', 'new'))
+      .mockImplementation(async nickname => {
+        if (outcome === 'taken') throw new IdentityError('taken')
+        if (outcome === 'network') throw new IdentityError('network')
+        return { id: 'u1', nickname, isGuest: true }
+      })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    render(<Harness createGuest={createGuest} />)
+    await user.click(screen.getByRole('button', { name: 'Continuar' }))
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Estamos actualizando'))
+    expect(screen.getByRole('button', { name: 'Guardando…' })).toBeDisabled()
+
+    await act(() => vi.advanceTimersByTimeAsync(RETRY_INTERVAL_MS))
+    if (outcome === 'ok') {
+      await waitFor(() => expect(screen.getByTestId('who')).toHaveTextContent('ZorroVeloz42'))
+    } else {
+      const expected = outcome === 'taken' ? 'ya está en uso' : 'No pudimos conectar'
+      await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(expected))
+      expect(screen.getByRole('button', { name: 'Continuar' })).toBeEnabled()
+    }
+    expect(createGuest).toHaveBeenCalledTimes(2)
   })
 })

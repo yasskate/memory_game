@@ -19,11 +19,6 @@ export type IdentityState =
 
 export type IdentityResult = { ok: true; identity: Identity } | { ok: false; error: IdentityError }
 
-interface Operation {
-  name: 'session' | 'create' | 'update'
-  run: () => Promise<Identity | null>
-}
-
 export interface UseIdentity {
   state: IdentityState
   identity: Identity | null
@@ -40,107 +35,144 @@ export interface UseIdentity {
 const toIdentityError = (error: unknown): IdentityError =>
   error instanceof IdentityError ? error : new IdentityError('server')
 
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<boolean>(resolve => {
+    if (signal.aborted) return resolve(false)
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+
+type Call = (signal: AbortSignal) => Promise<Identity | null>
+
 /**
  * Identity flow state. `api` is `null` when no API is configured: solo play never depends on it.
  * Nothing is requested until `start`, and nothing is persisted in browser storage.
+ *
+ * Every operation gets an increasing id; only the newest one may change the state, and starting a
+ * newer one aborts the older request. A write supersedes a pending `start`, and `start` is ignored
+ * while a write is in flight. An operation resolves only with its final outcome: after a
+ * `version-unsupported` from a newer web it keeps retrying (state `error` / `waiting`) until success,
+ * a final error, or the 5-minute deadline.
  */
 export function useIdentity(api: IdentityApi | null): UseIdentity {
   const [state, setState] = useState<IdentityState>({ status: 'no-identity', checked: false })
+  const mountedRef = useRef(true)
+  const currentIdRef = useRef(0)
+  const controllerRef = useRef<AbortController | null>(null)
+  const startingRef = useRef<Promise<IdentityResult> | null>(null)
+  const writingRef = useRef<Partial<Record<'create' | 'update', Promise<IdentityResult>>>>({})
+  const failedRef = useRef<(() => Promise<unknown>) | null>(null)
   const stateRef = useRef(state)
-  const baselineRef = useRef<IdentityState>(state)
-  const pendingRef = useRef<Operation | null>(null)
-  const inFlightRef = useRef<Partial<Record<Operation['name'], Promise<IdentityResult>>>>({})
-  const attemptsRef = useRef(0)
 
-  const update = useCallback((next: IdentityState) => {
-    stateRef.current = next
-    setState(next)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      controllerRef.current?.abort()
+    }
   }, [])
 
-  const run = useCallback(
-    (operation: Operation, fresh: boolean): Promise<IdentityResult> => {
-      const existing = inFlightRef.current[operation.name]
-      if (existing) return existing
-      if (fresh) {
-        attemptsRef.current = 0
-        baselineRef.current = stateRef.current.status === 'error' ? baselineRef.current : stateRef.current
-        if (operation.name === 'session') update({ status: 'loading' })
-      }
-      pendingRef.current = operation
+  const execute = useCallback((kind: 'session' | 'create' | 'update', call: Call): Promise<IdentityResult> => {
+    const id = ++currentIdRef.current
+    controllerRef.current?.abort()
+    const controller = new AbortController()
+    controllerRef.current = controller
+    const baseline = stateRef.current
+    const isCurrent = () => mountedRef.current && currentIdRef.current === id
+    const commit = (next: IdentityState) => {
+      if (!isCurrent()) return
+      stateRef.current = next
+      setState(next)
+    }
+    const deadline = Date.now() + RETRY_WINDOW_MS
+    const rerun = () => execute(kind, call)
 
-      const promise = (async (): Promise<IdentityResult> => {
+    return (async (): Promise<IdentityResult> => {
+      if (kind === 'session') commit({ status: 'loading' })
+      for (;;) {
         try {
-          const identity = await operation.run()
+          const identity = await call(controller.signal)
+          failedRef.current = null
           if (identity) {
-            pendingRef.current = null
-            update({ status: 'identified', identity })
+            commit({ status: 'identified', identity })
             return { ok: true, identity }
           }
-          pendingRef.current = null
-          update({ status: 'no-identity', checked: true })
+          commit({ status: 'no-identity', checked: true })
           return { ok: false, error: new IdentityError('unauthorized') }
         } catch (caught) {
           const error = toIdentityError(caught)
+          if (!isCurrent()) return { ok: false, error }
           if (error.kind === 'unauthorized') {
             // The session is absent or expired: back to no identity.
-            pendingRef.current = null
-            update({ status: 'no-identity', checked: true })
+            commit({ status: 'no-identity', checked: true })
           } else if (error.kind === 'version-unsupported') {
-            const retry = error.client !== 'new' ? 'none' : attemptsRef.current >= MAX_RETRIES ? 'exhausted' : 'waiting'
-            update({ status: 'error', error, retry })
-          } else if (operation.name === 'session') {
-            pendingRef.current = null
-            update({ status: 'error', error, retry: 'none' })
+            if (error.client === 'new' && Date.now() + RETRY_INTERVAL_MS <= deadline) {
+              commit({ status: 'error', error, retry: 'waiting' })
+              const waited = await sleep(RETRY_INTERVAL_MS, controller.signal)
+              if (!waited || !isCurrent()) return { ok: false, error }
+              continue
+            }
+            failedRef.current = rerun
+            commit({ status: 'error', error, retry: error.client === 'new' ? 'exhausted' : 'none' })
+          } else if (kind === 'session') {
+            failedRef.current = rerun
+            commit({ status: 'error', error, retry: 'none' })
           } else {
-            // A failed write is recoverable in the form: keep the previous state.
-            pendingRef.current = null
-            update(baselineRef.current)
+            // A failed write is recoverable in the form: keep the state from before the write.
+            commit(baseline)
           }
           return { ok: false, error }
-        } finally {
-          delete inFlightRef.current[operation.name]
         }
-      })()
-      inFlightRef.current[operation.name] = promise
-      return promise
-    },
-    [update],
-  )
-
-  // A newer web waits for the server to catch up: retry every 15 s for 5 minutes.
-  useEffect(() => {
-    if (state.status !== 'error' || state.retry !== 'waiting') return
-    const timer = setTimeout(() => {
-      const operation = pendingRef.current
-      if (!operation) return
-      attemptsRef.current += 1
-      void run(operation, false)
-    }, RETRY_INTERVAL_MS)
-    return () => clearTimeout(timer)
-  }, [state, run])
+      }
+    })()
+  }, [])
 
   const start = useCallback(async () => {
     if (!api) return
-    await run({ name: 'session', run: () => api.getSession() }, true)
-  }, [api, run])
+    // A write in flight is newer than a session lookup: let it finish.
+    if (writingRef.current.create || writingRef.current.update) return
+    if (!startingRef.current) {
+      const promise = execute('session', signal => api.getSession(signal))
+      startingRef.current = promise
+      void promise.finally(() => {
+        if (startingRef.current === promise) startingRef.current = null
+      })
+    }
+    await startingRef.current
+  }, [api, execute])
 
   const write = useCallback(
-    (name: 'create' | 'update', nickname: string): Promise<IdentityResult> => {
+    (kind: 'create' | 'update', nickname: string): Promise<IdentityResult> => {
       if (!api) return Promise.resolve({ ok: false, error: new IdentityError('network') })
-      const call = name === 'create' ? api.createGuest.bind(api) : api.updateNickname.bind(api)
-      return run({ name, run: () => call(nickname) }, true)
+      const existing = writingRef.current[kind]
+      if (existing) return existing
+      startingRef.current = null
+      const promise = execute(kind, signal =>
+        kind === 'create' ? api.createGuest(nickname, signal) : api.updateNickname(nickname, signal),
+      )
+      writingRef.current[kind] = promise
+      void promise.finally(() => {
+        if (writingRef.current[kind] === promise) delete writingRef.current[kind]
+      })
+      return promise
     },
-    [api, run],
+    [api, execute],
   )
 
   const createGuest = useCallback((nickname: string) => write('create', nickname), [write])
   const updateNickname = useCallback((nickname: string) => write('update', nickname), [write])
 
   const retry = useCallback(async () => {
-    const operation = pendingRef.current
-    if (operation) await run(operation, true)
+    if (failedRef.current) await failedRef.current()
     else await start()
-  }, [run, start])
+  }, [start])
 
   return {
     state,

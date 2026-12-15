@@ -1,7 +1,7 @@
-import { validateNickname } from '@memory-game/game'
+import { CARD_FACE_IDS, validateNickname } from '@memory-game/game'
 import { describe, expect, it } from 'vitest'
 import { buildSuggestion, generateSuggestion } from './nicknameSuggestion'
-import { nicknameWords } from './nicknameWords'
+import { animalsOf, nicknameWords } from './nicknameWords'
 import type { Language } from './translations'
 
 const languages: Language[] = ['es', 'en']
@@ -12,23 +12,30 @@ const sequence = (values: number[]) => {
 }
 
 describe('nickname suggestions', () => {
-  it('has about 30 animals and 20 adjectives per language', () => {
+  it('has exactly one animal per card face, in both languages', () => {
     for (const language of languages) {
-      expect(nicknameWords[language].animals).toHaveLength(30)
+      const ids = Object.keys(nicknameWords[language].animalsById).map(Number).sort((x, y) => x - y)
+      expect(ids).toEqual([...CARD_FACE_IDS])
+      expect(new Set(animalsOf(language)).size).toBe(CARD_FACE_IDS.length)
       expect(nicknameWords[language].adjectives).toHaveLength(20)
     }
   })
 
+  it('uses Spanish adjectives without grammatical gender (none ends in -o or -a)', () => {
+    for (const adjective of nicknameWords.es.adjectives) expect(adjective).not.toMatch(/[oa]$/i)
+  })
+
   it('uses each language order with a two-digit number', () => {
-    const first = sequence([0, 0, 0.42])
+    const first = sequence([0.2, 0, 0.42])
     expect(buildSuggestion('es', first)).toBe('ZorroVeloz42')
-    expect(buildSuggestion('en', sequence([0, 0, 0.42]))).toBe('SwiftFox42')
-    expect(buildSuggestion('en', sequence([0, 0, 0.05]))).toBe('SwiftFox05')
+    expect(buildSuggestion('en', sequence([0.2, 0, 0.42]))).toBe('SwiftFox42')
+    expect(buildSuggestion('en', sequence([0.2, 0, 0.05]))).toBe('SwiftFox05')
   })
 
   it('every possible combination (all numbers included) is a valid nickname', () => {
     for (const language of languages) {
-      const { animals, adjectives, adjectiveFirst, fallback } = nicknameWords[language]
+      const { adjectives, adjectiveFirst, fallback } = nicknameWords[language]
+      const animals = animalsOf(language)
       expect(validateNickname(fallback).ok).toBe(true)
       for (const animal of animals) {
         for (const adjective of adjectives) {

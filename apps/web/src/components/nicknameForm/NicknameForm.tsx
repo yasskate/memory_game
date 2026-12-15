@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { validateNickname } from '@memory-game/game'
 import { generateSuggestion } from '../../i18n/nicknameSuggestion'
 import type { Language, NicknameStrings } from '../../i18n/translations'
@@ -17,7 +17,12 @@ interface NicknameFormProps {
   checkAvailability?: (nickname: string) => Promise<boolean>
   random?: () => number
   onReload?: () => void
+  /** The identity hook is waiting for a newer server (`retry: 'waiting'`); shows the "updating" message while submitting. */
+  retrying?: boolean
 }
+
+/** Suggestions checked (the first one plus regenerations) before keeping one that looks taken. */
+export const MAX_SUGGESTION_CHECKS = 5
 
 type Availability = 'idle' | 'checking' | 'available' | 'taken' | 'unknown'
 
@@ -45,6 +50,7 @@ const NicknameForm = ({
   checkAvailability,
   random,
   onReload = reloadPage,
+  retrying = false,
 }: NicknameFormProps) => {
   const ids = useId()
   const inputId = `${ids}-input`
@@ -73,6 +79,7 @@ const NicknameForm = ({
     setAvailability('idle')
   }
 
+  /** Hint for a value the user typed: advisory only, never changes the value. */
   const check = async (nickname: string) => {
     if (!checkAvailability || lastCheckedRef.current === nickname) return
     const validation = validateNickname(nickname)
@@ -88,11 +95,46 @@ const NicknameForm = ({
     }
   }
 
+  /**
+   * Shows a generated suggestion and, when it can be checked, replaces it while it looks taken
+   * (ADR-0009), at most `MAX_SUGGESTION_CHECKS` times. A failed check keeps the suggestion.
+   * Typing, submitting or generating again cancels the loop.
+   */
+  const settleSuggestion = async (first: string) => {
+    const token = ++checkRef.current
+    let candidate = first
+    setValue(candidate)
+    if (!checkAvailability) return
+    for (let attempt = 1; ; attempt += 1) {
+      lastCheckedRef.current = candidate
+      setAvailability('checking')
+      let available: boolean
+      try {
+        available = await checkAvailability(candidate)
+      } catch {
+        if (token === checkRef.current) setAvailability('unknown')
+        return
+      }
+      if (token !== checkRef.current) return
+      if (available) return setAvailability('available')
+      if (attempt >= MAX_SUGGESTION_CHECKS) return setAvailability('taken')
+      candidate = generateSuggestion(language, { random })
+      setValue(candidate)
+    }
+  }
+
+  useEffect(() => {
+    if (mode === 'create') void settleSuggestion(value)
+    return () => {
+      checkRef.current += 1
+    }
+    // Only for the initial suggestion.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const generateAnother = () => {
-    const next = generateSuggestion(language, { random })
     resetFeedback()
-    setValue(next)
-    void check(next)
+    void settleSuggestion(generateSuggestion(language, { random }))
   }
 
   const handleSubmit = async (event: FormEvent) => {
@@ -104,6 +146,7 @@ const NicknameForm = ({
       inputRef.current?.focus()
       return
     }
+    checkRef.current += 1 // stop any suggestion check from changing the value
     submittingRef.current = true
     setSubmitting(true)
     setError(null)
@@ -124,7 +167,11 @@ const NicknameForm = ({
     }
   }
 
-  const statusText = saved
+  const statusText = submitting
+    ? retrying
+      ? strings.versionNew
+      : strings.submitting
+    : saved
     ? strings.saved
     : availability === 'checking'
       ? strings.checking
@@ -139,7 +186,7 @@ const NicknameForm = ({
   const describedBy = [rulesId, error ? errorId : null, statusText ? statusId : null].filter(Boolean).join(' ')
 
   return (
-    <NicknameFormContainer onSubmit={handleSubmit} aria-labelledby={titleId} noValidate>
+    <NicknameFormContainer onSubmit={handleSubmit} aria-labelledby={titleId} aria-busy={submitting} noValidate>
       <h2 id={titleId}>{strings.title}</h2>
       <label htmlFor={inputId}>{strings.label}</label>
       <input
@@ -150,6 +197,8 @@ const NicknameForm = ({
         autoComplete='off'
         autoCapitalize='off'
         spellCheck={false}
+        readOnly={submitting}
+        aria-readonly={submitting || undefined}
         aria-invalid={error && !error.reload ? true : undefined}
         aria-describedby={describedBy}
         onChange={event => {

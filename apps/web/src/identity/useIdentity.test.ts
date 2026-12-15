@@ -152,13 +152,123 @@ describe('useIdentity', () => {
     expect(window.sessionStorage).toHaveLength(0)
   })
 
+  describe('operation ordering', () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void
+      let reject!: (error: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    it('a late empty session result does not overwrite a newly created identity', async () => {
+      const session = deferred<Identity | null>()
+      const api = fakeApi({ getSession: vi.fn(() => session.promise) })
+      const { result } = renderHook(() => useIdentity(api))
+      let started!: Promise<void>
+      act(() => {
+        started = result.current.start()
+      })
+      await act(() => result.current.createGuest('ZorroVeloz42'))
+      expect(result.current.identity?.nickname).toBe('ZorroVeloz42')
+      await act(async () => {
+        session.resolve(null)
+        await started
+      })
+      expect(result.current.identity?.nickname).toBe('ZorroVeloz42')
+    })
+
+    it('aborts the superseded session request', async () => {
+      let signal: AbortSignal | undefined
+      const api = fakeApi({
+        getSession: vi.fn((s?: AbortSignal) => {
+          signal = s
+          return new Promise<Identity | null>(() => {})
+        }),
+      })
+      const { result } = renderHook(() => useIdentity(api))
+      act(() => void result.current.start())
+      await act(() => result.current.createGuest('ZorroVeloz42'))
+      expect(signal?.aborted).toBe(true)
+    })
+
+    it('start is ignored while a write is in flight, so the write result stands', async () => {
+      const create = deferred<Identity>()
+      const api = fakeApi({ createGuest: vi.fn(() => create.promise) })
+      const { result } = renderHook(() => useIdentity(api))
+      let created!: Promise<unknown>
+      act(() => {
+        created = result.current.createGuest('ZorroVeloz42')
+      })
+      await act(() => result.current.start())
+      expect(api.getSession).not.toHaveBeenCalled()
+      await act(async () => {
+        create.resolve(ana)
+        await created
+      })
+      expect(result.current.identity).toEqual(ana)
+    })
+
+    it('a failed write restores only its own baseline, not a newer state', async () => {
+      const update = deferred<Identity>()
+      const api = fakeApi({ getSession: vi.fn(async () => ana), updateNickname: vi.fn(() => update.promise) })
+      const { result } = renderHook(() => useIdentity(api))
+      await act(() => result.current.start())
+      let edit!: Promise<unknown>
+      act(() => {
+        edit = result.current.updateNickname('Otro01')
+      })
+      await act(async () => {
+        update.reject(new IdentityError('taken'))
+        await edit
+      })
+      expect(result.current.identity).toEqual(ana)
+    })
+  })
+
+  describe('requests are aborted on unmount', () => {
+    it('aborts the pending request and does not update state afterwards', async () => {
+      let signal: AbortSignal | undefined
+      let resolve: (value: Identity | null) => void = () => {}
+      const api = fakeApi({
+        getSession: vi.fn((s?: AbortSignal) => {
+          signal = s
+          return new Promise<Identity | null>(r => (resolve = r))
+        }),
+      })
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const { result, unmount } = renderHook(() => useIdentity(api))
+      let started!: Promise<void>
+      act(() => {
+        started = result.current.start()
+      })
+      unmount()
+      expect(signal?.aborted).toBe(true)
+      resolve(ana)
+      await started
+      expect(errorSpy).not.toHaveBeenCalled()
+      errorSpy.mockRestore()
+    })
+  })
+
   describe('version-unsupported', () => {
     beforeEach(() => vi.useFakeTimers())
     afterEach(() => vi.useRealTimers())
 
+    const versionError = (client: 'old' | 'new') => new IdentityError('version-unsupported', client)
+    const begin = <T,>(fn: () => Promise<T>) => {
+      let promise!: Promise<T>
+      act(() => {
+        promise = fn()
+      })
+      return promise
+    }
+
     it('an old client is told to reload and does not retry by itself', async () => {
       const getSession = vi.fn<IdentityApi['getSession']>(async () => {
-        throw new IdentityError('version-unsupported', 'old')
+        throw versionError('old')
       })
       const { result } = renderHook(() => useIdentity(fakeApi({ getSession })))
       await act(() => result.current.start())
@@ -170,11 +280,12 @@ describe('useIdentity', () => {
     it('a newer client retries every 15 s and recovers when the server catches up', async () => {
       const getSession = vi
         .fn<IdentityApi['getSession']>()
-        .mockRejectedValueOnce(new IdentityError('version-unsupported', 'new'))
-        .mockRejectedValueOnce(new IdentityError('version-unsupported', 'new'))
+        .mockRejectedValueOnce(versionError('new'))
+        .mockRejectedValueOnce(versionError('new'))
         .mockResolvedValue(ana)
       const { result } = renderHook(() => useIdentity(fakeApi({ getSession })))
-      await act(() => result.current.start())
+      const started = begin(() => result.current.start())
+      await act(() => vi.advanceTimersByTimeAsync(0))
       expect(result.current.state).toMatchObject({ status: 'error', retry: 'waiting' })
       expect(getSession).toHaveBeenCalledTimes(1)
 
@@ -183,19 +294,36 @@ describe('useIdentity', () => {
       await act(() => vi.advanceTimersByTimeAsync(1))
       expect(getSession).toHaveBeenCalledTimes(2)
       await act(() => vi.advanceTimersByTimeAsync(RETRY_INTERVAL_MS))
+      await started
       expect(getSession).toHaveBeenCalledTimes(3)
       expect(result.current.state).toEqual({ status: 'identified', identity: ana })
     })
 
+    it('uses a real 5-minute deadline: slow responses use up the window sooner', async () => {
+      // Each attempt takes 100 s to fail, so only a few fit in 300 s.
+      const getSession = vi.fn<IdentityApi['getSession']>(
+        () =>
+          new Promise((_, reject) => {
+            setTimeout(() => reject(versionError('new')), 100_000)
+          }),
+      )
+      const { result } = renderHook(() => useIdentity(fakeApi({ getSession })))
+      const started = begin(() => result.current.start())
+      await act(() => vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS * 2))
+      await started
+      expect(result.current.state).toMatchObject({ status: 'error', retry: 'exhausted' })
+      expect(getSession.mock.calls.length).toBeLessThan(1 + RETRY_WINDOW_MS / RETRY_INTERVAL_MS)
+      expect(getSession.mock.calls.length).toBeGreaterThanOrEqual(2)
+    })
+
     it('gives up after 5 minutes and offers a manual retry', async () => {
       const getSession = vi.fn<IdentityApi['getSession']>(async () => {
-        throw new IdentityError('version-unsupported', 'new')
+        throw versionError('new')
       })
       const { result } = renderHook(() => useIdentity(fakeApi({ getSession })))
-      await act(() => result.current.start())
-      for (let elapsed = 0; elapsed < RETRY_WINDOW_MS; elapsed += RETRY_INTERVAL_MS) {
-        await act(() => vi.advanceTimersByTimeAsync(RETRY_INTERVAL_MS))
-      }
+      const started = begin(() => result.current.start())
+      await act(() => vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS))
+      await started
       expect(result.current.state).toMatchObject({ status: 'error', retry: 'exhausted' })
       const calls = getSession.mock.calls.length
       expect(calls).toBe(1 + RETRY_WINDOW_MS / RETRY_INTERVAL_MS)
@@ -209,27 +337,51 @@ describe('useIdentity', () => {
 
     it('stops retrying on unmount', async () => {
       const getSession = vi.fn<IdentityApi['getSession']>(async () => {
-        throw new IdentityError('version-unsupported', 'new')
+        throw versionError('new')
       })
       const { result, unmount } = renderHook(() => useIdentity(fakeApi({ getSession })))
-      await act(() => result.current.start())
+      begin(() => result.current.start())
+      await act(() => vi.advanceTimersByTimeAsync(0))
       unmount()
       await vi.advanceTimersByTimeAsync(RETRY_WINDOW_MS)
       expect(getSession).toHaveBeenCalledTimes(1)
     })
 
-    it('retries a rejected nickname write once the server accepts the version', async () => {
+    it.each([
+      ['success', async (n: string) => ({ ...ana, nickname: n }), { ok: true }],
+      [
+        'taken',
+        async () => {
+          throw new IdentityError('taken')
+        },
+        { ok: false, error: { kind: 'taken' } },
+      ],
+      [
+        'network',
+        async () => {
+          throw new IdentityError('network')
+        },
+        { ok: false, error: { kind: 'network' } },
+      ],
+    ])('a write retried after version-unsupported resolves with the final %s outcome', async (_name, final, expected) => {
       const createGuest = vi
         .fn<IdentityApi['createGuest']>()
-        .mockRejectedValueOnce(new IdentityError('version-unsupported', 'new'))
-        .mockImplementation(async nickname => ({ ...ana, nickname }))
+        .mockRejectedValueOnce(versionError('new'))
+        .mockImplementation(final)
       const { result } = renderHook(() => useIdentity(fakeApi({ createGuest })))
-      await act(() => result.current.createGuest('ZorroVeloz42'))
+      let settled = false
+      const created = begin(() => result.current.createGuest('ZorroVeloz42')).then(value => {
+        settled = true
+        return value
+      })
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      expect(settled).toBe(false)
       expect(result.current.state).toMatchObject({ status: 'error', retry: 'waiting' })
       await act(() => vi.advanceTimersByTimeAsync(RETRY_INTERVAL_MS))
-      await flush()
-      expect(result.current.identity?.nickname).toBe('ZorroVeloz42')
+      expect(await created).toMatchObject(expected)
       expect(createGuest).toHaveBeenCalledTimes(2)
+      if (expected.ok) expect(result.current.identity?.nickname).toBe('ZorroVeloz42')
+      else expect(result.current.state).toEqual({ status: 'no-identity', checked: false })
     })
   })
 })
