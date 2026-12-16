@@ -1,5 +1,6 @@
 import {
   FLIP_ACK_TIMEOUT_MS,
+  MOVED_RETRY_MAX_MS,
   VERSION_RETRY_INTERVAL_MS,
   VERSION_RETRY_MAX_MS,
   connectionReplacedSchema,
@@ -73,6 +74,10 @@ const COMMAND_ACK_TIMEOUT_MS = 10_000
 /** A join that fails is retried this many times in total, `JOIN_RETRY_DELAY_MS` apart. */
 const JOIN_ATTEMPTS = 3
 const JOIN_RETRY_DELAY_MS = 1_000
+/** Between `moved` retries: what the server suggests, at least this, growing by this much each time, at most MAX. */
+const MOVED_MIN_DELAY_MS = 1_000
+const MOVED_STEP_MS = 1_000
+const MOVED_MAX_DELAY_MS = 10_000
 
 const TERMINAL_PHASES: readonly RoomPhase[] = ['cancelled', 'expired']
 const DISCONNECTED: LocalFailure = { ok: false, error: 'disconnected' }
@@ -108,6 +113,26 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   /** Token of the flip awaiting its ack; independent of the other commands. */
   const flipTokenRef = useRef<number | null>(null)
   const stoppedRef = useRef(false)
+  /**
+   * The wait for a room another process serves, scoped to the join epoch that started it. `retry` is the pending
+   * reconnection, `deadline` the end of the wait; both die with the recovery.
+   */
+  const recoveryRef = useRef<{
+    epoch: number
+    startedAt: number
+    count: number
+    retry?: ReturnType<typeof setTimeout>
+    deadline?: ReturnType<typeof setTimeout>
+  } | null>(null)
+  const [recovering, setRecovering] = useState(false)
+  /** The join epoch whose wait ran out: a late `moved` of it ends in the same failure instead of starting a new wait. */
+  const expiredEpochRef = useRef<number | null>(null)
+  /**
+   * Earliest time (Date.now) the server allows another join for an epoch, and the join held back until then. They
+   * outlive the recovery (the single attempt of a late reconnection still honors the hint) and die with the epoch.
+   */
+  const minRetryRef = useRef<{ epoch: number; at: number } | null>(null)
+  const holdRef = useRef<ReturnType<typeof setTimeout>>(undefined)
   const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
   /** Every command awaiting its ack; each entry settles its promise. */
   const opsRef = useRef(new Set<(result: LocalFailure) => void>())
@@ -116,9 +141,41 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     for (const settle of [...opsRef.current]) settle(DISCONNECTED)
   }, [])
 
+  /** Ends the wait for a moved room: its retry and its deadline are cancelled, whatever the reason. */
+  const clearRecovery = useCallback(() => {
+    const recovery = recoveryRef.current
+    if (!recovery) return
+    clearTimeout(recovery.retry)
+    clearTimeout(recovery.deadline)
+    recoveryRef.current = null
+    setRecovering(false)
+  }, [])
+
+  /** Asks again over a fresh connection after `max(server hint, backoff up to the cap)`, never past the deadline. */
+  const scheduleRetry = useCallback(
+    (recovery: NonNullable<typeof recoveryRef.current>, retryAfterSeconds = 0) => {
+      clearTimeout(recovery.retry)
+      const known = minRetryRef.current?.epoch === recovery.epoch ? minRetryRef.current.at : 0
+      minRetryRef.current = { epoch: recovery.epoch, at: Math.max(known, Date.now() + retryAfterSeconds * 1000) }
+      const backoff = Math.min(MOVED_MIN_DELAY_MS + recovery.count++ * MOVED_STEP_MS, MOVED_MAX_DELAY_MS)
+      const untilDeadline = Math.max(0, recovery.startedAt + MOVED_RETRY_MAX_MS - Date.now())
+      const delay = Math.min(Math.max(backoff, retryAfterSeconds * 1000), untilDeadline)
+      recovery.retry = setTimeout(() => {
+        recovery.retry = undefined
+        if (recoveryRef.current !== recovery || stoppedRef.current) return
+        socket?.disconnect()
+        socket?.connect()
+      }, delay)
+    },
+    [socket],
+  )
+
   const want = (code: string | null) => {
     desiredRef.current = { code, epoch: desiredRef.current.epoch + 1 }
     autoJoinRef.current = null
+    clearTimeout(holdRef.current)
+    minRetryRef.current = null
+    clearRecovery()
     return desiredRef.current.epoch
   }
 
@@ -179,6 +236,32 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       if (desiredRef.current.epoch !== epoch) return { result: { ok: false, error: 'invalid' } as LocalFailure, stale: true }
       const result = await send('room:join', { code }, joinAckSchema, COMMAND_ACK_TIMEOUT_MS)
       if (desiredRef.current.epoch !== epoch) return { result, stale: true }
+      // Another process serves the room: wait for it to be released or expire, asking over a fresh connection
+      // (a new one may land on the process that serves it). Not an error until the lease time has passed.
+      if (!result.ok && result.error === 'moved') {
+        // This join's wait already ran out: say so again (a reconnection cleared the message), never wait anew.
+        if (expiredEpochRef.current === epoch) {
+          setError({ kind: 'join-failed', error: 'moved' })
+          return { result, stale: false }
+        }
+        let recovery = recoveryRef.current
+        if (recovery?.epoch !== epoch) {
+          clearRecovery()
+          const started: NonNullable<typeof recovery> = { epoch, startedAt: Date.now(), count: 0 }
+          recovery = recoveryRef.current = started
+          setRecovering(true)
+          // The end of the wait does not depend on another answer ever arriving.
+          started.deadline = setTimeout(() => {
+            if (recoveryRef.current !== started) return
+            clearRecovery()
+            expiredEpochRef.current = epoch
+            setError({ kind: 'join-failed', error: 'moved' })
+          }, MOVED_RETRY_MAX_MS)
+        }
+        scheduleRetry(recovery, result.retryAfterSeconds)
+        return { result, stale: false }
+      }
+      if (result.ok) clearRecovery()
       // A definitive rejection gives the previous room back; ambiguous outcomes keep the wish.
       if (!result.ok && DEFINITIVE_JOIN_ERRORS.includes(result.error)) {
         want(roomRef.current?.code ?? null)
@@ -186,7 +269,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       } else if (result.ok) setError(current => (current?.kind === 'join-failed' ? null : current))
       return { result, stale: false }
     },
-    [send],
+    [send, clearRecovery, scheduleRetry],
   )
 
   useEffect(() => {
@@ -199,6 +282,20 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     const autoJoin = () => {
       const { code, epoch } = desiredRef.current
       if (code === null || autoJoinRef.current === epoch) return
+      // A reconnection that came before the server's minimum waits for it: while the recovery runs never past its
+      // deadline, and after it the single attempt still honors the hint.
+      const recovery = recoveryRef.current
+      const minimum = minRetryRef.current?.epoch === epoch ? minRetryRef.current.at : 0
+      const limit = recovery?.epoch === epoch ? recovery.startedAt + MOVED_RETRY_MAX_MS : Infinity
+      const wait = Math.min(minimum, limit) - Date.now()
+      if (wait > 0) {
+        clearTimeout(holdRef.current)
+        holdRef.current = setTimeout(() => {
+          holdRef.current = undefined
+          autoJoin()
+        }, wait)
+        return
+      }
       autoJoinRef.current = epoch
       const attempt = (n: number) => {
         void attemptJoin(code, epoch).then(({ result, stale }) => {
@@ -208,6 +305,12 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
             return
           }
           if (DEFINITIVE_JOIN_ERRORS.includes(result.error)) return
+          if (result.error === 'moved') return // attemptJoin schedules the new connection that asks again
+          // Inside a moved recovery, ambiguous failures follow its policy (and its deadline), not the 3-try limit.
+          const active = recoveryRef.current
+          if (active?.epoch === epoch) return scheduleRetry(active)
+          // After the deadline the reconnection got its one attempt: the failure stays, nothing is retried.
+          if (expiredEpochRef.current === epoch) return setError({ kind: 'join-failed', error: 'moved' })
           if (n + 1 < JOIN_ATTEMPTS) {
             const timer = setTimeout(() => {
               timers.delete(timer)
@@ -263,9 +366,16 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     }
 
     const onConnect = () => {
+      // The transport is back (by itself or by our retry): a pending forced reconnection is no longer needed.
+      const recovery = recoveryRef.current
+      if (recovery) {
+        clearTimeout(recovery.retry)
+        recovery.retry = undefined
+      }
       firstVersionFailureAt = null
       setConnection('connected')
-      setError(null)
+      // The failure of a wait that ran out stays until a join succeeds (or an explicit one starts anew).
+      if (expiredEpochRef.current !== desiredRef.current.epoch) setError(null)
       // A reconnection rebuilds from `room:state`: join the wanted room again. Nothing else is replayed.
       autoJoinRef.current = null
       const { code } = desiredRef.current
@@ -289,6 +399,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       const refusal = parsed.data
       const stop = (failure: VersusFailure) => {
         stoppedRef.current = true
+        clearRecovery()
         socket.disconnect()
         setError(failure)
       }
@@ -319,6 +430,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     const onReplaced = (payload: unknown) => {
       if (!connectionReplacedSchema.safeParse(payload).success) return
       stoppedRef.current = true
+      clearRecovery()
       setError({ kind: 'replaced' })
       socket.disconnect()
     }
@@ -350,13 +462,15 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       socket.off('rematch:started', onRematchStarted)
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
+      clearRecovery()
+      clearTimeout(holdRef.current)
       desiredRef.current = { code: null, epoch: 0 }
       autoJoinRef.current = null
       settleAll()
       socket.sendBuffer.length = 0
       socket.disconnect()
     }
-  }, [socket, send, settleAll, attemptJoin])
+  }, [socket, send, settleAll, attemptJoin, clearRecovery, scheduleRetry])
 
   const withRoom = <T,>(run: (matchId: string) => Promise<T | LocalFailure>): Promise<T | LocalFailure> => {
     const current = roomRef.current
@@ -365,6 +479,8 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
 
   /** Asks for `code`. The wish survives a lost connection and replaces any earlier one; a definitive rejection restores the previous room. */
   const join = (code: string) => {
+    // An explicit join starts anew: the failure of an earlier one (a wait that ran out) is no longer current.
+    setError(current => (current?.kind === 'join-failed' ? null : current))
     const epoch = want(code)
     return attemptJoin(code, epoch).then(({ result }) => result)
   }
@@ -388,6 +504,8 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
 
   const phase: RoomPhase | null = room?.phase ?? null
   return {
+    /** Waiting for a room another process serves (`moved`); not a failure, and independent of `connection`. */
+    recovering,
     room,
     phase,
     connection,

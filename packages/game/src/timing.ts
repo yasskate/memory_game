@@ -22,8 +22,14 @@ export const REMATCH_OFFER_TTL_MS = 30_000
 /** A finished room stays in memory this long; the rematch window fits inside it. */
 export const FINISHED_ROOM_RETENTION_MS = 5 * 60_000
 
-/** An instance with active matches sends a heartbeat this often. */
-export const INSTANCE_HEARTBEAT_MS = 30_000
+/** An instance with active rooms sends a heartbeat (and renews its room leases) this often. */
+export const INSTANCE_HEARTBEAT_MS = 20_000
+
+/** A waiting room is served by the process holding its lease; it expires this long after the last renewal. */
+export const ROOM_LEASE_MS = 60_000
+
+/** A client whose join is answered `moved` keeps asking this long: a full lease plus a margin to reconnect. */
+export const MOVED_RETRY_MAX_MS = ROOM_LEASE_MS + 30_000
 
 /** An owner with active matches and no heartbeat for this long is considered dead (`cancel_reason = 'owner-lost'`). */
 export const OWNER_LOST_AFTER_MS = 2 * 60_000

@@ -1,4 +1,4 @@
-import { FLIP_ACK_TIMEOUT_MS, VERSION_RETRY_INTERVAL_MS, VERSION_RETRY_MAX_MS, type RoomView } from '@memory-game/game'
+import { FLIP_ACK_TIMEOUT_MS, MOVED_RETRY_MAX_MS, VERSION_RETRY_INTERVAL_MS, VERSION_RETRY_MAX_MS, type RoomView } from '@memory-game/game'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createVersusSocket } from '../versus/socketClient'
@@ -233,6 +233,205 @@ describe('useVersusGame', () => {
     const quota = { kind: 'active-matches', max: 1 }
     await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'quota-exceeded', limit: quota }))
     expect(result.current.error).toEqual({ kind: 'quota-exceeded', limit: quota })
+  })
+
+  it('keeps asking, over a fresh connection, while the room is served by another process', async () => {
+    const { socket, result } = connected()
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 2 }))
+    // Not a failure: the client waits (recovering) and does not give the room up. The transport status is its own.
+    expect(result.current.error).toBeNull()
+    expect(result.current.recovering).toBe(true)
+    expect(result.current.connection).toBe('connected')
+    const connectsBefore = socket.connectCalls
+    act(() => vi.advanceTimersByTime(2_000))
+    expect(socket.disconnectCalls).toBeGreaterThanOrEqual(1)
+    expect(socket.connectCalls).toBe(connectsBefore + 1)
+    // The new connection joins the wanted room again, and the answer finally comes.
+    act(() => socket.open())
+    expect(socket.emitsOf('room:join')).toHaveLength(2)
+    await act(async () => socket.emitsOf('room:join')[1].ack?.({ ok: true, seat: 1 }))
+    act(() => socket.serverEmit('room:state', view()))
+    expect(result.current.room?.code).toBe('aB3dE6gH9k')
+    expect(result.current.connection).toBe('connected')
+    expect(result.current.recovering).toBe(false)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('does not disconnect a socket that already recovered by itself before the retry delay', async () => {
+    const { socket, result } = connected()
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 5 }))
+    // The transport drops and comes back on its own, and that join works.
+    act(() => socket.drop())
+    act(() => socket.open())
+    // It waits for the server's minimum (5 s) before asking again.
+    act(() => vi.advanceTimersByTime(5_000))
+    await act(async () => socket.emitsOf('room:join')[1].ack?.({ ok: true, seat: 1 }))
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(socket.disconnectCalls).toBe(0)
+    expect(result.current.recovering).toBe(false)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('ends in join-failed at the deadline even when no further answer ever arrives', async () => {
+    const { socket, result } = connected()
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 5 }))
+    // The forced reconnection never gets through: the transport stays unavailable.
+    act(() => vi.advanceTimersByTime(5_000))
+    act(() => socket.refuse())
+    expect(result.current.error).toBeNull()
+    act(() => vi.advanceTimersByTime(MOVED_RETRY_MAX_MS))
+    expect(result.current.error).toEqual({ kind: 'join-failed', error: 'moved' })
+    expect(result.current.recovering).toBe(false)
+  })
+
+  it('leaving during the retry delay stops the recovery and keeps the transport status', async () => {
+    const { socket, result } = connected()
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 5 }))
+    await act(async () => {
+      void result.current.leave()
+    })
+    expect(result.current.recovering).toBe(false)
+    act(() => vi.advanceTimersByTime(MOVED_RETRY_MAX_MS))
+    expect(socket.disconnectCalls).toBe(0)
+    expect(result.current.error).toBeNull()
+    expect(result.current.connection).toBe('connected')
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    await act(async () => socket.emitsOf('room:join')[1].ack?.({ ok: true, seat: 0 }))
+    expect(result.current.connection).toBe('connected')
+  })
+
+  const movedJoin = async (socket: ReturnType<typeof setup>['socket'], result: ReturnType<typeof setup>['result'], retryAfterSeconds = 1) => {
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'moved', retryAfterSeconds }))
+  }
+
+  it('keeps retrying inside the recovery when later joins only time out, until one succeeds', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result)
+    for (let round = 1; round <= 4; round++) {
+      act(() => vi.advanceTimersByTime(10_000)) // the forced reconnection
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join')).toHaveLength(round + 1)
+      await act(async () => vi.advanceTimersByTimeAsync(10_000)) // the ack never comes
+      expect(result.current.error).toBeNull()
+      expect(result.current.recovering).toBe(true)
+    }
+    act(() => vi.advanceTimersByTime(10_000))
+    act(() => socket.open())
+    await act(async () => socket.emitsOf('room:join')[5].ack?.({ ok: true, seat: 0 }))
+    expect(result.current.error).toBeNull()
+    expect(result.current.recovering).toBe(false)
+  })
+
+  it('after the deadline a late moved answer or a natural reconnect does not start a new wait', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result)
+    act(() => vi.advanceTimersByTime(MOVED_RETRY_MAX_MS))
+    expect(result.current.error).toEqual({ kind: 'join-failed', error: 'moved' })
+    const disconnects = socket.disconnectCalls
+    // The transport comes back by itself and the join is answered moved once more.
+    act(() => socket.drop())
+    act(() => socket.open())
+    const joins = socket.emitsOf('room:join').length
+    await act(async () => socket.emitsOf('room:join')[joins - 1].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 1 }))
+    expect(result.current.recovering).toBe(false)
+    expect(result.current.error).toEqual({ kind: 'join-failed', error: 'moved' })
+    act(() => vi.advanceTimersByTime(MOVED_RETRY_MAX_MS))
+    expect(socket.disconnectCalls).toBe(disconnects)
+    // Only an explicit join starts a new wait.
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    await act(async () => socket.emitsOf('room:join').at(-1)?.ack?.({ ok: false, error: 'moved', retryAfterSeconds: 1 }))
+    expect(result.current.recovering).toBe(true)
+  })
+
+  it('after the deadline a natural reconnect makes one join attempt and, if it gets no answer, stays failed without retrying', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result)
+    act(() => vi.advanceTimersByTime(MOVED_RETRY_MAX_MS))
+    act(() => socket.drop())
+    act(() => socket.open())
+    expect(socket.emitsOf('room:join')).toHaveLength(2)
+    expect(result.current.error).toEqual({ kind: 'join-failed', error: 'moved' })
+    await act(async () => vi.advanceTimersByTimeAsync(10_000)) // the ack times out
+    expect(result.current.error).toEqual({ kind: 'join-failed', error: 'moved' })
+    await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
+    expect(socket.emitsOf('room:join')).toHaveLength(2)
+    expect(result.current.recovering).toBe(false)
+  })
+
+  it('after the deadline a late success clears the failure and puts the player in', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result)
+    act(() => vi.advanceTimersByTime(MOVED_RETRY_MAX_MS))
+    act(() => socket.drop())
+    act(() => socket.open())
+    await act(async () => socket.emitsOf('room:join')[1].ack?.({ ok: true, seat: 0 }))
+    act(() => socket.serverEmit('room:state', view({ phase: 'waiting' })))
+    expect(result.current.error).toBeNull()
+    expect(result.current.room?.code).toBe('aB3dE6gH9k')
+  })
+
+  it('a natural reconnect before the server minimum waits for it to ask again', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result, 30)
+    act(() => vi.advanceTimersByTime(1_000))
+    act(() => socket.drop())
+    act(() => socket.open())
+    act(() => vi.advanceTimersByTime(27_000))
+    expect(socket.emitsOf('room:join')).toHaveLength(1)
+    act(() => vi.advanceTimersByTime(2_000))
+    expect(socket.emitsOf('room:join')).toHaveLength(2)
+  })
+
+  it('keeps the server minimum beyond the deadline for the single attempt of a late reconnection', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result, 120)
+    act(() => vi.advanceTimersByTime(91_000)) // past the 90 s deadline
+    act(() => socket.drop())
+    act(() => socket.open())
+    expect(socket.emitsOf('room:join')).toHaveLength(1)
+    act(() => vi.advanceTimersByTime(28_000))
+    expect(socket.emitsOf('room:join')).toHaveLength(1)
+    act(() => vi.advanceTimersByTime(2_000))
+    expect(socket.emitsOf('room:join')).toHaveLength(2)
+  })
+
+  it('keeps a terminal handshake refusal after the original deadline', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result)
+    act(() => vi.advanceTimersByTime(2_000))
+    act(() => socket.refuse({ error: 'unauthorized' }))
+    expect(result.current.error).toEqual({ kind: 'unauthorized' })
+    expect(result.current.recovering).toBe(false)
+    act(() => vi.advanceTimersByTime(MOVED_RETRY_MAX_MS))
+    expect(result.current.error).toEqual({ kind: 'unauthorized' })
+  })
+
+  it('honors a server retry hint above the backoff cap', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result, 30)
+    act(() => vi.advanceTimersByTime(29_000))
+    expect(socket.disconnectCalls).toBe(0)
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(socket.disconnectCalls).toBe(1)
   })
 
   it('treats a malformed ack as invalid', async () => {

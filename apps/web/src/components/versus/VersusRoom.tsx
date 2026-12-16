@@ -56,13 +56,19 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   useEffect(() => {
     setJoinFailure(null)
     void join(code).then(result => {
-      if (!result.ok && result.error !== 'disconnected' && result.error !== 'timeout' && result.error !== 'pending') {
+      // `moved` is not a failure: the hook keeps asking and ends in its own `join-failed` after the lease time.
+      if (!result.ok && !['disconnected', 'timeout', 'pending', 'moved'].includes(result.error)) {
         setJoinFailure({ kind: result.error, limit: 'limit' in result ? result.limit : undefined })
       }
     })
     // Joined once per room code and explicit retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [code, attempt])
+
+  // Once the room is there, an earlier join failure (a transient one that the automatic retry recovered) is moot.
+  useEffect(() => {
+    if (room?.code === code) setJoinFailure(null)
+  }, [room, code])
 
   const hasDeadlines = room !== null && Object.values(room.deadlines).some(value => value !== undefined)
   const nowMs = useServerNow(versus.clockSkewMs, hasDeadlines)
