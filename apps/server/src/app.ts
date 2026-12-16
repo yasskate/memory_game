@@ -5,6 +5,7 @@ import { registerMatchRoutes } from './matches/routes'
 import type { Identity } from './auth/identity'
 import { registerHttpSecurity } from './httpSecurity'
 import type { HttpLimits } from './limits/http'
+import type { RoomEvents } from './socket/roomEvents'
 
 export interface AppDependencies {
   /** Resolves when the database is reachable; rejects otherwise. */
@@ -19,18 +20,20 @@ export interface AppDependencies {
   limits?: HttpLimits
   /** `VERSUS_ENABLED`: challenge routes answer 404 unless true. Closed when omitted. */
   versusEnabled?: boolean
+  /** Told after a challenge is cancelled or released, so connected rooms refresh (phase 5, PR 5). */
+  roomEvents?: RoomEvents
 }
 
 /** Request bodies are tiny; anything bigger is rejected (ADR-0018). */
 export const BODY_LIMIT_BYTES = 16 * 1024
 
-export const buildApp = ({ checkDatabase, version, webOrigin, identity, limits, versusEnabled = false }: AppDependencies, options: FastifyServerOptions = {}) => {
+export const buildApp = ({ checkDatabase, version, webOrigin, identity, limits, versusEnabled = false, roomEvents }: AppDependencies, options: FastifyServerOptions = {}) => {
   const app = Fastify({ bodyLimit: BODY_LIMIT_BYTES, ...options })
 
   registerHttpSecurity(app, webOrigin)
   if (identity) registerIdentityRoutes(app, identity, limits)
   // Closed switch: the routes do not exist, so every challenge URL gets the generic 404 below.
-  if (identity && versusEnabled) registerMatchRoutes(app, { identity, webOrigin, ...(limits && { limits }) })
+  if (identity && versusEnabled) registerMatchRoutes(app, { identity, webOrigin, ...(limits && { limits }), ...(roomEvents && { roomEvents }) })
 
   // The web asks instead of guessing (phase 5, adjustment 2). No session; behind the protocol version check.
   app.get('/api/features', async (_request, reply) =>

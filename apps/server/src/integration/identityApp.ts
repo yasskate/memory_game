@@ -7,12 +7,12 @@ import type { HttpLimits } from '../limits/http'
 export const WEB = 'https://web.test'
 export const API = 'https://api.test'
 
-/** Builds the real app (real Better Auth over the test database) the way index.ts does. */
-export const createIdentityApp = (
+/** Real Better Auth over the test database, configured as index.ts does. */
+export const createTestIdentity = (
   database: Database,
-  options: { secureCookies?: boolean; logger?: Parameters<typeof buildApp>[1]; db?: Database['db']; limits?: HttpLimits; versusEnabled?: boolean } = {},
-) => {
-  const identity = createIdentity({
+  options: { secureCookies?: boolean; db?: Database['db']; limits?: HttpLimits } = {},
+) =>
+  createIdentity({
     db: options.db ?? database.db,
     ...(options.limits && { reserveGuestSlot: options.limits.reserveGuestSlot }),
     config: {
@@ -22,6 +22,13 @@ export const createIdentityApp = (
       secureCookies: options.secureCookies ?? true,
     },
   })
+
+/** Builds the real app (real Better Auth over the test database) the way index.ts does. */
+export const createIdentityApp = (
+  database: Database,
+  options: { secureCookies?: boolean; logger?: Parameters<typeof buildApp>[1]; db?: Database['db']; limits?: HttpLimits; versusEnabled?: boolean } = {},
+) => {
+  const identity = createTestIdentity(database, options)
   return buildApp(
     { checkDatabase: database.ping, version: 'dev', webOrigin: WEB, identity, ...(options.limits && { limits: options.limits }), ...(options.versusEnabled !== undefined && { versusEnabled: options.versusEnabled }) },
     options.logger ?? {},

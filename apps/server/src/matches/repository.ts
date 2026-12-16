@@ -32,7 +32,7 @@ export type CreateFailure =
   | { ok: false; error: 'quota-exceeded'; limit: { kind: 'open-challenges' | 'active-matches'; max: number } }
 
 type Db = Database['db']
-type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
+export type Tx = Parameters<Parameters<Db['transaction']>[0]>[0]
 
 export interface MatchRepositoryOptions {
   db: Db
@@ -43,25 +43,41 @@ export interface MatchRepositoryOptions {
   generateCode?: () => string
 }
 
-export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = generateInviteCode }: MatchRepositoryOptions) => {
-  /**
-   * First step of every write: the request's session must still exist and be unexpired (row lock, so a concurrent
-   * sign-out waits or has already won), then the user row is locked and bumped. False means answer 401, no change.
-   */
-  const authorize = async (tx: Tx, userId: string, sessionId: string) => {
-    const { rows } = await tx.execute<{ expires_at: Date | string }>(
-      sql`select expires_at from session where id = ${sessionId} and user_id = ${userId} for update`,
-    )
-    // Judged on the locked row and a fresh reading: the lock may have been a long wait (like confirmAndRenew).
-    const expiresAt = rows[0]?.expires_at
-    if (expiresAt === undefined || new Date(expiresAt) <= (await clock(tx))) return false
-    return touchUserActivity(tx, userId)
+/**
+ * First step of every write: the request's session must still exist and be unexpired (row lock, so a concurrent
+ * sign-out waits or has already won), then the user row is locked and bumped. False means answer 401, no change.
+ */
+export const authorize = async (tx: Tx, userId: string, sessionId: string) => {
+  const { rows } = await tx.execute<{ expires_at: Date | string }>(
+    sql`select expires_at from session where id = ${sessionId} and user_id = ${userId} for update`,
+  )
+  // Judged on the locked row and a fresh reading: the lock may have been a long wait (like confirmAndRenew).
+  const expiresAt = rows[0]?.expires_at
+  if (expiresAt === undefined || new Date(expiresAt) <= (await clock(tx))) return false
+  return touchUserActivity(tx, userId)
+}
+
+/** One reading of the clock after the locks are held: `now()` is fixed at transaction start, before any wait. */
+export const clock = async (tx: Tx) =>
+  new Date((await tx.execute<{ at: Date | string }>(sql`select clock_timestamp() as at`)).rows[0]!.at)
+
+/** Locks the match by code after the caller's user row. Expires an overdue waiting match as it goes. */
+export const lockMatch = async (tx: Tx, code: string) => {
+  const [match] = await tx
+    .select({ id: matches.id, status: matches.status, createdBy: matches.createdBy, cancelReason: matches.cancelReason, expiresAt: matches.expiresAt })
+    .from(matches)
+    .where(and(eq(matches.code, code), eq(matches.mode, 'versus')))
+    .for('update')
+  // Judged after the wait for the lock, on a fresh reading of the clock.
+  if (match?.status === 'waiting' && match.expiresAt && match.expiresAt <= (await clock(tx))) {
+    await tx.update(matches).set({ status: 'expired' }).where(eq(matches.id, match.id))
+    return { ...match, status: 'expired' as const }
   }
+  return match
+}
 
-  /** One reading of the clock after the locks are held: `now()` is fixed at transaction start, before any wait. */
-  const clock = async (tx: Tx) =>
-    new Date((await tx.execute<{ at: Date | string }>(sql`select clock_timestamp() as at`)).rows[0]!.at)
 
+export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = generateInviteCode }: MatchRepositoryOptions) => {
   const count = async (tx: Tx, query: ReturnType<typeof sql>) => Number((await tx.execute<{ n: string }>(query)).rows[0]?.n ?? 0)
 
   /** Marks the identity's overdue waiting challenges expired, so they stop counting and showing as open. */
@@ -165,21 +181,6 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
         expiresAt: new Date(row.expires_at).toISOString(),
       },
     }
-  }
-
-  /** Locks the match by code after the caller's user row. Expires an overdue waiting match as it goes. */
-  const lockMatch = async (tx: Tx, code: string) => {
-    const [match] = await tx
-      .select({ id: matches.id, status: matches.status, createdBy: matches.createdBy, cancelReason: matches.cancelReason, expiresAt: matches.expiresAt })
-      .from(matches)
-      .where(and(eq(matches.code, code), eq(matches.mode, 'versus')))
-      .for('update')
-    // Judged after the wait for the lock, on a fresh reading of the clock.
-    if (match?.status === 'waiting' && match.expiresAt && match.expiresAt <= (await clock(tx))) {
-      await tx.update(matches).set({ status: 'expired' }).where(eq(matches.id, match.id))
-      return { ...match, status: 'expired' as const }
-    }
-    return match
   }
 
   const stateFailure = (status: string): MatchFailure => ({

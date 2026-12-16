@@ -1,0 +1,262 @@
+import {
+  LIMITS,
+  cardFlipPayloadSchema,
+  flipAckSchema,
+  joinAckSchema,
+  joinPayloadSchema,
+  leaveAckSchema,
+  leavePayloadSchema,
+  rematchAckSchema,
+  rematchRequestPayloadSchema,
+  rematchRespondPayloadSchema,
+  type ClientToServerEvents,
+  type ServerToClientEvents,
+} from '@memory-game/game'
+import type { FastifyInstance } from 'fastify'
+import { Server } from 'socket.io'
+import type { z } from 'zod'
+import type { RoomEvents } from './roomEvents'
+import type { Identity } from '../auth/identity'
+import { sanitizeError } from '../logging'
+import { createMatchRepository } from '../matches/repository'
+import { CARD_FLIP_LIMIT, REMATCH_REQUEST_LIMIT, ROOM_JOIN_LIMIT } from '../limits/definitions'
+import type { HttpLimits } from '../limits/http'
+import { RateLimitedError, createConnectionLimiter, type LimitDefinition } from '../limits/limiter'
+import { createAdmissionRepository, registerInstance, type RoomSnapshot } from './admission'
+import { registerHandshake } from './handshake'
+import { createRoomRegistry, type RealtimeSocket, type SocketData } from './rooms'
+
+// Socket.IO transport and room admission (phase 5, PR 5; ADR-0005, ADR-0011). Attached to the Fastify HTTP server,
+// so it lives on the API domain (websocket with polling as the fallback). Every event is validated with zod
+// before it acts; an invalid one is answered with a typed error and changes nothing. Room state is rebuilt from
+// Postgres on any process; the game loop, presence timers, results and rematch are PR 6 and PR 7.
+
+const RATE_KIND = { [ROOM_JOIN_LIMIT.name]: 'room-join', [CARD_FLIP_LIMIT.name]: 'card-flip', [REMATCH_REQUEST_LIMIT.name]: 'rematch-request' } as const
+
+const rateLimited = (definition: LimitDefinition, retryAfterSeconds: number) =>
+  ({
+    ok: false,
+    error: 'rate-limited',
+    limit: { kind: RATE_KIND[definition.name as keyof typeof RATE_KIND], max: definition.limit, windowSeconds: definition.windowMs / 1000 },
+    retryAfterSeconds,
+  }) as const
+
+/** Observation and pause points for race tests; each is called at one fixed place in a command. */
+export interface RealtimeHooks {
+  /** A leave finished reading the match and is about to act on it. May pause the command. */
+  afterLeaveSnapshot?: () => Promise<void>
+  /** A join has entered its room's queue (after its rate limit, before any admission work). */
+  joinQueued?: (code: string) => void
+  /** A join was admitted and is about to take its seat; the previous occupants are still registered. */
+  beforeOccupy?: (code: string) => void
+}
+
+export interface RealtimeOptions {
+  identity: Identity
+  limits: HttpLimits
+  webOrigin: string
+  /** `VERSUS_ENABLED`: closed means every handshake is refused as `unavailable` and nothing is registered. */
+  versusEnabled: boolean
+  /** This process, as `matches.owner_instance` and `server_instances.id` know it. */
+  instanceId: string
+  /** HTTP writes notify it after their commit so connected rooms refresh. */
+  roomEvents?: RoomEvents
+  /** Test seams (see `RealtimeHooks`). Ignored unless `NODE_ENV` is `test`, so production cannot set them. */
+  hooks?: RealtimeHooks
+  now?: () => number
+}
+
+export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, hooks: requestedHooks, now = Date.now }: RealtimeOptions) => {
+  const hooks = process.env.NODE_ENV === 'test' ? requestedHooks : undefined
+  const log = (message: string, fields: Record<string, unknown> = {}) => app.log.info(fields, message)
+  const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(app.server, {
+    // Larger messages close the connection: nothing the protocol sends comes close (ADR-0018).
+    maxHttpBufferSize: LIMITS.messageBytes,
+    transports: ['websocket', 'polling'],
+    cors: { origin: webOrigin, credentials: true },
+  })
+  registerHandshake(io, { identity, limits, webOrigin, versusEnabled, log })
+  // Sockets are connections the HTTP server waits on: close them first so shutdown does not hang on them.
+  app.addHook('preClose', async () => {
+    io.disconnectSockets(true)
+    io.engine.close()
+  })
+
+  const admission = createAdmissionRepository({ db: identity.db })
+  const matchesRepository = createMatchRepository({ db: identity.db, webOrigin })
+  const registry = createRoomRegistry()
+  if (versusEnabled) await registerInstance(identity.db, instanceId)
+
+  /** Typed command: zod before anything runs, an `invalid` answer otherwise, and never a thrown error to the client. */
+  const command = <S extends z.ZodType, R extends { ok: boolean }>(
+    socket: RealtimeSocket,
+    event: keyof ClientToServerEvents,
+    schema: S,
+    ackSchema: z.ZodType<R>,
+    invalid: R,
+    run: (payload: z.infer<S>) => Promise<R>,
+  ) => {
+    ;(socket as unknown as { on: (event: string, handler: (raw: unknown, ack: unknown) => void) => void }).on(event, (raw, ack) => {
+      if (typeof ack !== 'function') return
+      const parsed = schema.safeParse(raw)
+      // Event name and connection id only: the payload can carry an invitation code (ADR-0018).
+      if (!parsed.success) app.log.warn({ event, connectionId: socket.data.connectionId }, 'socket.invalid-command')
+      const answer = parsed.success
+        ? run(parsed.data).catch((error: unknown) => {
+            app.log.error({ err: sanitizeError(error), event, connectionId: socket.data.connectionId }, 'socket command failed')
+            return invalid
+          })
+        : Promise.resolve(invalid)
+      void answer.then(result => ack(ackSchema.parse(result)))
+    })
+  }
+
+  /**
+   * Publishes the current state: it is read and versioned in one transaction (see `publishable`), then each seat
+   * gets its own view. `review` runs on that snapshot, after the last await, so decisions that touch sockets use
+   * the same state that is sent.
+   */
+  const publish = async (code: string, review?: (snapshot: RoomSnapshot) => void) => {
+    if (registry.occupants(code).length === 0) return
+    const published = await admission.publishable(code)
+    if (!published) return
+    review?.(published.snapshot)
+    registry.broadcast(published.snapshot, published.version)
+  }
+  const sameMembership = (a: SocketData['membership'], b: NonNullable<SocketData['membership']>) =>
+    a !== undefined && a.matchId === b.matchId && a.seat === b.seat && a.generation === b.generation
+
+  /** Drops this socket's seat after it left or its connection closed, and tells the player still there. */
+  const depart = (socket: RealtimeSocket, expected: NonNullable<SocketData['membership']>) =>
+    registry
+      .enqueue(expected.code, async () => {
+        if (!registry.vacate(expected.code, expected.seat, expected.generation, socket)) return
+        // Only the same match, seat and generation is this membership.
+        if (sameMembership(socket.data.membership, expected)) delete socket.data.membership
+        if (!registry.hasPeer(expected.code, expected.seat)) return
+        await publish(expected.code)
+      })
+      .catch((error: unknown) => app.log.error({ err: sanitizeError(error) }, 'room departure failed'))
+
+  // An HTTP cancel or release committed on this process: revalidate who still holds a seat, then publish.
+  roomEvents?.subscribe(code => {
+    void registry
+      .enqueue(code, async () => {
+        await publish(code, snapshot => {
+          for (const occupant of registry.occupants(code)) {
+            if (snapshot.players.find(player => player.seat === occupant.seat)?.userId === occupant.socket.data.userId) continue
+            registry.vacate(code, occupant.seat, occupant.generation, occupant.socket)
+            // The socket may have moved to another room while this waited: only its own membership goes.
+            const held = { code, matchId: snapshot.matchId, seat: occupant.seat, generation: occupant.generation }
+            if (sameMembership(occupant.socket.data.membership, held)) delete occupant.socket.data.membership
+          }
+        })
+      })
+      .catch((error: unknown) => app.log.error({ err: sanitizeError(error) }, 'room refresh failed'))
+  })
+
+  io.on('connection', socket => {
+    const { connectionId } = socket.data
+    log('socket.connected', { connectionId })
+    const flips = createConnectionLimiter(CARD_FLIP_LIMIT, now)
+    const rematches = createConnectionLimiter(REMATCH_REQUEST_LIMIT, now)
+
+    command(socket, 'room:join', joinPayloadSchema, joinAckSchema, { ok: false, error: 'invalid' }, async ({ code }) => {
+      try {
+        await limits.limiter.enforce(ROOM_JOIN_LIMIT, socket.data.clientKey)
+      } catch (error) {
+        if (!(error instanceof RateLimitedError)) throw error
+        limits.rejections.record(ROOM_JOIN_LIMIT.name, connectionId)
+        return rateLimited(ROOM_JOIN_LIMIT, error.retryAfterSeconds)
+      }
+      hooks?.joinQueued?.(code)
+      return registry.enqueue(code, async () => {
+        const result = await admission.admit({ userId: socket.data.userId, sessionId: socket.data.sessionId, code })
+        if (!result.ok) {
+          if (result.error !== 'unauthorized') return result
+          // The session died after the handshake: closing makes the client reconnect and learn it from the handshake.
+          socket.disconnect(true)
+          return { ok: false, error: 'invalid' } as const
+        }
+        if (!socket.connected) return { ok: false, error: 'invalid' } as const
+
+        // A socket holds one seat: joining another room gives up the previous one.
+        const previous = socket.data.membership
+        if (previous && previous.code !== code) void depart(socket, previous)
+        hooks?.beforeOccupy?.(code)
+        const { replaced, generation } = registry.occupy(code, result.seat, socket)
+        socket.data.membership = { code, matchId: result.snapshot.matchId, seat: result.seat, generation }
+        if (replaced) {
+          // ADR-0011, section 4: the older connection learns why, then closes; its disconnect is a stale generation.
+          // Only if it still holds this seat: it may have moved to another room since.
+          const was = { code, matchId: result.snapshot.matchId, seat: result.seat, generation: replaced.generation }
+          if (sameMembership(replaced.socket.data.membership, was)) {
+            delete replaced.socket.data.membership
+            // Another identity here is a seat that was released over HTTP and taken: it just loses the room, silently.
+            if (replaced.socket.data.userId === socket.data.userId) {
+              replaced.socket.emit('connection:replaced', { matchId: result.snapshot.matchId })
+              replaced.socket.disconnect(true)
+            }
+          }
+        }
+        log('room.joined', { matchId: result.snapshot.matchId, seat: result.seat, connectionId, replaced: replaced !== null })
+        await publish(code)
+        return { ok: true, seat: result.seat } as const
+      })
+    })
+
+    command(socket, 'room:leave', leavePayloadSchema, leaveAckSchema, { ok: false, error: 'invalid' }, async ({ matchId }) => {
+      const held = socket.data.membership
+      if (!held || held.matchId !== matchId) return { ok: false, error: 'stale-match' } as const
+      return registry.enqueue(held.code, async () => {
+        if (!sameMembership(socket.data.membership, held)) return { ok: false, error: 'stale-match' } as const
+        const snapshot = await admission.snapshot(held.code)
+        await hooks?.afterLeaveSnapshot?.()
+        // TODO(phase 5, PR 6): leaving a match in progress forfeits it.
+        if (snapshot?.status === 'playing') return { ok: false, error: 'invalid' } as const
+        if (held.seat === 1) {
+          const released = await matchesRepository.release({ userId: socket.data.userId, sessionId: socket.data.sessionId, code: held.code })
+          if (!released.ok && released.error === 'unauthorized') {
+            socket.disconnect(true)
+            return { ok: false, error: 'invalid' } as const
+          }
+        }
+        // The creator only goes away: the challenge stays open for them to come back.
+        registry.vacate(held.code, held.seat, held.generation, socket)
+        // The release above awaited: only delete the membership that is still this one.
+        if (sameMembership(socket.data.membership, held)) delete socket.data.membership
+        await publish(held.code)
+        return { ok: true } as const
+      })
+    })
+
+    command(socket, 'card:flip', cardFlipPayloadSchema, flipAckSchema, { ok: false, error: 'invalid' }, async () => {
+      const verdict = flips.consume()
+      if (!verdict.allowed) {
+        limits.rejections.record(CARD_FLIP_LIMIT.name, connectionId)
+        return rateLimited(CARD_FLIP_LIMIT, verdict.retryAfterSeconds)
+      }
+      // TODO(phase 5, PR 6): apply the flip through the room's versusReducer. No match plays yet, so none is current.
+      return { ok: false, error: 'stale-match' } as const
+    })
+
+    command(socket, 'rematch:request', rematchRequestPayloadSchema, rematchAckSchema, { ok: false, error: 'invalid' }, async () => {
+      const verdict = rematches.consume()
+      if (!verdict.allowed) {
+        limits.rejections.record(REMATCH_REQUEST_LIMIT.name, connectionId)
+        return rateLimited(REMATCH_REQUEST_LIMIT, verdict.retryAfterSeconds)
+      }
+      // TODO(phase 5, PR 7): rematch offers.
+      return { ok: false, error: 'not-available' } as const
+    })
+    command(socket, 'rematch:respond', rematchRespondPayloadSchema, rematchAckSchema, { ok: false, error: 'invalid' }, async () => ({ ok: false, error: 'not-available' }) as const)
+
+    socket.on('disconnect', () => {
+      log('socket.disconnected', { connectionId })
+      const held = socket.data.membership
+      if (held) void depart(socket, held)
+    })
+  })
+
+  return { io, instanceId, occupantsOf: (code: string) => registry.occupants(code).map(({ seat }) => ({ seat })), claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
+}
