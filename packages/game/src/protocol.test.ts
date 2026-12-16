@@ -53,7 +53,7 @@ const validView = (): RoomView => ({
   cancelReason: null,
   forfeitCause: null,
   startBlockedReason: null,
-  board: [{ state: 'down' }, { state: 'up', pairId: 3 }, { state: 'matched', pairId: 5 }],
+  board: [{ state: 'down' }, { state: 'up', pairId: 3 }, { state: 'matched', pairId: 5, by: 1 }],
   players: [
     { seat: 0, nickname: 'Ana', isGuest: true, moves: 1, pairs: 1, connected: true },
     { seat: 1, nickname: 'Beto', isGuest: false, moves: 0, pairs: 0, connected: false },
@@ -428,7 +428,11 @@ describe('RoomView', () => {
     expect(boardCardViewSchema.safeParse({ state: 'down', pairId: 4 }).success).toBe(false)
     expect(boardCardViewSchema.safeParse({ state: 'up' }).success).toBe(false)
     expect(boardCardViewSchema.safeParse({ state: 'matched', pairId: 0 }).success).toBe(false)
-    expect(boardCardViewSchema.safeParse({ state: 'matched', pairId: 4 }).success).toBe(true)
+    expect(boardCardViewSchema.safeParse({ state: 'matched', pairId: 4, by: 0 }).success).toBe(true)
+    // A matched card says who found it: without `by`, or with an invalid seat, it is not a card view.
+    expect(boardCardViewSchema.safeParse({ state: 'matched', pairId: 4 }).success).toBe(false)
+    expect(boardCardViewSchema.safeParse({ state: 'matched', pairId: 4, by: 2 }).success).toBe(false)
+    expect(boardCardViewSchema.safeParse({ state: 'up', pairId: 4, by: 0 }).data).toEqual({ state: 'up', pairId: 4 })
     const leaky = { ...validView(), board: [{ state: 'down', pairId: 9 }] }
     expect(roomViewSchema.safeParse(leaky).success).toBe(false)
   })
@@ -439,7 +443,7 @@ describe('RoomView', () => {
       0,
     )
     const cards = game.cards.map((card, index) => (index === 0 ? { ...card, isFaceUp: true } : card))
-    const board = toBoardView(cards)
+    const board = toBoardView({ ...game, cards })
     expect(roomViewSchema.safeParse({ ...validView(), board }).success).toBe(true)
     const json = JSON.stringify(roomViewSchema.parse({ ...validView(), board }).board)
     expect(json).toBe('[{"state":"up","pairId":1},{"state":"down"},{"state":"down"},{"state":"down"}]')

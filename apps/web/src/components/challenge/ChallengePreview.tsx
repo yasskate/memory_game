@@ -6,7 +6,7 @@ import type { UseIdentity } from '../../identity/useIdentity'
 import { describeFailure, toFailure, type Failure } from '../../versus/failureMessage'
 import type { MatchesApi } from '../../versus/matchesClient'
 import type { VersusSocket } from '../../versus/socketClient'
-import RoomPlaceholder from '../versus/RoomPlaceholder'
+import VersusRoom from '../versus/VersusRoom'
 import IdentityGate from './IdentityGate'
 
 interface ChallengePreviewProps {
@@ -19,12 +19,14 @@ interface ChallengePreviewProps {
   identity: UseIdentity
   checkAvailability?: (nickname: string) => Promise<boolean>
   onHome: () => void
+  /** Goes to the create screen. */
+  onCreateOwn: () => void
 }
 
 type Load = { name: 'loading' } | { name: 'ready'; preview: MatchPreview } | { name: 'failed'; failure: Failure }
 
 /** `/r/:code`: what the link is, whether it can still be accepted, and the way into the room. */
-const ChallengePreview = ({ strings, language, code, matches, socket, identity, checkAvailability, onHome }: ChallengePreviewProps) => {
+const ChallengePreview = ({ strings, language, code, matches, socket, identity, checkAvailability, onHome, onCreateOwn }: ChallengePreviewProps) => {
   const errors = strings.challenge.errors
   const [load, setLoad] = useState<Load>(matches ? { name: 'loading' } : { name: 'failed', failure: { kind: 'unavailable' } })
   const [attempt, setAttempt] = useState(0)
@@ -49,7 +51,17 @@ const ChallengePreview = ({ strings, language, code, matches, socket, identity, 
   if (accepting) {
     return (
       <IdentityGate strings={strings} language={language} identity={identity} checkAvailability={checkAvailability} onBack={() => setAccepting(false)} backLabel={strings.challenge.backToChallenge}>
-        {() => <RoomPlaceholder strings={strings.challenge} code={code} socket={socket} onLeave={onHome} />}
+        {() => (
+          <VersusRoom
+            strings={strings}
+            code={code}
+            socket={socket}
+            onLeave={onHome}
+            // The reservation counts as an active match: free it before the create screen asks for a new one.
+            releaseReservation={matches ? () => matches.release(code) : undefined}
+            onCreateOwnChallenge={onCreateOwn}
+          />
+        )}
       </IdentityGate>
     )
   }

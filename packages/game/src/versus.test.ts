@@ -165,13 +165,33 @@ describe('toBoardView', () => {
     let state = flip(createVersusGame(deck(), 0), 0, 0, 2) // A matched
     state = flip(state, 0, 1) // B face up
 
-    expect(toBoardView(state.cards)).toEqual([
-      { state: 'matched', pairId: 1 },
+    expect(toBoardView(state)).toEqual([
+      { state: 'matched', pairId: 1, by: 0 },
       { state: 'up', pairId: 2 },
-      { state: 'matched', pairId: 1 },
+      { state: 'matched', pairId: 1, by: 0 },
       { state: 'down' },
       { state: 'down' },
       { state: 'down' },
     ])
+  })
+
+  it('records who found each pair, across turns and seats', () => {
+    let state = createVersusGame(deck(), 0)
+    expect(state.matchedBy).toEqual([null, null, null, null, null, null])
+    state = flip(state, 0, 0, 2) // seat 0 finds A and keeps the turn
+    state = versusReducer(flip(state, 0, 1, 4), { type: 'resolve-mismatch' }) // seat 0 misses
+    state = flip(state, 1, 4, 5) // seat 1 finds C
+    expect(state.matchedBy).toEqual([0, null, 0, null, 1, 1])
+    expect(toBoardView(state).filter(view => view.state === 'matched')).toEqual([
+      { state: 'matched', pairId: 1, by: 0 },
+      { state: 'matched', pairId: 1, by: 0 },
+      { state: 'matched', pairId: 3, by: 1 },
+      { state: 'matched', pairId: 3, by: 1 },
+    ])
+  })
+
+  it('keeps the finder of earlier pairs after a forfeit', () => {
+    const state = versusReducer(flip(createVersusGame(deck(), 0), 0, 0, 2), { type: 'forfeit', seat: 1 })
+    expect(state.matchedBy[0]).toBe(0)
   })
 })

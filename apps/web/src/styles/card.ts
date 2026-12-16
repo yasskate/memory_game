@@ -1,5 +1,5 @@
 import styled from 'styled-components'
-import { colors, motion, radii, shadows } from './tokens'
+import { colors, motion, radii, shadows, typography } from './tokens'
 
 // Small cards on phones get a tighter radius so they don't look bulky (see radii.card).
 const CARD_RADIUS = radii.card
@@ -21,18 +21,19 @@ export const CardContainer = styled.div`
     transition: transform ${motion.fast} ease;
 
     /* Only hidden, enabled cards invite a click: a face-up card does not lift. */
-    &[data-state='hidden']:hover:not(:disabled) {
+    &[data-state='hidden']:hover:not(:disabled):not([aria-disabled='true']) {
       transform: translateY(-0.15rem);
     }
 
     /* Gold accent on the cover for hover and keyboard focus; the global 3px text-color
        outline from global.ts stays on top, so focus remains distinguishable from the border. */
-    &[data-state='hidden']:hover:not(:disabled) .card-face--back,
+    &[data-state='hidden']:hover:not(:disabled):not([aria-disabled='true']) .card-face--back,
     &:focus-visible .card-face--back {
       border-color: ${colors.accent};
     }
 
-    &:disabled {
+    &:disabled,
+    &[aria-disabled='true'] {
       cursor: default;
     }
 
@@ -59,6 +60,15 @@ export const CardContainer = styled.div`
       border-color: ${colors.success};
     }
 
+    /* 1 vs 1: the ring takes the color of whoever found the pair; the badge repeats it with a letter. */
+    &[data-owner='you']::after {
+      border-color: ${colors.player1};
+    }
+
+    &[data-owner='rival']::after {
+      border-color: ${colors.player2};
+    }
+
     &[data-state='mismatch']::after {
       border-color: ${colors.danger};
     }
@@ -66,6 +76,31 @@ export const CardContainer = styled.div`
     &[data-state='mismatch'] {
       animation: card-shake ${motion.shake} ease-in-out;
     }
+  }
+
+  .owner-badge {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: 1.25rem;
+    height: 1.25rem;
+    color: ${colors.bg};
+    border-radius: ${radii.pill};
+    font-size: ${typography.size.label};
+    font-weight: ${typography.weight.extrabold};
+    line-height: ${typography.lineHeight.tight};
+    pointer-events: none;
+  }
+
+  .card-button[data-owner='you'] .owner-badge {
+    background: ${colors.player1};
+  }
+
+  .card-button[data-owner='rival'] .owner-badge {
+    background: ${colors.player2};
   }
 
   .card-inner {

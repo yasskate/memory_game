@@ -5,7 +5,7 @@ import type { SharedChallenge } from '../../routing/route'
 import { describeFailure, toFailure, type Failure } from '../../versus/failureMessage'
 import type { MatchesApi } from '../../versus/matchesClient'
 import type { VersusSocket } from '../../versus/socketClient'
-import RoomPlaceholder from '../versus/RoomPlaceholder'
+import VersusRoom from '../versus/VersusRoom'
 import ShareChallenge from './ShareChallenge'
 
 interface ShareScreenProps {
@@ -56,7 +56,7 @@ const ShareScreen = ({ strings, challenge, matches, socket, onExit }: ShareScree
   )
 
   if (!inRoom) return panel
-  return <RoomPlaceholder strings={strings.challenge} code={challenge.code} socket={socket} onLeave={() => onExit(false)} waitingExtras={panel} />
+  return <VersusRoom strings={strings} code={challenge.code} socket={socket} onLeave={() => onExit(false)} waitingExtras={panel} />
 }
 
 export default ShareScreen
