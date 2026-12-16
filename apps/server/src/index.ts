@@ -31,18 +31,21 @@ const app = buildApp(
 
 // Sockets share the API's HTTP server (same domain, websocket with polling as the fallback). With the switch
 // closed every handshake is refused as `unavailable`.
-await attachRealtime(app, {
+const realtime = await attachRealtime(app, {
   identity,
   limits,
   webOrigin: config.webOrigin,
   versusEnabled: config.versusEnabled,
   instanceId: randomUUID(),
   roomEvents,
+  pool: database.pool,
 })
 
 // Railway sends SIGTERM before replacing an instance; finish in-flight requests, then close the pool.
 const shutdown = async (signal: NodeJS.Signals) => {
   app.log.info({ signal }, 'shutting down')
+  // First: stop admitting and hand the waiting rooms over, so clients reconnect to the new process while it starts.
+  await realtime.drain()
   await app.close()
   await database.close()
   process.exit(0)

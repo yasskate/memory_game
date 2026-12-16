@@ -27,6 +27,9 @@ export const startServer = async (database: Database, options: { versusEnabled?:
     webOrigin: WEB,
     versusEnabled,
     instanceId: options.instanceId ?? randomUUID(),
+    pool: database.pool,
+    // Tests drive the heartbeat by hand (`realtime.heartbeat()`) instead of waiting 30 s.
+    heartbeat: false,
     now: () => NOW,
     roomEvents,
     ...(options.hooks && { hooks: options.hooks }),

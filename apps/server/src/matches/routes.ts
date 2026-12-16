@@ -116,7 +116,7 @@ export const registerMatchRoutes = (app: FastifyInstance, { identity, webOrigin,
       const result = await repository.cancel({ ...caller, code: params.data.code })
       if (!result.ok) return failure(reply, result)
       if (result.changed) request.log.info({ matchId: result.matchId, userId: caller.userId }, 'match.cancelled')
-      roomEvents?.emit(params.data.code)
+      roomEvents?.emit(params.data.code, result.matchId)
       return reply.send(cancelMatchResponseSchema.parse({ status: 'cancelled' }))
     })
 
@@ -128,7 +128,7 @@ export const registerMatchRoutes = (app: FastifyInstance, { identity, webOrigin,
       const result = await repository.release({ ...caller, code: params.data.code })
       if (!result.ok) return failure(reply, result)
       request.log.info({ matchId: result.matchId, userId: caller.userId }, 'reservation.released')
-      roomEvents?.emit(params.data.code)
+      roomEvents?.emit(params.data.code, result.matchId)
       return reply.send(releaseReservationResponseSchema.parse({ released: true }))
     })
   })

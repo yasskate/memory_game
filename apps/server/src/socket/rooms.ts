@@ -116,9 +116,14 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
       return occupant ? [{ seat, ...occupant }] : []
     })
 
+  const codes = () => [...rooms.keys()]
+  /** The room of a match by its id, found through its occupants' memberships (for notices that carry no code). */
+  const codeOfMatch = (matchId: string) =>
+    [...rooms].find(([, room]) => room.seats.some(occupant => occupant?.socket.data.membership?.matchId === matchId))?.[0]
+
   const hasPeer = (code: string, seat: 0 | 1) => rooms.get(code)?.seats[seat === 0 ? 1 : 0] != null
 
-  return { enqueue, occupy, vacate, viewFor, broadcast, hasPeer, occupants }
+  return { enqueue, occupy, vacate, viewFor, broadcast, hasPeer, occupants, codes, codeOfMatch }
 }
 
 export type RoomRegistry = ReturnType<typeof createRoomRegistry>

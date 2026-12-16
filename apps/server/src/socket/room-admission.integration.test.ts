@@ -227,24 +227,24 @@ describe('leaving a waiting room', () => {
 })
 
 describe('ownership across processes', () => {
-  it('twoInstancesCannotStartSameMatch: the database lets exactly one instance claim the start', async () => {
+  it('twoInstancesCannotStartSameMatch: only the process holding the lease can claim the start, once', async () => {
     const [a, b] = [await boot(randomUUID()), await boot(randomUUID())]
     const [creator, other] = [await guest(a, 'Cris'), await guest(a, 'Otro')]
     const { code, matchId } = await challenge(a, creator)
-    // The overlap of a deploy: the creator is on the old instance, the guest on the new one.
     const host = await connect(a, creator)
-    const visitor = await connect(b, other)
+    const visitor = await connect(a, other)
     await join(host.socket, code)
     expect(await join(visitor.socket, code)).toEqual({ ok: true, seat: 1 })
 
     const claims = await Promise.all([a.realtime.claimStart(matchId), b.realtime.claimStart(matchId)])
-    expect(claims.filter(claim => claim.ok)).toHaveLength(1)
-    expect(claims.filter(claim => !claim.ok)).toEqual([{ ok: false, error: 'not-waiting' }])
-    const winner = claims[0]!.ok ? a : b
-    const row = (await database.pool.query('select status, owner_instance, started_at from matches where id = $1', [matchId])).rows[0]
-    expect(row).toMatchObject({ status: 'playing', owner_instance: winner.instanceId })
+    // Whichever order the database serializes them in, B is never the one that starts the match.
+    expect(claims[0]).toEqual({ ok: true })
+    expect(['not-owner', 'not-waiting']).toContain(claims[1].ok ? 'started' : claims[1].error)
+    const row = (await database.pool.query('select status, owner_instance, started_at, lease_expires_at from matches where id = $1', [matchId])).rows[0]
+    expect(row).toMatchObject({ status: 'playing', owner_instance: a.instanceId, lease_expires_at: null })
     expect(row.started_at).not.toBeNull()
     expect(await a.realtime.claimStart(matchId)).toEqual({ ok: false, error: 'not-waiting' })
+    expect(await b.realtime.claimStart(matchId)).toEqual({ ok: false, error: 'not-waiting' })
   })
 
   it('does not start a match whose challenger seat is empty', async () => {
@@ -371,6 +371,8 @@ describe('review round 1', () => {
     // A version far above any clock reading: the rebuilt room must continue from the database, not from a seed.
     await database.pool.query('update matches set state_version = 10000000000000 where code = $1', [code])
     const seen = 10000000000000
+    // A hands the room over (shutdown) and B rebuilds it from the database.
+    await a.realtime.drain()
     const rebuilt = await connect(b, creator)
     await join(rebuilt.socket, code)
     const fresh = (rebuilt.rec.states().at(-1) as unknown as { version: number }).version

@@ -152,6 +152,9 @@ export const matches = pgTable(
     forfeitCause: forfeitCause('forfeit_cause'),
     cancelReason: cancelReason('cancel_reason'),
     createdBy: text('created_by').references(() => user.id, { onDelete: 'set null' }),
+    // Waiting matches: the process serving the room holds it until `lease_expires_at` (renewed by its heartbeat,
+    // released on shutdown). Playing matches: the process that started it (ADR-0011, section 2).
+    leaseExpiresAt: timestamptz('lease_expires_at'),
     ownerInstance: uuid('owner_instance').references(() => serverInstances.id, { onDelete: 'set null' }),
     createdAt: timestamptz('created_at').notNull().defaultNow(),
     // Grows with every state a room publishes, on any process, so a rebuilt room never sends a lower version.
