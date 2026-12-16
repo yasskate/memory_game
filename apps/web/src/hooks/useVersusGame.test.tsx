@@ -1,4 +1,4 @@
-import { FLIP_ACK_TIMEOUT_MS, VERSION_RETRY_INTERVAL_MS, VERSION_RETRY_MAX_MS, type RoomView } from '@memory-game/game'
+import { FLIP_ACK_TIMEOUT_MS, MOVED_RETRY_MAX_MS, VERSION_RETRY_INTERVAL_MS, VERSION_RETRY_MAX_MS, type RoomView } from '@memory-game/game'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createVersusSocket } from '../versus/socketClient'
@@ -233,6 +233,49 @@ describe('useVersusGame', () => {
     const quota = { kind: 'active-matches', max: 1 }
     await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'quota-exceeded', limit: quota }))
     expect(result.current.error).toEqual({ kind: 'quota-exceeded', limit: quota })
+  })
+
+  it('keeps asking, over a fresh connection, while the room is served by another process', async () => {
+    const { socket, result } = connected()
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 2 }))
+    // Not a failure: the client waits as connecting and does not give the room up.
+    expect(result.current.error).toBeNull()
+    expect(result.current.connection).toBe('connecting')
+    const connectsBefore = socket.connectCalls
+    act(() => vi.advanceTimersByTime(2_000))
+    expect(socket.disconnectCalls).toBeGreaterThanOrEqual(1)
+    expect(socket.connectCalls).toBe(connectsBefore + 1)
+    // The new connection joins the wanted room again, and the answer finally comes.
+    act(() => socket.open())
+    expect(socket.emitsOf('room:join')).toHaveLength(2)
+    await act(async () => socket.emitsOf('room:join')[1].ack?.({ ok: true, seat: 1 }))
+    act(() => socket.serverEmit('room:state', view()))
+    expect(result.current.room?.code).toBe('aB3dE6gH9k')
+    expect(result.current.connection).toBe('connected')
+    expect(result.current.error).toBeNull()
+  })
+
+  it('gives up on a room that stays moved past the lease time and says so', async () => {
+    const { socket, result } = connected()
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    let answered = 0
+    const answerMoved = async () => {
+      const pending = socket.emitsOf('room:join')
+      await act(async () => pending[answered].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 5 }))
+      answered += 1
+    }
+    await answerMoved()
+    for (let elapsed = 0; elapsed <= MOVED_RETRY_MAX_MS && result.current.error === null; elapsed += 10_000) {
+      act(() => vi.advanceTimersByTime(10_000))
+      act(() => socket.open())
+      if (socket.emitsOf('room:join').length > answered) await answerMoved()
+    }
+    expect(result.current.error).toEqual({ kind: 'join-failed', error: 'moved' })
   })
 
   it('treats a malformed ack as invalid', async () => {

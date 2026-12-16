@@ -185,9 +185,13 @@ const rateFailure = z.object({
 /** The successor of an accepted rematch. */
 export const rematchNextSchema = z.object({ matchId: matchIdSchema, code: inviteCodeSchema })
 
+/** Another process serves this waiting room (ADR-0011): ask again over a new connection after `retryAfterSeconds`. */
+const movedFailure = z.object({ ok: z.literal(false), error: z.literal('moved'), retryAfterSeconds: z.number().int().nonnegative() })
+
 export const joinAckSchema = z.union([
   z.object({ ok: z.literal(true), seat: seatSchema }),
   failure(JOIN_ERRORS),
+  movedFailure,
   quotaFailure,
   rateFailure,
 ])

@@ -33,6 +33,8 @@ import {
   INACTIVITY_FORFEIT_MS,
   INACTIVITY_WARNING_MS,
   INSTANCE_HEARTBEAT_MS,
+  MOVED_RETRY_MAX_MS,
+  ROOM_LEASE_MS,
   INVITE_TTL_MS,
   MISMATCH_DELAY_MS,
   OWNER_LOST_AFTER_MS,
@@ -240,6 +242,9 @@ describe('typed acks', () => {
     for (const error of ['not-found', 'expired', 'cancelled', 'full', 'invalid']) {
       expect(joinAckSchema.safeParse({ ok: false, error }).success).toBe(true)
     }
+    // `moved`: another process serves the room; it says when to ask again.
+    expect(joinAckSchema.safeParse({ ok: false, error: 'moved', retryAfterSeconds: 3 }).success).toBe(true)
+    expect(joinAckSchema.safeParse({ ok: false, error: 'moved' }).success).toBe(false)
     expect(joinAckSchema.safeParse({ ok: true, seat: 2 }).success).toBe(false)
     expect(joinAckSchema.safeParse({ ok: false, error: 'boom' }).success).toBe(false)
   })
@@ -472,7 +477,9 @@ describe('limits and timing', () => {
     expect(INACTIVITY_FORFEIT_MS).toBe(3 * 60_000)
     expect(REMATCH_OFFER_TTL_MS).toBe(30_000)
     expect(FINISHED_ROOM_RETENTION_MS).toBe(5 * 60_000)
-    expect(INSTANCE_HEARTBEAT_MS).toBe(30_000)
+    expect(INSTANCE_HEARTBEAT_MS).toBe(20_000)
+    expect(ROOM_LEASE_MS).toBe(60_000)
+    expect(MOVED_RETRY_MAX_MS).toBe(ROOM_LEASE_MS + 30_000)
     expect(OWNER_LOST_AFTER_MS).toBe(2 * 60_000)
     expect(INVITE_TTL_MS).toBe(24 * 60 * 60 * 1000)
   })
@@ -481,5 +488,7 @@ describe('limits and timing', () => {
     expect(INACTIVITY_WARNING_MS).toBeLessThan(INACTIVITY_FORFEIT_MS)
     expect(REMATCH_OFFER_TTL_MS).toBeLessThan(FINISHED_ROOM_RETENTION_MS)
     expect(OWNER_LOST_AFTER_MS).toBeGreaterThan(INSTANCE_HEARTBEAT_MS)
+    // A lease survives a missed heartbeat or two before another process may take the room.
+    expect(ROOM_LEASE_MS).toBeGreaterThanOrEqual(INSTANCE_HEARTBEAT_MS * 3)
   })
 })

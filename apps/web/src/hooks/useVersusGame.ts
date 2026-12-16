@@ -1,5 +1,6 @@
 import {
   FLIP_ACK_TIMEOUT_MS,
+  MOVED_RETRY_MAX_MS,
   VERSION_RETRY_INTERVAL_MS,
   VERSION_RETRY_MAX_MS,
   connectionReplacedSchema,
@@ -73,6 +74,10 @@ const COMMAND_ACK_TIMEOUT_MS = 10_000
 /** A join that fails is retried this many times in total, `JOIN_RETRY_DELAY_MS` apart. */
 const JOIN_ATTEMPTS = 3
 const JOIN_RETRY_DELAY_MS = 1_000
+/** Between `moved` retries: what the server suggests, at least this, growing by this much each time, at most MAX. */
+const MOVED_MIN_DELAY_MS = 1_000
+const MOVED_STEP_MS = 1_000
+const MOVED_MAX_DELAY_MS = 10_000
 
 const TERMINAL_PHASES: readonly RoomPhase[] = ['cancelled', 'expired']
 const DISCONNECTED: LocalFailure = { ok: false, error: 'disconnected' }
@@ -108,6 +113,8 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   /** Token of the flip awaiting its ack; independent of the other commands. */
   const flipTokenRef = useRef<number | null>(null)
   const stoppedRef = useRef(false)
+  /** When the room first answered `moved`, and how many times in a row; null/0 once a join succeeds. */
+  const movedRef = useRef<{ since: number; count: number } | null>(null)
   const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
   /** Every command awaiting its ack; each entry settles its promise. */
   const opsRef = useRef(new Set<(result: LocalFailure) => void>())
@@ -119,6 +126,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   const want = (code: string | null) => {
     desiredRef.current = { code, epoch: desiredRef.current.epoch + 1 }
     autoJoinRef.current = null
+    movedRef.current = null
     return desiredRef.current.epoch
   }
 
@@ -179,6 +187,27 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       if (desiredRef.current.epoch !== epoch) return { result: { ok: false, error: 'invalid' } as LocalFailure, stale: true }
       const result = await send('room:join', { code }, joinAckSchema, COMMAND_ACK_TIMEOUT_MS)
       if (desiredRef.current.epoch !== epoch) return { result, stale: true }
+      // Another process serves the room: wait for it to be released or expire, asking over a fresh connection
+      // (a new one may land on the process that serves it). Not an error until the lease time has passed.
+      if (!result.ok && result.error === 'moved') {
+        const moved = (movedRef.current ??= { since: Date.now(), count: 0 })
+        if (Date.now() - moved.since >= MOVED_RETRY_MAX_MS) {
+          movedRef.current = null
+          setError({ kind: 'join-failed', error: 'moved' })
+          return { result, stale: false }
+        }
+        const delay = Math.min(Math.max(MOVED_MIN_DELAY_MS, (result.retryAfterSeconds ?? 0) * 1000) + moved.count++ * MOVED_STEP_MS, MOVED_MAX_DELAY_MS)
+        setConnection('connecting')
+        const timer = setTimeout(() => {
+          timersRef.current.delete(timer)
+          if (stoppedRef.current || desiredRef.current.epoch !== epoch) return
+          socket?.disconnect()
+          socket?.connect()
+        }, delay)
+        timersRef.current.add(timer)
+        return { result, stale: false }
+      }
+      if (result.ok) movedRef.current = null
       // A definitive rejection gives the previous room back; ambiguous outcomes keep the wish.
       if (!result.ok && DEFINITIVE_JOIN_ERRORS.includes(result.error)) {
         want(roomRef.current?.code ?? null)
@@ -186,7 +215,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       } else if (result.ok) setError(current => (current?.kind === 'join-failed' ? null : current))
       return { result, stale: false }
     },
-    [send],
+    [send, socket],
   )
 
   useEffect(() => {
@@ -208,6 +237,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
             return
           }
           if (DEFINITIVE_JOIN_ERRORS.includes(result.error)) return
+          if (result.error === 'moved') return // attemptJoin schedules the new connection that asks again
           if (n + 1 < JOIN_ATTEMPTS) {
             const timer = setTimeout(() => {
               timers.delete(timer)
