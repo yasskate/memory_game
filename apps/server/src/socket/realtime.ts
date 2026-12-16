@@ -20,7 +20,6 @@ import type { z } from 'zod'
 import type { RoomEvents } from './roomEvents'
 import type { Identity } from '../auth/identity'
 import { sanitizeError } from '../logging'
-import { createMatchRepository } from '../matches/repository'
 import { CARD_FLIP_LIMIT, REMATCH_REQUEST_LIMIT, ROOM_JOIN_LIMIT } from '../limits/definitions'
 import type { HttpLimits } from '../limits/http'
 import { RateLimitedError, createConnectionLimiter, type LimitDefinition } from '../limits/limiter'
@@ -33,6 +32,9 @@ import { createRoomRegistry, type RealtimeSocket, type SocketData } from './room
 // so it lives on the API domain (websocket with polling as the fallback). Every event is validated with zod
 // before it acts; an invalid one is answered with a typed error and changes nothing. Room state is rebuilt from
 // Postgres on any process; the game loop, presence timers, results and rematch are PR 6 and PR 7.
+
+/** A process stops emitting for a room this long before its lease runs out, whatever the database said a moment ago. */
+const LEASE_SAFETY_MARGIN_MS = 10_000
 
 const RATE_KIND = { [ROOM_JOIN_LIMIT.name]: 'room-join', [CARD_FLIP_LIMIT.name]: 'card-flip', [REMATCH_REQUEST_LIMIT.name]: 'rematch-request' } as const
 
@@ -50,6 +52,8 @@ export interface RealtimeHooks {
   afterLeaveSnapshot?: () => Promise<void>
   /** A join has entered its room's queue (after its rate limit, before any admission work). */
   joinQueued?: (code: string) => void
+  /** A publication passed its database check and is about to be emitted. May pause it. */
+  afterPublishable?: () => Promise<void>
   /** A join was admitted and is about to take its seat; the previous occupants are still registered. */
   beforeOccupy?: (code: string) => void
 }
@@ -64,8 +68,11 @@ export interface RealtimeOptions {
   instanceId: string
   /** Connections for the cross-process notifier (LISTEN/NOTIFY). Omitted: only this process hears HTTP changes. */
   pool?: Pick<pg.Pool, 'connect' | 'query'>
-  /** Renew leases and heartbeat every 30 s. Tests turn it off and call `heartbeat()` themselves. */
+  /** Renew leases and heartbeat on a timer. Tests turn it off and call `heartbeat()` themselves. */
   heartbeat?: boolean
+  heartbeatMs?: number
+  /** Local clock (ms) for the lease deadlines; injectable to stall a process in tests. */
+  clock?: () => number
   /** HTTP writes notify it after their commit so connected rooms refresh. */
   roomEvents?: RoomEvents
   /** Test seams (see `RealtimeHooks`). Ignored unless `NODE_ENV` is `test`, so production cannot set them. */
@@ -73,7 +80,7 @@ export interface RealtimeOptions {
   now?: () => number
 }
 
-export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, pool, heartbeat: heartbeatOn = true, hooks: requestedHooks, now = Date.now }: RealtimeOptions) => {
+export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, pool, heartbeat: heartbeatOn = true, heartbeatMs = INSTANCE_HEARTBEAT_MS, clock = Date.now, hooks: requestedHooks, now = Date.now }: RealtimeOptions) => {
   const hooks = process.env.NODE_ENV === 'test' ? requestedHooks : undefined
   const log = (message: string, fields: Record<string, unknown> = {}) => app.log.info(fields, message)
   const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(app.server, {
@@ -93,7 +100,6 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
   })
 
   const admission = createAdmissionRepository({ db: identity.db })
-  const matchesRepository = createMatchRepository({ db: identity.db, webOrigin })
   const registry = createRoomRegistry()
   if (versusEnabled) await registerInstance(identity.db, instanceId)
   let draining = false
@@ -131,8 +137,12 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
   const publish = async (code: string, review?: (snapshot: RoomSnapshot) => void) => {
     if (registry.occupants(code).length === 0) return
     const published = await admission.publishable(code, instanceId)
+    await hooks?.afterPublishable?.()
     if (published.kind === 'fenced') return evict(code)
     if (published.kind !== 'ok') return
+    // Local fence: if this process was stalled past its own lease deadline, someone else may serve the room by now.
+    // The residual window (a stall between this check and the emit) is documented in docs/architecture/multiplayer.md.
+    if (published.snapshot.status === 'waiting' && clock() >= (registry.deadlineOf(code) ?? 0) - LEASE_SAFETY_MARGIN_MS) return evict(code)
     review?.(published.snapshot)
     registry.broadcast(published.snapshot, published.version)
   }
@@ -141,7 +151,9 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     for (const occupant of registry.occupants(code)) {
       registry.vacate(code, occupant.seat, occupant.generation, occupant.socket)
       delete occupant.socket.data.membership
-      occupant.socket.disconnect(true)
+      // Close the transport, not the socket: the client reconnects by itself (and reaches the process that serves
+      // the room). `disconnect(true)` would tell it "io server disconnect", which never reconnects.
+      occupant.socket.conn.close()
     }
   }
   /** An emptied room gives its lease back, so the next process to be asked can serve it at once. */
@@ -196,12 +208,17 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
    */
   const heartbeat = async () => {
     const codes = registry.codes()
-    const held = new Set(await admission.renew(instanceId, codes))
+    const asked = clock()
+    const held = await admission.renew(instanceId, codes)
     for (const code of codes) {
-      if (!held.has(code)) {
-        void registry.enqueue(code, async () => evict(code)).catch(failed('room eviction failed'))
+      const leftMs = held.get(code)
+      if (leftMs === undefined) {
+        // Not renewed: either another process took the room (the publication below is fenced and evicts) or the match
+        // is terminal (cancelled, expired): then the occupants are told the authoritative state and stay.
+        void registry.enqueue(code, () => refreshNow(code)).catch(failed('room refresh failed'))
         continue
       }
+      registry.setDeadline(code, asked + leftMs)
       void registry
         .enqueue(code, async () => {
           const snapshot = await admission.snapshot(code)
@@ -211,7 +228,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         .catch(failed('room revalidation failed'))
     }
   }
-  if (versusEnabled && heartbeatOn) timer = setInterval(() => void heartbeat().catch(failed('heartbeat failed')), INSTANCE_HEARTBEAT_MS).unref()
+  if (versusEnabled && heartbeatOn) timer = setInterval(() => void heartbeat().catch(failed('heartbeat failed')), heartbeatMs).unref()
 
   /** SIGTERM: stop admitting, give every lease back and close the sockets of waiting rooms so clients reconnect to the new process. */
   async function drain() {
@@ -221,7 +238,8 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
       if (!held) continue
       registry.vacate(held.code, held.seat, held.generation, socket)
       delete socket.data.membership
-      socket.disconnect(true)
+      // Transport close, so the client reconnects to the process that takes the rooms over.
+      socket.conn.close()
     }
     if (versusEnabled) await admission.releaseLease(instanceId)
   }
@@ -243,20 +261,21 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
       if (draining) return { ok: false, error: 'invalid' } as const
       hooks?.joinQueued?.(code)
       return registry.enqueue(code, async () => {
+        const asked = clock()
         const result = await admission.admit({ userId: socket.data.userId, sessionId: socket.data.sessionId, code, instanceId })
         if (!result.ok) {
-          // A live lease elsewhere: the client's existing retry of an `invalid` join finds the owner once it moves.
-          if (result.error === 'not-owner') return { ok: false, error: 'invalid' } as const
+          // A live lease elsewhere: the client waits and asks again over a new connection.
+          if (result.error === 'not-owner') return { ok: false, error: 'moved', retryAfterSeconds: result.retryAfterSeconds } as const
           if (result.error !== 'unauthorized') return result
           // The session died after the handshake: closing makes the client reconnect and learn it from the handshake.
           socket.disconnect(true)
           return { ok: false, error: 'invalid' } as const
         }
-        if (draining) {
-          await admission.releaseLease(instanceId, code)
+        // Admitted but nobody will be here (shutdown, or the socket went away meanwhile): give the new lease back.
+        if (draining || !socket.connected) {
+          await releaseIfEmpty(code)
           return { ok: false, error: 'invalid' } as const
         }
-        if (!socket.connected) return { ok: false, error: 'invalid' } as const
 
         // A socket holds one seat: joining another room gives up the previous one.
         const previous = socket.data.membership
@@ -264,6 +283,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         hooks?.beforeOccupy?.(code)
         const { replaced, generation } = registry.occupy(code, result.seat, socket)
         socket.data.membership = { code, matchId: result.snapshot.matchId, seat: result.seat, generation }
+        if (result.leaseMs > 0) registry.setDeadline(code, asked + result.leaseMs)
         if (replaced) {
           // ADR-0011, section 4: the older connection learns why, then closes; its disconnect is a stale generation.
           // Only if it still holds this seat: it may have moved to another room since.
@@ -293,10 +313,16 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         // TODO(phase 5, PR 6): leaving a match in progress forfeits it.
         if (snapshot?.status === 'playing') return { ok: false, error: 'invalid' } as const
         if (held.seat === 1) {
-          const released = await matchesRepository.release({ userId: socket.data.userId, sessionId: socket.data.sessionId, code: held.code })
+          const released = await admission.releaseSeat({ userId: socket.data.userId, sessionId: socket.data.sessionId, code: held.code, instanceId })
           if (!released.ok && released.error === 'unauthorized') {
             socket.disconnect(true)
             return { ok: false, error: 'invalid' } as const
+          }
+          if (!released.ok) {
+            // This process no longer serves the room: its socket must not free a seat the new owner holds.
+            // After the ack, so the client reads the answer before its transport closes.
+            setImmediate(() => void registry.enqueue(held.code, async () => evict(held.code)))
+            return { ok: false, error: 'stale-match' } as const
           }
         }
         // The creator only goes away: the challenge stays open for them to come back.

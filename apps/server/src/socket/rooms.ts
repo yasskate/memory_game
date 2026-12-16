@@ -30,7 +30,7 @@ const PHASE = { waiting: 'waiting', playing: 'playing', finished: 'finished', ex
 export const createRoomRegistry = (now: () => Date = () => new Date()) => {
   // One counter for every room and never reset: a room that is deleted and rebuilt cannot reuse a generation.
   let lastGeneration = 0
-  const rooms = new Map<string, { seats: [Occupant | null, Occupant | null] }>()
+  const rooms = new Map<string, { seats: [Occupant | null, Occupant | null]; leaseDeadline?: number }>()
   const queues = new Map<string, Promise<unknown>>()
 
   /** Runs `task` after everything queued before it for the same room; a failing task does not block the next. */
@@ -121,9 +121,13 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
   const codeOfMatch = (matchId: string) =>
     [...rooms].find(([, room]) => room.seats.some(occupant => occupant?.socket.data.membership?.matchId === matchId))?.[0]
 
+  /** Local time (ms) before which this process may still emit for the room: the lease it last saw, measured from when it asked. */
+  const setDeadline = (code: string, at: number) => void (roomOf(code).leaseDeadline = at)
+  const deadlineOf = (code: string) => rooms.get(code)?.leaseDeadline
+
   const hasPeer = (code: string, seat: 0 | 1) => rooms.get(code)?.seats[seat === 0 ? 1 : 0] != null
 
-  return { enqueue, occupy, vacate, viewFor, broadcast, hasPeer, occupants, codes, codeOfMatch }
+  return { enqueue, occupy, vacate, viewFor, broadcast, hasPeer, occupants, codes, codeOfMatch, setDeadline, deadlineOf }
 }
 
 export type RoomRegistry = ReturnType<typeof createRoomRegistry>

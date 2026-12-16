@@ -15,7 +15,7 @@ export type TestSocket = Socket<ServerToClientEvents, ClientToServerEvents>
 // Mid-window instant, so fixed windows never roll over during a test.
 const NOW = Date.UTC(2026, 0, 1, 0, 30, 30)
 
-export const startServer = async (database: Database, options: { versusEnabled?: boolean; instanceId?: string; logger?: Parameters<typeof buildApp>[1]; hooks?: Parameters<typeof attachRealtime>[1]['hooks'] } = {}) => {
+export const startServer = async (database: Database, options: { versusEnabled?: boolean; instanceId?: string; logger?: Parameters<typeof buildApp>[1]; hooks?: Parameters<typeof attachRealtime>[1]['hooks']; heartbeatMs?: number; clock?: () => number } = {}) => {
   const versusEnabled = options.versusEnabled ?? true
   const limits = createHttpLimits({ pool: database.pool, secret: 'k'.repeat(32), now: () => NOW })
   const identity = createTestIdentity(database, { limits })
@@ -29,7 +29,9 @@ export const startServer = async (database: Database, options: { versusEnabled?:
     instanceId: options.instanceId ?? randomUUID(),
     pool: database.pool,
     // Tests drive the heartbeat by hand (`realtime.heartbeat()`) instead of waiting 30 s.
-    heartbeat: false,
+    heartbeat: options.heartbeatMs !== undefined,
+    ...(options.heartbeatMs !== undefined && { heartbeatMs: options.heartbeatMs }),
+    ...(options.clock && { clock: options.clock }),
     now: () => NOW,
     roomEvents,
     ...(options.hooks && { hooks: options.hooks }),
@@ -45,13 +47,17 @@ export interface ConnectOptions {
   origin?: string | null
   auth?: unknown
   transports?: ('websocket' | 'polling')[]
+  /** The real client behavior: reconnect by itself (quickly, for tests). */
+  reconnect?: boolean
 }
 
 /** A client the way the web builds it: websocket, cookie, origin and the handshake `auth`. Never reconnects. */
-export const connectClient = (server: Pick<TestServer, 'url'>, { cookie, origin = WEB, auth, transports = ['websocket'] }: ConnectOptions = {}): TestSocket =>
+export const connectClient = (server: Pick<TestServer, 'url'>, { cookie, origin = WEB, auth, transports = ['websocket'], reconnect = false }: ConnectOptions = {}): TestSocket =>
   io(server.url, {
     transports,
-    reconnection: false,
+    reconnection: reconnect,
+    reconnectionDelay: 20,
+    reconnectionDelayMax: 50,
     forceNew: true,
     auth: (auth ?? { protocolVersion: 1, cardFaceIds: [...CARD_FACE_IDS] }) as Record<string, unknown>,
     extraHeaders: { ...(origin && { origin }), ...(cookie && { cookie }) },
@@ -101,6 +107,11 @@ export const lockHolder = async (database: Database, lockQuery: string, params: 
   let released = false
   return {
     /** Observable barrier: `count` backends are waiting on locks, directly or queued behind the holder's waiters. */
+    /** Only the backends waiting on this holder itself. */
+    blockedByHolder: (count = 1) =>
+      until(`${count} backend(s) blocked by ${pid}`, async () =>
+        (await database.pool.query('select count(*)::int as n from pg_stat_activity where $1 = any(pg_blocking_pids(pid))', [pid])).rows[0].n >= count,
+      ),
     blocked: (count = 1) =>
       until(`${count} backend(s) blocked by ${pid}`, async () =>
         (await database.pool.query('select count(*)::int as n from pg_stat_activity where $1 = any(pg_blocking_pids(pid)) or (cardinality(pg_blocking_pids(pid)) > 0 and pid <> $1)', [pid])).rows[0].n >= count,

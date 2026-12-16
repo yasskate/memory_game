@@ -236,7 +236,12 @@ describe('ownership across processes', () => {
     await join(host.socket, code)
     expect(await join(visitor.socket, code)).toEqual({ ok: true, seat: 1 })
 
-    const claims = await Promise.all([a.realtime.claimStart(matchId), b.realtime.claimStart(matchId)])
+    // Both claims reach the match row together: they wait on a lock held by another transaction, then race.
+    const holder = await lockHolder(database, 'select 1 from matches where id = $1 for update', [matchId])
+    const racing = Promise.all([a.realtime.claimStart(matchId), b.realtime.claimStart(matchId)])
+    await holder.blocked(2)
+    await holder.release()
+    const claims = await racing
     // Whichever order the database serializes them in, B is never the one that starts the match.
     expect(claims[0]).toEqual({ ok: true })
     expect(['not-owner', 'not-waiting']).toContain(claims[1].ok ? 'started' : claims[1].error)

@@ -1,13 +1,15 @@
 import type pg from 'pg'
 
 const CHANNEL = 'room_changed'
-const RECONNECT_MS = 1000
+const RETRY_BASE_MS = 1000
+const RETRY_MAX_MS = 30_000
 
 /**
  * Tells the other processes that a match changed over HTTP (cancel, release), through Postgres LISTEN/NOTIFY: it
  * is already there (no Redis), delivers in milliseconds, and the payload is `instanceId:matchId` (never a code).
  * A lost notification is not fatal: the owner's heartbeat revalidates its rooms from the database anyway.
- * One connection of the pool stays checked out to listen.
+ * One connection of the pool stays checked out to listen; if it cannot be had or is lost, it is released and
+ * tried again with a growing wait (1 s, 2 s, ... 30 s) until it works or the notifier is closed.
  */
 export const createRoomNotifier = ({
   pool,
@@ -23,36 +25,57 @@ export const createRoomNotifier = ({
 }) => {
   let client: pg.PoolClient | undefined
   let closing = false
-  let retry: NodeJS.Timeout | undefined
+  let timer: NodeJS.Timeout | undefined
+  let failures = 0
 
-  const listen = async () => {
-    const connected = await pool.connect()
-    client = connected
-    connected.on('notification', message => {
-      const [from, matchId] = (message.payload ?? '').split(':')
-      if (from && matchId && from !== instanceId) onRemote(matchId)
-    })
-    connected.on('error', () => {
-      // The connection is gone: drop it and listen again; the heartbeat covers what was missed meanwhile.
-      log('room-notifier.connection-lost')
-      connected.removeAllListeners()
-      connected.release(true)
-      client = undefined
-      if (!closing) retry = setTimeout(() => void listen().catch(() => undefined), RECONNECT_MS).unref()
-    })
-    await connected.query(`listen ${CHANNEL}`)
+  /** Throws the connection away (never back into the pool: it may be half open) and keeps a no-op `error` listener on it. */
+  const drop = (connection: pg.PoolClient) => {
+    connection.removeAllListeners()
+    connection.on('error', () => undefined)
+    connection.release(true)
+    if (client === connection) client = undefined
+  }
+
+  const retry = () => {
+    if (closing) return
+    timer = setTimeout(() => void connect(), Math.min(RETRY_BASE_MS * 2 ** failures++, RETRY_MAX_MS))
+    timer.unref()
+  }
+
+  const connect = async () => {
+    let connection: pg.PoolClient | undefined
+    try {
+      connection = await pool.connect()
+      if (closing) return drop(connection)
+      const current = connection
+      current.on('notification', message => {
+        const [from, matchId] = (message.payload ?? '').split(':')
+        if (from && matchId && from !== instanceId) onRemote(matchId)
+      })
+      current.on('error', () => {
+        log('room-notifier.connection-lost')
+        drop(current)
+        retry()
+      })
+      await current.query(`listen ${CHANNEL}`)
+      if (closing) return drop(current)
+      client = current
+      failures = 0
+    } catch {
+      log('room-notifier.connect-failed')
+      if (connection) drop(connection)
+      retry()
+    }
   }
 
   return {
-    start: listen,
+    start: connect,
     notify: (matchId: string) =>
       void pool.query('select pg_notify($1, $2)', [CHANNEL, `${instanceId}:${matchId}`]).catch(() => log('room-notifier.notify-failed')),
     close: async () => {
       closing = true
-      if (retry) clearTimeout(retry)
-      client?.removeAllListeners()
-      client?.release(true)
-      client = undefined
+      if (timer) clearTimeout(timer)
+      if (client) drop(client)
     },
   }
 }
