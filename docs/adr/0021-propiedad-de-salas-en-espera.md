@@ -21,3 +21,4 @@ Con una sola instancia activa por entorno, Railway superpone procesos durante un
 - Un proceso que muere sin liberar deja sus salas sin servir hasta 60 s.
 - Riesgo residual aceptado: un proceso detenido más allá de su plazo local entre la comprobación y el envío podría emitir una instantánea de presencia de una sala en espera; el siguiente estado la corrige al reconectar. No afecta a partidas ni resultados.
 - Cambiar el latido o la concesión requiere un ADR nuevo.
+- Supuesto del cercado local: el reloj de Postgres (un host gestionado sincronizado por NTP) y el reloj monotónico del proceso no divergen más que el margen de seguridad de 10 s durante una concesión. Un salto mayor del reloj de la base queda fuera de ese supuesto, y su efecto se limita a una instantánea de presencia obsoleta de una sala en espera, que se corrige al reconectar (el mismo riesgo residual documentado arriba).
