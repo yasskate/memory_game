@@ -29,16 +29,28 @@ export const createRoomNotifier = ({
   let failures = 0
 
   /** Throws the connection away (never back into the pool: it may be half open) and keeps a no-op `error` listener on it. */
+  const dropped = new WeakSet<pg.PoolClient>()
   const drop = (connection: pg.PoolClient) => {
+    // Once per connection: an `error` event and a rejected query can both report the same failure.
+    if (dropped.has(connection)) return
+    dropped.add(connection)
     connection.removeAllListeners()
     connection.on('error', () => undefined)
-    connection.release(true)
+    try {
+      connection.release(true)
+    } catch {
+      // Already gone: nothing to give back.
+    }
     if (client === connection) client = undefined
   }
 
+  /** At most one retry is pending, whatever number of failures reported it. */
   const retry = () => {
-    if (closing) return
-    timer = setTimeout(() => void connect(), Math.min(RETRY_BASE_MS * 2 ** failures++, RETRY_MAX_MS))
+    if (closing || timer) return
+    timer = setTimeout(() => {
+      timer = undefined
+      void connect()
+    }, Math.min(RETRY_BASE_MS * 2 ** failures++, RETRY_MAX_MS))
     timer.unref()
   }
 
@@ -75,6 +87,7 @@ export const createRoomNotifier = ({
     close: async () => {
       closing = true
       if (timer) clearTimeout(timer)
+      timer = undefined
       if (client) drop(client)
     },
   }

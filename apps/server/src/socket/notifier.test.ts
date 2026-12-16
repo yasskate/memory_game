@@ -9,10 +9,18 @@ class FakeClient extends EventEmitter {
   async query(text: string) {
     this.queries.push(text)
     if (this.failListen && text.startsWith('listen')) throw new Error('listen failed')
+    if (this.failListenWithError && text.startsWith('listen')) {
+      this.emit('error', new Error('connection terminated'))
+      throw new Error('connection terminated')
+    }
   }
+  /** A pg client must be released once: a second release is a bug that can corrupt the pool. */
   release(destroy?: boolean) {
+    if (this.released.length > 0) throw new Error('Release called on client which has already been released to the pool.')
     this.released.push(destroy)
   }
+  /** A failing LISTEN: the connection emits `error` and the pending query rejects, as pg does. */
+  failListenWithError = false
 }
 
 const build = (connect: () => Promise<FakeClient>) => {
@@ -102,5 +110,18 @@ describe('room notifier', () => {
     expect(late.released).toEqual([true])
     await vi.advanceTimersByTimeAsync(120_000)
     expect(attempts).toBe(1)
+  })
+
+  it('survives a LISTEN that emits an error and rejects: one release, one retry, nothing unhandled', async () => {
+    const clients = [new FakeClient(), new FakeClient()]
+    clients[0]!.failListenWithError = true
+    let next = 0
+    const { notifier } = build(async () => clients[next++]!)
+    await expect(notifier.start()).resolves.toBeUndefined()
+    expect(clients[0]!.released).toEqual([true])
+    await vi.advanceTimersByTimeAsync(60_000)
+    // Exactly one retry for that failure, and it is the one that stays connected.
+    expect(next).toBe(2)
+    expect(clients[1]!.released).toEqual([])
   })
 })

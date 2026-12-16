@@ -356,4 +356,23 @@ describe('waiting-room ownership', () => {
       child.kill('SIGKILL')
     }
   }, 40_000)
+
+  it('a renewal that returns after the last occupant left does not recreate the room', async () => {
+    let gate: () => void = () => undefined
+    let paused: () => void = () => undefined
+    const reached = new Promise<void>(resolve => (paused = resolve))
+    const a = await boot({ hooks: { afterRenew: () => new Promise<void>(resolve => { paused(); gate = resolve }) } })
+    const creator = await guest(a, 'Cris')
+    const { code, matchId } = await challenge(a, creator)
+    const host = await connect(a, creator)
+    await join(host.socket, code)
+    expect(a.realtime.roomCodes()).toEqual([code])
+    const beating = a.realtime.heartbeat()
+    await reached
+    expect(await host.socket.emitWithAck('room:leave', { matchId })).toEqual({ ok: true })
+    expect(a.realtime.roomCodes()).toEqual([])
+    gate()
+    await beating
+    expect(a.realtime.roomCodes()).toEqual([])
+  })
 })
