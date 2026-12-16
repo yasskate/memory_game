@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createMatchResponseSchema, joinAckSchema } from '@memory-game/game'
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectTestDatabase } from '../integration/database'
 import { cookieHeader, writeHeaders } from '../integration/identityApp'
 import { closed, connectClient, lockHolder, opened, recorder, startServer, until, type TestServer, type TestSocket } from '../integration/socketApp'
@@ -19,6 +19,7 @@ beforeEach(async () => {
   await database.pool.query('truncate server_instances cascade')
 })
 afterEach(async () => {
+  vi.restoreAllMocks()
   sockets.splice(0).forEach(socket => socket.close())
   await Promise.all(servers.splice(0).map(server => server.close()))
 })
@@ -234,6 +235,36 @@ describe('waiting-room ownership', () => {
     await reached
     // While A is stalled past its own deadline, the lease expires and B takes the room over and publishes.
     skewMs = 61_000
+    await expireLease(matchId)
+    const owner = await connect(b, creator)
+    expect(await join(owner.socket, code)).toEqual({ ok: true, seat: 0 })
+    const gone = closed(host.socket)
+    gate()
+    await gone
+    expect(host.rec.states()).toHaveLength(before)
+  })
+
+  it('judges its lease deadline on a monotonic clock: a wall clock jumping back cannot let a stale owner emit', async () => {
+    let gate: () => void = () => undefined
+    let paused: () => void = () => undefined
+    const reached = new Promise<void>(resolve => (paused = resolve))
+    let used = true
+    // The default clock: no injection, so the real choice of clock is what is under test.
+    const a = await boot({ hooks: { afterPublishable: () => (used ? Promise.resolve() : ((used = true), new Promise<void>(resolve => { paused(); gate = resolve }))) } })
+    const b = await boot()
+    const creator = await guest(a, 'Cris')
+    const { code, matchId } = await challenge(a, creator)
+    const host = await connect(a, creator)
+    await join(host.socket, code)
+    used = false
+    const before = host.rec.states().length
+    a.roomEvents.emit(code)
+    await reached
+    // While A is stalled the lease runs out and B takes over; A's monotonic time moves on, its wall clock goes back an hour.
+    const monotonic = performance.now.bind(performance)
+    const wall = Date.now.bind(Date)
+    vi.spyOn(performance, 'now').mockImplementation(() => monotonic() + 61_000)
+    vi.spyOn(Date, 'now').mockImplementation(() => wall() - 3_600_000)
     await expireLease(matchId)
     const owner = await connect(b, creator)
     expect(await join(owner.socket, code)).toEqual({ ok: true, seat: 0 })
