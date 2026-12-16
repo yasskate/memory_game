@@ -241,9 +241,10 @@ describe('useVersusGame', () => {
       void result.current.join('aB3dE6gH9k')
     })
     await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 2 }))
-    // Not a failure: the client waits as connecting and does not give the room up.
+    // Not a failure: the client waits (recovering) and does not give the room up. The transport status is its own.
     expect(result.current.error).toBeNull()
-    expect(result.current.connection).toBe('connecting')
+    expect(result.current.recovering).toBe(true)
+    expect(result.current.connection).toBe('connected')
     const connectsBefore = socket.connectCalls
     act(() => vi.advanceTimersByTime(2_000))
     expect(socket.disconnectCalls).toBeGreaterThanOrEqual(1)
@@ -255,27 +256,60 @@ describe('useVersusGame', () => {
     act(() => socket.serverEmit('room:state', view()))
     expect(result.current.room?.code).toBe('aB3dE6gH9k')
     expect(result.current.connection).toBe('connected')
+    expect(result.current.recovering).toBe(false)
     expect(result.current.error).toBeNull()
   })
 
-  it('gives up on a room that stays moved past the lease time and says so', async () => {
+  it('does not disconnect a socket that already recovered by itself before the retry delay', async () => {
     const { socket, result } = connected()
     act(() => {
       void result.current.join('aB3dE6gH9k')
     })
-    let answered = 0
-    const answerMoved = async () => {
-      const pending = socket.emitsOf('room:join')
-      await act(async () => pending[answered].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 5 }))
-      answered += 1
-    }
-    await answerMoved()
-    for (let elapsed = 0; elapsed <= MOVED_RETRY_MAX_MS && result.current.error === null; elapsed += 10_000) {
-      act(() => vi.advanceTimersByTime(10_000))
-      act(() => socket.open())
-      if (socket.emitsOf('room:join').length > answered) await answerMoved()
-    }
+    await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 5 }))
+    // The transport drops and comes back on its own, and that join works.
+    act(() => socket.drop())
+    act(() => socket.open())
+    await act(async () => socket.emitsOf('room:join')[1].ack?.({ ok: true, seat: 1 }))
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(socket.disconnectCalls).toBe(0)
+    expect(result.current.recovering).toBe(false)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('ends in join-failed at the deadline even when no further answer ever arrives', async () => {
+    const { socket, result } = connected()
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 5 }))
+    // The forced reconnection never gets through: the transport stays unavailable.
+    act(() => vi.advanceTimersByTime(5_000))
+    act(() => socket.refuse())
+    expect(result.current.error).toBeNull()
+    act(() => vi.advanceTimersByTime(MOVED_RETRY_MAX_MS))
     expect(result.current.error).toEqual({ kind: 'join-failed', error: 'moved' })
+    expect(result.current.recovering).toBe(false)
+  })
+
+  it('leaving during the retry delay stops the recovery and keeps the transport status', async () => {
+    const { socket, result } = connected()
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 5 }))
+    await act(async () => {
+      void result.current.leave()
+    })
+    expect(result.current.recovering).toBe(false)
+    act(() => vi.advanceTimersByTime(MOVED_RETRY_MAX_MS))
+    expect(socket.disconnectCalls).toBe(0)
+    expect(result.current.error).toBeNull()
+    expect(result.current.connection).toBe('connected')
+    act(() => {
+      void result.current.join('aB3dE6gH9k')
+    })
+    await act(async () => socket.emitsOf('room:join')[1].ack?.({ ok: true, seat: 0 }))
+    expect(result.current.connection).toBe('connected')
   })
 
   it('treats a malformed ack as invalid', async () => {

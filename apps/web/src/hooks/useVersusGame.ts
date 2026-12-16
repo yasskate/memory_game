@@ -113,8 +113,17 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   /** Token of the flip awaiting its ack; independent of the other commands. */
   const flipTokenRef = useRef<number | null>(null)
   const stoppedRef = useRef(false)
-  /** When the room first answered `moved`, and how many times in a row; null/0 once a join succeeds. */
-  const movedRef = useRef<{ since: number; count: number } | null>(null)
+  /**
+   * The wait for a room another process serves, scoped to the join epoch that started it. `retry` is the pending
+   * reconnection, `deadline` the end of the wait; both die with the recovery.
+   */
+  const recoveryRef = useRef<{
+    epoch: number
+    count: number
+    retry?: ReturnType<typeof setTimeout>
+    deadline?: ReturnType<typeof setTimeout>
+  } | null>(null)
+  const [recovering, setRecovering] = useState(false)
   const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
   /** Every command awaiting its ack; each entry settles its promise. */
   const opsRef = useRef(new Set<(result: LocalFailure) => void>())
@@ -123,10 +132,20 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     for (const settle of [...opsRef.current]) settle(DISCONNECTED)
   }, [])
 
+  /** Ends the wait for a moved room: its retry and its deadline are cancelled, whatever the reason. */
+  const clearRecovery = useCallback(() => {
+    const recovery = recoveryRef.current
+    if (!recovery) return
+    clearTimeout(recovery.retry)
+    clearTimeout(recovery.deadline)
+    recoveryRef.current = null
+    setRecovering(false)
+  }, [])
+
   const want = (code: string | null) => {
     desiredRef.current = { code, epoch: desiredRef.current.epoch + 1 }
     autoJoinRef.current = null
-    movedRef.current = null
+    clearRecovery()
     return desiredRef.current.epoch
   }
 
@@ -190,24 +209,31 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       // Another process serves the room: wait for it to be released or expire, asking over a fresh connection
       // (a new one may land on the process that serves it). Not an error until the lease time has passed.
       if (!result.ok && result.error === 'moved') {
-        const moved = (movedRef.current ??= { since: Date.now(), count: 0 })
-        if (Date.now() - moved.since >= MOVED_RETRY_MAX_MS) {
-          movedRef.current = null
-          setError({ kind: 'join-failed', error: 'moved' })
-          return { result, stale: false }
+        let recovery = recoveryRef.current
+        if (recovery?.epoch !== epoch) {
+          clearRecovery()
+          const started: NonNullable<typeof recovery> = { epoch, count: 0 }
+          recovery = recoveryRef.current = started
+          setRecovering(true)
+          // The end of the wait does not depend on another answer ever arriving.
+          started.deadline = setTimeout(() => {
+            if (recoveryRef.current !== started) return
+            clearRecovery()
+            setError({ kind: 'join-failed', error: 'moved' })
+          }, MOVED_RETRY_MAX_MS)
         }
-        const delay = Math.min(Math.max(MOVED_MIN_DELAY_MS, (result.retryAfterSeconds ?? 0) * 1000) + moved.count++ * MOVED_STEP_MS, MOVED_MAX_DELAY_MS)
-        setConnection('connecting')
-        const timer = setTimeout(() => {
-          timersRef.current.delete(timer)
-          if (stoppedRef.current || desiredRef.current.epoch !== epoch) return
+        const current = recovery
+        clearTimeout(current.retry)
+        const delay = Math.min(Math.max(MOVED_MIN_DELAY_MS, (result.retryAfterSeconds ?? 0) * 1000) + current.count++ * MOVED_STEP_MS, MOVED_MAX_DELAY_MS)
+        current.retry = setTimeout(() => {
+          current.retry = undefined
+          if (recoveryRef.current !== current || stoppedRef.current) return
           socket?.disconnect()
           socket?.connect()
         }, delay)
-        timersRef.current.add(timer)
         return { result, stale: false }
       }
-      if (result.ok) movedRef.current = null
+      if (result.ok) clearRecovery()
       // A definitive rejection gives the previous room back; ambiguous outcomes keep the wish.
       if (!result.ok && DEFINITIVE_JOIN_ERRORS.includes(result.error)) {
         want(roomRef.current?.code ?? null)
@@ -215,7 +241,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       } else if (result.ok) setError(current => (current?.kind === 'join-failed' ? null : current))
       return { result, stale: false }
     },
-    [send, socket],
+    [send, socket, clearRecovery],
   )
 
   useEffect(() => {
@@ -293,6 +319,12 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     }
 
     const onConnect = () => {
+      // The transport is back (by itself or by our retry): a pending forced reconnection is no longer needed.
+      const recovery = recoveryRef.current
+      if (recovery) {
+        clearTimeout(recovery.retry)
+        recovery.retry = undefined
+      }
       firstVersionFailureAt = null
       setConnection('connected')
       setError(null)
@@ -349,6 +381,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     const onReplaced = (payload: unknown) => {
       if (!connectionReplacedSchema.safeParse(payload).success) return
       stoppedRef.current = true
+      clearRecovery()
       setError({ kind: 'replaced' })
       socket.disconnect()
     }
@@ -380,13 +413,14 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       socket.off('rematch:started', onRematchStarted)
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
+      clearRecovery()
       desiredRef.current = { code: null, epoch: 0 }
       autoJoinRef.current = null
       settleAll()
       socket.sendBuffer.length = 0
       socket.disconnect()
     }
-  }, [socket, send, settleAll, attemptJoin])
+  }, [socket, send, settleAll, attemptJoin, clearRecovery])
 
   const withRoom = <T,>(run: (matchId: string) => Promise<T | LocalFailure>): Promise<T | LocalFailure> => {
     const current = roomRef.current
@@ -418,6 +452,8 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
 
   const phase: RoomPhase | null = room?.phase ?? null
   return {
+    /** Waiting for a room another process serves (`moved`); not a failure, and independent of `connection`. */
+    recovering,
     room,
     phase,
     connection,
