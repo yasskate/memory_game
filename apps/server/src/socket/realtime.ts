@@ -73,7 +73,11 @@ export interface RealtimeOptions {
   /** Renew leases and heartbeat on a timer. Tests turn it off and call `heartbeat()` themselves. */
   heartbeat?: boolean
   heartbeatMs?: number
-  /** Local clock (ms) for the lease deadlines; injectable to stall a process in tests. */
+  /**
+   * Monotonic clock (ms) for the lease deadlines; injectable to stall a process in tests. Never the wall clock: a
+   * backward adjustment of it must not extend what this process believes it may still emit. A deadline is the
+   * monotonic time at the request plus the remaining lease the database computed, not an absolute timestamp.
+   */
   clock?: () => number
   /** HTTP writes notify it after their commit so connected rooms refresh. */
   roomEvents?: RoomEvents
@@ -82,7 +86,7 @@ export interface RealtimeOptions {
   now?: () => number
 }
 
-export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, pool, heartbeat: heartbeatOn = true, heartbeatMs = INSTANCE_HEARTBEAT_MS, clock = Date.now, hooks: requestedHooks, now = Date.now }: RealtimeOptions) => {
+export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, pool, heartbeat: heartbeatOn = true, heartbeatMs = INSTANCE_HEARTBEAT_MS, clock = () => performance.now(), hooks: requestedHooks, now = Date.now }: RealtimeOptions) => {
   const hooks = process.env.NODE_ENV === 'test' ? requestedHooks : undefined
   const log = (message: string, fields: Record<string, unknown> = {}) => app.log.info(fields, message)
   const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(app.server, {
