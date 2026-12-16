@@ -1,6 +1,6 @@
 # ADR-0021: Propiedad de las salas en espera entre procesos
 
-- Estado: Aceptado
+- Estado: Propuesto
 - Fecha: 2026-12-16
 - Precisa: ADR-0011, secciones 2 y 4 (latido y propiedad). El latido pasa de 30 s a 20 s y se añade la concesión de las salas en espera; las partidas en curso conservan la regla de 2 minutos sin latido.
 - Relacionados: ADR-0005, ADR-0011, ADR-0016
