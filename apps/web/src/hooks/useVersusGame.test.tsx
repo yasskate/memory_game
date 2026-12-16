@@ -269,6 +269,8 @@ describe('useVersusGame', () => {
     // The transport drops and comes back on its own, and that join works.
     act(() => socket.drop())
     act(() => socket.open())
+    // It waits for the server's minimum (5 s) before asking again.
+    act(() => vi.advanceTimersByTime(5_000))
     await act(async () => socket.emitsOf('room:join')[1].ack?.({ ok: true, seat: 1 }))
     act(() => vi.advanceTimersByTime(60_000))
     expect(socket.disconnectCalls).toBe(0)
@@ -358,6 +360,45 @@ describe('useVersusGame', () => {
     })
     await act(async () => socket.emitsOf('room:join').at(-1)?.ack?.({ ok: false, error: 'moved', retryAfterSeconds: 1 }))
     expect(result.current.recovering).toBe(true)
+  })
+
+  it('after the deadline a natural reconnect makes one join attempt and, if it gets no answer, stays failed without retrying', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result)
+    act(() => vi.advanceTimersByTime(MOVED_RETRY_MAX_MS))
+    act(() => socket.drop())
+    act(() => socket.open())
+    expect(socket.emitsOf('room:join')).toHaveLength(2)
+    expect(result.current.error).toEqual({ kind: 'join-failed', error: 'moved' })
+    await act(async () => vi.advanceTimersByTimeAsync(10_000)) // the ack times out
+    expect(result.current.error).toEqual({ kind: 'join-failed', error: 'moved' })
+    await act(async () => vi.advanceTimersByTimeAsync(5 * 60_000))
+    expect(socket.emitsOf('room:join')).toHaveLength(2)
+    expect(result.current.recovering).toBe(false)
+  })
+
+  it('after the deadline a late success clears the failure and puts the player in', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result)
+    act(() => vi.advanceTimersByTime(MOVED_RETRY_MAX_MS))
+    act(() => socket.drop())
+    act(() => socket.open())
+    await act(async () => socket.emitsOf('room:join')[1].ack?.({ ok: true, seat: 0 }))
+    act(() => socket.serverEmit('room:state', view({ phase: 'waiting' })))
+    expect(result.current.error).toBeNull()
+    expect(result.current.room?.code).toBe('aB3dE6gH9k')
+  })
+
+  it('a natural reconnect before the server minimum waits for it to ask again', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result, 30)
+    act(() => vi.advanceTimersByTime(1_000))
+    act(() => socket.drop())
+    act(() => socket.open())
+    act(() => vi.advanceTimersByTime(27_000))
+    expect(socket.emitsOf('room:join')).toHaveLength(1)
+    act(() => vi.advanceTimersByTime(2_000))
+    expect(socket.emitsOf('room:join')).toHaveLength(2)
   })
 
   it('keeps a terminal handshake refusal after the original deadline', async () => {
