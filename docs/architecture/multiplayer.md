@@ -105,6 +105,8 @@ La compatibilidad entre versiones de web y servidor está en **ADR-0014**. Resum
 
 `moved` (la sala en espera la sirve otro proceso; lleva `retryAfterSeconds`) forma parte del protocolo 1 desde su primera publicación: ningún cliente desplegado ha usado todavía el protocolo de sockets, así que no hay compatibilidad que mantener (ADR-0014).
 
+**Propiedad de salas en espera (fase 5, PR 5b).** Concesión en Postgres (`owner_instance` + `lease_expires_at`, migración `0005`): adquirida o renovada en la transacción de admisión bajo el bloqueo de la partida, renovada por el latido de 30 s, devuelta al vaciarse la sala o en `SIGTERM`. Un proceso sin concesión no publica (el `UPDATE` de `state_version` se condiciona al dueño), no admite (`invalid`, reintento del cliente) y no inicia (`claimStart` exige la concesión). Los cambios HTTP llegan al dueño por `LISTEN/NOTIFY` (`socket/notifier.ts`), con el latido como red de seguridad.
+
 **Refinamientos aditivos de `RoomView` (ADR-0011, sección 8), fase 5 PR 1:**
 
 - `summary: { durationMs, totalMoves } | null`: duración y movimientos totales al terminar.

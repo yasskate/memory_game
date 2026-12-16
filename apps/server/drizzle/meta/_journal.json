@@ -36,6 +36,13 @@
       "when": 1797377674933,
       "tag": "0004_clumsy_wrecker",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797407708904,
+      "tag": "0005_curly_wolfpack",
+      "breakpoints": true
     }
   ]
 }
