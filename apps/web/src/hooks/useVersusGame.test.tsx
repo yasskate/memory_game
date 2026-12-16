@@ -401,6 +401,19 @@ describe('useVersusGame', () => {
     expect(socket.emitsOf('room:join')).toHaveLength(2)
   })
 
+  it('keeps the server minimum beyond the deadline for the single attempt of a late reconnection', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result, 120)
+    act(() => vi.advanceTimersByTime(91_000)) // past the 90 s deadline
+    act(() => socket.drop())
+    act(() => socket.open())
+    expect(socket.emitsOf('room:join')).toHaveLength(1)
+    act(() => vi.advanceTimersByTime(28_000))
+    expect(socket.emitsOf('room:join')).toHaveLength(1)
+    act(() => vi.advanceTimersByTime(2_000))
+    expect(socket.emitsOf('room:join')).toHaveLength(2)
+  })
+
   it('keeps a terminal handshake refusal after the original deadline', async () => {
     const { socket, result } = connected()
     await movedJoin(socket, result)

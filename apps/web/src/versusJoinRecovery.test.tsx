@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import VersusRoom from './components/versus/VersusRoom'
 import { translations } from './i18n/translations'
@@ -45,5 +45,18 @@ describe('joining a room served by another process', () => {
     expect(screen.queryByRole('alert')).toBeNull()
     act(() => vi.advanceTimersByTime(2_000))
     expect(screen.getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('an explicit retry after the deadline clears the old failure and shows no banner while it waits again', async () => {
+    const socket = await mount()
+    await act(async () => socket.emitsOf('room:join')[0].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 2 }))
+    act(() => vi.advanceTimersByTime(91_000))
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Intentar de nuevo' }))
+    await act(async () => {})
+    const joins = socket.emitsOf('room:join')
+    await act(async () => joins[joins.length - 1].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 2 }))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Intentar de nuevo' })).toBeNull()
   })
 })

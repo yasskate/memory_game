@@ -121,16 +121,18 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     epoch: number
     startedAt: number
     count: number
-    /** Earliest time (Date.now) the server allows another join; a reconnection before it waits. */
-    notBefore: number
-    /** A join held back until `notBefore`. */
-    hold?: ReturnType<typeof setTimeout>
     retry?: ReturnType<typeof setTimeout>
     deadline?: ReturnType<typeof setTimeout>
   } | null>(null)
   const [recovering, setRecovering] = useState(false)
   /** The join epoch whose wait ran out: a late `moved` of it ends in the same failure instead of starting a new wait. */
   const expiredEpochRef = useRef<number | null>(null)
+  /**
+   * Earliest time (Date.now) the server allows another join for an epoch, and the join held back until then. They
+   * outlive the recovery (the single attempt of a late reconnection still honors the hint) and die with the epoch.
+   */
+  const minRetryRef = useRef<{ epoch: number; at: number } | null>(null)
+  const holdRef = useRef<ReturnType<typeof setTimeout>>(undefined)
   const timersRef = useRef(new Set<ReturnType<typeof setTimeout>>())
   /** Every command awaiting its ack; each entry settles its promise. */
   const opsRef = useRef(new Set<(result: LocalFailure) => void>())
@@ -144,7 +146,6 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     const recovery = recoveryRef.current
     if (!recovery) return
     clearTimeout(recovery.retry)
-    clearTimeout(recovery.hold)
     clearTimeout(recovery.deadline)
     recoveryRef.current = null
     setRecovering(false)
@@ -154,7 +155,8 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   const scheduleRetry = useCallback(
     (recovery: NonNullable<typeof recoveryRef.current>, retryAfterSeconds = 0) => {
       clearTimeout(recovery.retry)
-      recovery.notBefore = Math.max(recovery.notBefore, Date.now() + retryAfterSeconds * 1000)
+      const known = minRetryRef.current?.epoch === recovery.epoch ? minRetryRef.current.at : 0
+      minRetryRef.current = { epoch: recovery.epoch, at: Math.max(known, Date.now() + retryAfterSeconds * 1000) }
       const backoff = Math.min(MOVED_MIN_DELAY_MS + recovery.count++ * MOVED_STEP_MS, MOVED_MAX_DELAY_MS)
       const untilDeadline = Math.max(0, recovery.startedAt + MOVED_RETRY_MAX_MS - Date.now())
       const delay = Math.min(Math.max(backoff, retryAfterSeconds * 1000), untilDeadline)
@@ -171,6 +173,8 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   const want = (code: string | null) => {
     desiredRef.current = { code, epoch: desiredRef.current.epoch + 1 }
     autoJoinRef.current = null
+    clearTimeout(holdRef.current)
+    minRetryRef.current = null
     clearRecovery()
     return desiredRef.current.epoch
   }
@@ -243,7 +247,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
         let recovery = recoveryRef.current
         if (recovery?.epoch !== epoch) {
           clearRecovery()
-          const started: NonNullable<typeof recovery> = { epoch, startedAt: Date.now(), count: 0, notBefore: 0 }
+          const started: NonNullable<typeof recovery> = { epoch, startedAt: Date.now(), count: 0 }
           recovery = recoveryRef.current = started
           setRecovering(true)
           // The end of the wait does not depend on another answer ever arriving.
@@ -278,18 +282,19 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     const autoJoin = () => {
       const { code, epoch } = desiredRef.current
       if (code === null || autoJoinRef.current === epoch) return
-      // A reconnection that came before the server's minimum waits for it (never past the deadline).
+      // A reconnection that came before the server's minimum waits for it: while the recovery runs never past its
+      // deadline, and after it the single attempt still honors the hint.
       const recovery = recoveryRef.current
-      if (recovery?.epoch === epoch) {
-        const wait = Math.min(recovery.notBefore, recovery.startedAt + MOVED_RETRY_MAX_MS) - Date.now()
-        if (wait > 0) {
-          clearTimeout(recovery.hold)
-          recovery.hold = setTimeout(() => {
-            recovery.hold = undefined
-            autoJoin()
-          }, wait)
-          return
-        }
+      const minimum = minRetryRef.current?.epoch === epoch ? minRetryRef.current.at : 0
+      const limit = recovery?.epoch === epoch ? recovery.startedAt + MOVED_RETRY_MAX_MS : Infinity
+      const wait = Math.min(minimum, limit) - Date.now()
+      if (wait > 0) {
+        clearTimeout(holdRef.current)
+        holdRef.current = setTimeout(() => {
+          holdRef.current = undefined
+          autoJoin()
+        }, wait)
+        return
       }
       autoJoinRef.current = epoch
       const attempt = (n: number) => {
@@ -458,6 +463,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
       clearRecovery()
+      clearTimeout(holdRef.current)
       desiredRef.current = { code: null, epoch: 0 }
       autoJoinRef.current = null
       settleAll()
@@ -473,6 +479,8 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
 
   /** Asks for `code`. The wish survives a lost connection and replaces any earlier one; a definitive rejection restores the previous room. */
   const join = (code: string) => {
+    // An explicit join starts anew: the failure of an earlier one (a wait that ran out) is no longer current.
+    setError(current => (current?.kind === 'join-failed' ? null : current))
     const epoch = want(code)
     return attemptJoin(code, epoch).then(({ result }) => result)
   }
