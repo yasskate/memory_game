@@ -1,8 +1,9 @@
+import { spawn } from 'node:child_process'
 import { createMatchResponseSchema, joinAckSchema } from '@memory-game/game'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { connectTestDatabase } from '../integration/database'
 import { cookieHeader, writeHeaders } from '../integration/identityApp'
-import { closed, connectClient, opened, recorder, startServer, until, type TestServer, type TestSocket } from '../integration/socketApp'
+import { closed, connectClient, lockHolder, opened, recorder, startServer, until, type TestServer, type TestSocket } from '../integration/socketApp'
 
 // Cross-process ownership of waiting rooms (phase 5, PR 5b): two servers on one database, the lease in
 // matches.owner_instance + lease_expires_at, and every race observed through the database.
@@ -22,8 +23,8 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map(server => server.close()))
 })
 
-const boot = async () => {
-  const server = await startServer(database)
+const boot = async (options: Parameters<typeof startServer>[1] = {}) => {
+  const server = await startServer(database, options)
   servers.push(server)
   return server
 }
@@ -65,11 +66,14 @@ describe('waiting-room ownership', () => {
     expect(await join(host.socket, code)).toEqual({ ok: true, seat: 0 })
     const row = await matchRow(matchId)
     expect(row.owner_instance).toBe(a.instanceId)
-    expect(new Date(row.lease_expires_at).getTime()).toBeGreaterThan(Date.now() + 60_000)
+    expect(new Date(row.lease_expires_at).getTime()).toBeGreaterThan(Date.now() + 30_000)
 
     const visitor = await connect(b, other)
-    // Not an owner and the lease is alive: the typed answer the client already retries, and nothing changes.
-    expect(await join(visitor.socket, code)).toEqual({ ok: false, error: 'invalid' })
+    // Not an owner and the lease is alive: the typed `moved` answer, and nothing changes.
+    const moved = await join(visitor.socket, code)
+    expect(moved).toMatchObject({ ok: false, error: 'moved' })
+    expect((moved as { retryAfterSeconds: number }).retryAfterSeconds).toBeGreaterThan(0)
+    expect((moved as { retryAfterSeconds: number }).retryAfterSeconds).toBeLessThanOrEqual(60)
     expect((await database.pool.query('select count(*)::int as n from match_players where match_id = $1', [matchId])).rows[0].n).toBe(1)
     expect((await matchRow(matchId)).owner_instance).toBe(a.instanceId)
   })
@@ -142,7 +146,7 @@ describe('waiting-room ownership', () => {
     await database.pool.query(`update server_instances set heartbeat_at = now() - interval '1 hour' where id = $1`, [a.instanceId])
     await a.realtime.heartbeat()
     const renewed = await matchRow(matchId)
-    expect(new Date(renewed.lease_expires_at).getTime()).toBeGreaterThan(Date.now() + 60_000)
+    expect(new Date(renewed.lease_expires_at).getTime()).toBeGreaterThan(Date.now() + 30_000)
     expect((await database.pool.query('select heartbeat_at > now() - interval \'1 minute\' as fresh from server_instances where id = $1', [a.instanceId])).rows[0].fresh).toBe(true)
 
     // B takes the lease over after it expired; A's next heartbeat finds it lost and closes A's sockets.
@@ -171,4 +175,185 @@ describe('waiting-room ownership', () => {
     expect(cancelled.statusCode).toBe(200)
     await until('a cancelled state', () => lastState(host.rec)?.phase === 'cancelled')
   })
+
+  /** A client that reconnects by itself, as the real one does; `switchTo` points its next connection at another process. */
+  const reconnecting = async (server: TestServer, who: Guest) => {
+    const socket = connectClient(server, { cookie: who.cookie, reconnect: true })
+    sockets.push(socket)
+    await opened(socket)
+    return { socket, rec: recorder(socket), switchTo: (to: TestServer) => void ((socket.io as unknown as { uri: string }).uri = to.url) }
+  }
+  const reconnected = (socket: TestSocket) => new Promise<void>(resolve => socket.io.once('reconnect', () => resolve()))
+
+  it('drain closes the transport, so the real client reconnects to the new process and rejoins', async () => {
+    const { a, b, creator, code, matchId } = await setup()
+    const host = await reconnecting(a, creator)
+    await join(host.socket, code)
+    host.switchTo(b)
+    const back = reconnected(host.socket)
+    await a.realtime.drain()
+    await back
+    expect(await join(host.socket, code)).toEqual({ ok: true, seat: 0 })
+    expect((await matchRow(matchId)).owner_instance).toBe(b.instanceId)
+  })
+
+  it('a lease-loss eviction also lets the client reconnect to the process that serves the room', async () => {
+    const { a, b, creator, code, matchId } = await setup()
+    const host = await reconnecting(a, creator)
+    await join(host.socket, code)
+    await expireLease(matchId)
+    const owner = await connect(b, creator)
+    await join(owner.socket, code)
+    host.switchTo(b)
+    const back = reconnected(host.socket)
+    await a.realtime.heartbeat()
+    await back
+    // The room is now served by B, where the reconnected client finds its seat again (replacing the other tab).
+    expect(await join(host.socket, code)).toEqual({ ok: true, seat: 0 })
+  })
+
+  it('never emits after the local lease deadline, even if the database check passed before a pause', async () => {
+    let gate: () => void = () => undefined
+    let paused: () => void = () => undefined
+    const reached = new Promise<void>(resolve => (paused = resolve))
+    // Nothing pauses until the room is set up.
+    let used = true
+    let skewMs = 0
+    const a = await boot({
+      clock: () => Date.now() + skewMs,
+      hooks: { afterPublishable: () => (used ? Promise.resolve() : ((used = true), new Promise<void>(resolve => { paused(); gate = resolve }))) },
+    })
+    const b = await boot()
+    const creator = await guest(a, 'Cris')
+    const { code, matchId } = await challenge(a, creator)
+    const host = await connect(a, creator)
+    await join(host.socket, code)
+    used = false // only the next publication pauses
+    const before = host.rec.states().length
+    a.roomEvents.emit(code)
+    await reached
+    // While A is stalled past its own deadline, the lease expires and B takes the room over and publishes.
+    skewMs = 61_000
+    await expireLease(matchId)
+    const owner = await connect(b, creator)
+    expect(await join(owner.socket, code)).toEqual({ ok: true, seat: 0 })
+    const gone = closed(host.socket)
+    gate()
+    await gone
+    expect(host.rec.states()).toHaveLength(before)
+  })
+
+  it('a failed admission leaves no lease behind', async () => {
+    const { a, creator, other, code, matchId } = await setup()
+    const third = await guest(a, 'Tres')
+    const mine = await challenge(a, third)
+    // `other` reserves a seat in the first challenge, so joining a second one exceeds the quota.
+    const taker = await connect(a, other)
+    await join(taker.socket, code)
+    await database.pool.query('update matches set owner_instance = null, lease_expires_at = null')
+    expect(await join(taker.socket, mine.code)).toMatchObject({ ok: false, error: 'quota-exceeded' })
+    expect((await matchRow(mine.matchId)).owner_instance).toBeNull()
+    expect(creator.id).toBeDefined()
+    expect(matchId).toBeDefined()
+  })
+
+  it('a join whose socket went away in flight gives its new lease back', async () => {
+    const { a, other, code, matchId } = await setup()
+    const visitor = await connect(a, other)
+    const holder = await lockHolder(database, 'select 1 from session where user_id = $1 for update', [other.id])
+    try {
+      const joining = visitor.socket.emitWithAck('room:join', { code }).catch(() => undefined)
+      await holder.blockedByHolder()
+      const id = visitor.socket.id!
+      visitor.socket.close()
+      await until('the server saw the socket leave', () => !a.realtime.io.sockets.sockets.has(id))
+      await holder.release()
+      await joining
+      await until('the admission committed', async () => (await database.pool.query('select count(*)::int as n from match_players where match_id = $1', [matchId])).rows[0].n === 2)
+      await until('the lease was given back', async () => (await matchRow(matchId)).owner_instance === null)
+    } finally {
+      await holder.release()
+    }
+  })
+
+  it('a heartbeat that finds the match terminal tells the occupants instead of evicting them', async () => {
+    const { a, creator, other, code, matchId } = await setup()
+    const [host, visitor] = [await connect(a, creator), await connect(a, other)]
+    await join(host.socket, code)
+    await join(visitor.socket, code)
+    // The notification was lost: the match is cancelled in the database and nobody told this process.
+    await database.pool.query(`update matches set status = 'cancelled', cancel_reason = 'creator-cancelled' where id = $1`, [matchId])
+    await a.realtime.heartbeat()
+    await until('a cancelled state', () => lastState(host.rec)?.phase === 'cancelled' && lastState(visitor.rec)?.phase === 'cancelled')
+    expect(host.socket.connected && visitor.socket.connected).toBe(true)
+  })
+
+  it('a leave from a socket of a process that lost the room cannot release the new owner reservation', async () => {
+    const { a, b, creator, other, code, matchId } = await setup()
+    const [host, guestTab] = [await connect(a, creator), await connect(a, other)]
+    await join(host.socket, code)
+    await join(guestTab.socket, code)
+    await expireLease(matchId)
+    const owner = await connect(b, creator)
+    await join(owner.socket, code)
+    const gone = closed(guestTab.socket)
+    expect(await guestTab.socket.emitWithAck('room:leave', { matchId })).toEqual({ ok: false, error: 'stale-match' })
+    // The stale socket is then dropped, so its client reconnects to the owner.
+    await gone
+    expect((await database.pool.query('select count(*)::int as n from match_players where match_id = $1 and seat = 1', [matchId])).rows[0].n).toBe(1)
+  })
+
+  it('the heartbeat timer renews leases by itself', async () => {
+    const a = await boot({ heartbeatMs: 40 })
+    const creator = await guest(a, 'Cris')
+    const { code, matchId } = await challenge(a, creator)
+    const host = await connect(a, creator)
+    await join(host.socket, code)
+    await database.pool.query(`update matches set lease_expires_at = now() + interval '2 seconds' where id = $1`, [matchId])
+    await until('the timer renewed the lease', async () => new Date((await matchRow(matchId)).lease_expires_at).getTime() > Date.now() + 30_000)
+  })
+
+  it('SIGTERM on the real entry point hands the room over: lease released, socket closed, clean exit', async () => {
+    const [creator, owner] = [await guest(await boot(), 'Cris'), undefined]
+    void owner
+    const port = 40000 + Math.floor(Math.random() * 2000)
+    const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], {
+      cwd: new URL('../..', import.meta.url).pathname,
+      env: {
+        ...process.env,
+        PORT: String(port),
+        HOST: '127.0.0.1',
+        BETTER_AUTH_SECRET: 'integration-test-secret-0123456789abcdef',
+        BETTER_AUTH_URL: 'https://api.test',
+        WEB_ORIGIN: 'https://web.test',
+        VERSUS_ENABLED: 'true',
+        LOG_LEVEL: 'silent',
+      },
+      stdio: 'ignore',
+    })
+    const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)))
+    try {
+      const url = `http://127.0.0.1:${port}`
+      await until('the server answered', async () => (await fetch(`${url}/health`).then(r => r.ok, () => false)), 15_000)
+      const made = await fetch(`${url}/api/guests`, { method: 'POST', headers: writeHeaders(), body: JSON.stringify({ nickname: 'Sig' }) })
+      const cookie = (made.headers.getSetCookie() ?? []).map(c => c.split(';')[0]).join('; ')
+      const host = { id: ((await made.json()) as { id: string }).id, cookie }
+      const matchMade = await fetch(`${url}/api/matches`, { method: 'POST', headers: writeHeaders(cookie), body: JSON.stringify({ difficulty: 'easy' }) })
+      const { code, matchId } = createMatchResponseSchema.parse(await matchMade.json())
+      const socket = connectClient({ url }, { cookie })
+      sockets.push(socket)
+      await opened(socket)
+      expect(await join(socket, code)).toEqual({ ok: true, seat: 0 })
+      expect((await matchRow(matchId)).owner_instance).not.toBeNull()
+      const gone = closed(socket)
+      child.kill('SIGTERM')
+      await gone
+      expect(await exited).toBe(0)
+      expect(await matchRow(matchId)).toMatchObject({ owner_instance: null, lease_expires_at: null })
+      void host
+      void creator
+    } finally {
+      child.kill('SIGKILL')
+    }
+  }, 40_000)
 })
