@@ -30,7 +30,8 @@ const PHASE = { waiting: 'waiting', playing: 'playing', finished: 'finished', ex
 export const createRoomRegistry = (now: () => Date = () => new Date()) => {
   // One counter for every room and never reset: a room that is deleted and rebuilt cannot reuse a generation.
   let lastGeneration = 0
-  const rooms = new Map<string, { seats: [Occupant | null, Occupant | null]; leaseDeadline?: number }>()
+  let lastRoomId = 0
+  const rooms = new Map<string, { id: number; seats: [Occupant | null, Occupant | null]; leaseDeadline?: number }>()
   const queues = new Map<string, Promise<unknown>>()
 
   /** Runs `task` after everything queued before it for the same room; a failing task does not block the next. */
@@ -45,7 +46,7 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
   const roomOf = (code: string) => {
     let room = rooms.get(code)
     if (!room) {
-      room = { seats: [null, null] }
+      room = { id: ++lastRoomId, seats: [null, null] }
       rooms.set(code, room)
     }
     return room
@@ -121,13 +122,23 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
   const codeOfMatch = (matchId: string) =>
     [...rooms].find(([, room]) => room.seats.some(occupant => occupant?.socket.data.membership?.matchId === matchId))?.[0]
 
-  /** Local time (ms) before which this process may still emit for the room: the lease it last saw, measured from when it asked. */
-  const setDeadline = (code: string, at: number) => void (roomOf(code).leaseDeadline = at)
+  /** Identifies this incarnation of a room: a room deleted and rebuilt has another token. */
+  const tokenOf = (code: string) => rooms.get(code)?.id
+  /**
+   * Local time (ms) before which this process may still emit for the room: the lease it last saw, measured from
+   * when it asked. Only an existing, occupied room takes it (never creates one), and, when a token is given,
+   * only that same incarnation: an answer that arrives after the room emptied or was rebuilt is dropped.
+   */
+  const setDeadline = (code: string, at: number, token?: number) => {
+    const room = rooms.get(code)
+    if (!room || (!room.seats[0] && !room.seats[1]) || (token !== undefined && room.id !== token)) return
+    room.leaseDeadline = at
+  }
   const deadlineOf = (code: string) => rooms.get(code)?.leaseDeadline
 
   const hasPeer = (code: string, seat: 0 | 1) => rooms.get(code)?.seats[seat === 0 ? 1 : 0] != null
 
-  return { enqueue, occupy, vacate, viewFor, broadcast, hasPeer, occupants, codes, codeOfMatch, setDeadline, deadlineOf }
+  return { enqueue, occupy, vacate, viewFor, broadcast, hasPeer, occupants, codes, codeOfMatch, setDeadline, deadlineOf, tokenOf }
 }
 
 export type RoomRegistry = ReturnType<typeof createRoomRegistry>

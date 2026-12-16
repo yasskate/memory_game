@@ -52,6 +52,8 @@ export interface RealtimeHooks {
   afterLeaveSnapshot?: () => Promise<void>
   /** A join has entered its room's queue (after its rate limit, before any admission work). */
   joinQueued?: (code: string) => void
+  /** A heartbeat's renewal came back and is about to be applied. May pause it. */
+  afterRenew?: () => Promise<void>
   /** A publication passed its database check and is about to be emitted. May pause it. */
   afterPublishable?: () => Promise<void>
   /** A join was admitted and is about to take its seat; the previous occupants are still registered. */
@@ -209,7 +211,9 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
   const heartbeat = async () => {
     const codes = registry.codes()
     const asked = clock()
+    const tokens = new Map(codes.map(code => [code, registry.tokenOf(code)]))
     const held = await admission.renew(instanceId, codes)
+    await hooks?.afterRenew?.()
     for (const code of codes) {
       const leftMs = held.get(code)
       if (leftMs === undefined) {
@@ -218,7 +222,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         void registry.enqueue(code, () => refreshNow(code)).catch(failed('room refresh failed'))
         continue
       }
-      registry.setDeadline(code, asked + leftMs)
+      registry.setDeadline(code, asked + leftMs, tokens.get(code))
       void registry
         .enqueue(code, async () => {
           const snapshot = await admission.snapshot(code)
@@ -363,5 +367,5 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     })
   })
 
-  return { io, instanceId, heartbeat, drain, occupantsOf: (code: string) => registry.occupants(code).map(({ seat }) => ({ seat })), claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
+  return { io, instanceId, heartbeat, drain, roomCodes: () => registry.codes(), occupantsOf: (code: string) => registry.occupants(code).map(({ seat }) => ({ seat })), claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
 }
