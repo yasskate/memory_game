@@ -1,8 +1,9 @@
-import { CANCEL_REASONS, LIMITS, ROOM_LEASE_MS, type CancelReason, type Difficulty, type ForfeitCause, type VersusResult } from '@memory-game/game'
+import { CANCEL_REASONS, LIMITS, OWNER_LOST_AFTER_MS, ROOM_LEASE_MS, type CancelReason, type Difficulty, type ForfeitCause, type VersusResult } from '@memory-game/game'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { touchUserActivity } from '../auth/activity'
 import type { Database } from '../db/client'
 import { matchPlayers, matches, serverInstances, user } from '../db/schema'
+import { sweepOwnerLostIn } from '../cleanup/ownerSweep'
 import { authorize, clock, lockMatch, type Tx } from '../matches/repository'
 
 // Room admission and the start claim (phase 5, PR 5). Lock order (cleanup/deleteGuest.ts): the caller's
@@ -35,7 +36,7 @@ export interface RoomSnapshot {
 export type AdmitFailure =
   | { ok: false; error: 'unauthorized' }
   /** A live lease belongs to another process: the caller answers `moved` and seats nobody. */
-  | { ok: false; error: 'not-owner'; retryAfterSeconds: number }
+  | { ok: false; error: 'not-owner'; retryAfterSeconds: number; /** A match in progress whose owner is already past the 2 minutes: the caller sweeps and asks again. */ ownerGone?: true }
   | { ok: false; error: 'not-found' | 'expired' | 'cancelled' | 'full' }
   | { ok: false; error: 'quota-exceeded'; limit: { kind: 'active-matches'; max: number } }
 /** `leaseMs`: what is left of the lease just taken or renewed (0 when the match is not waiting). */
@@ -110,6 +111,19 @@ const leaseOf = async (tx: Tx, matchId: string) => {
   return { owner: rows[0]?.owner ?? null, leftMs: Number(rows[0]?.left ?? 0) }
 }
 
+/**
+ * Makes this instance's registration and heartbeat fresh, inside the transaction that is about to write
+ * `owner_instance`: the row exists (the cleanup may have purged an idle instance) and an instance that sat idle for
+ * minutes cannot be judged dead by the sweep the moment it takes a room or starts a match. It comes right after
+ * the caller's session and user rows and before the match rows, which is also the order the sweep locks in
+ * (instance row, then matches), so the two cannot deadlock.
+ */
+const touchInstance = (tx: Tx, instanceId: string) =>
+  tx.execute(
+    sql`insert into server_instances (id, heartbeat_at) values (${instanceId}, clock_timestamp())
+        on conflict (id) do update set heartbeat_at = clock_timestamp()`,
+  )
+
 export const createAdmissionRepository = ({ db }: { db: Db }) => {
   /** Read-only view of a match by code (leave and presence refreshes). */
   const snapshot = (code: string) => loadSnapshot(db, eq(matches.code, code))
@@ -121,9 +135,15 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
   const admit = ({ userId, sessionId, code, instanceId }: { userId: string; sessionId: string; code: string; instanceId: string }): Promise<Admission> =>
     db.transaction(async (tx: Tx) => {
       if (!(await authorize(tx, userId, sessionId))) return { ok: false, error: 'unauthorized' } as const
+      await touchInstance(tx, instanceId)
       const match = await lockMatch(tx, code)
       if (!match) return { ok: false, error: 'not-found' } as const
-      if (match.status === 'expired' || match.status === 'cancelled') return stateFailure(match.status)
+      let current = (await loadSnapshot(tx, eq(matches.id, match.id)))!
+      const mine = current.players.find(player => player.userId === userId)
+      // A participant who comes back to a match that is over sees how it ended (read-only); anyone else is refused.
+      if (match.status === 'expired' || match.status === 'cancelled') {
+        return mine ? ({ ok: true, seat: mine.seat, snapshot: current, leaseMs: 0 } as const) : stateFailure(match.status)
+      }
 
       // Another process may hold a live lease: say so before anything is written. The lease itself is taken
       // only once the admission succeeded, so a failed one commits nothing.
@@ -133,10 +153,21 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
           return { ok: false, error: 'not-owner', retryAfterSeconds: Math.max(1, Math.ceil(held.leftMs / 1000)) } as const
         }
       }
-      // A match in progress lives in memory on the process that started it: nobody else can serve it.
-      if (match.status === 'playing') {
+      // A match in progress lives in memory on the process that started it: nobody else can serve it. If its
+      // owner is already past the 2 minutes the caller sweeps (outside this transaction, in the sweep's lock
+      // order) and asks again; otherwise it is told how long until the owner can be swept.
+      if (mine && match.status === 'playing') {
         const held = await leaseOf(tx, match.id)
-        if (held.owner !== instanceId) return { ok: false, error: 'not-owner', retryAfterSeconds: 5 } as const
+        if (held.owner !== instanceId) {
+          const { rows } = await tx.execute<{ stale_in: number | null }>(
+            sql`select (extract(epoch from (heartbeat_at + ${sql.raw(`${OWNER_LOST_AFTER_MS} * interval '1 millisecond'`)} - clock_timestamp())) * 1000)::float8 as stale_in
+                from server_instances where id = ${held.owner}`,
+          )
+          const staleInMs = held.owner === null || rows.length === 0 ? 0 : Number(rows[0]?.stale_in ?? 0)
+          return staleInMs <= 0
+            ? ({ ok: false, error: 'not-owner', retryAfterSeconds: 1, ownerGone: true } as const)
+            : ({ ok: false, error: 'not-owner', retryAfterSeconds: Math.ceil(staleInMs / 1000) + 1 } as const)
+        }
       }
       const acquire = async () => {
         if (match.status !== 'waiting') return 0
@@ -147,8 +178,6 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
         return Number(rows[0]?.ms ?? 0)
       }
 
-      let current = (await loadSnapshot(tx, eq(matches.id, match.id)))!
-      const mine = current.players.find(player => player.userId === userId)
       if (mine) return { ok: true, seat: mine.seat, snapshot: current, leaseMs: await acquire() } as const
       if (match.status !== 'waiting' || current.players.some(player => player.seat === 1)) return stateFailure(match.status)
 
@@ -171,6 +200,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       const peek = await tx.select({ userId: matchPlayers.userId }).from(matchPlayers).where(eq(matchPlayers.matchId, matchId))
       const ids = peek.flatMap(row => (row.userId ? [row.userId] : [])).sort()
       for (const id of ids) if (!(await touchUserActivity(tx, id))) return { ok: false, error: 'not-ready' } as const
+      await touchInstance(tx, instanceId)
 
       const [match] = await tx
         .select({ status: matches.status, expiresAt: matches.expiresAt, owner: matches.ownerInstance, lease: matches.leaseExpiresAt })
@@ -286,7 +316,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
   }
 
   /** Cancels a match in progress that this process owns, without a result. False when it is no longer ours. */
-  const cancelPlaying = async (matchId: string, instanceId: string, reason: 'both-absent' | 'persistence-failure') => {
+  const cancelPlaying = async (matchId: string, instanceId: string, reason: 'both-absent' | 'persistence-failure' | 'server-update') => {
     const { rows } = await db.execute(
       sql`update matches set status = 'cancelled', cancel_reason = ${reason}, finished_at = clock_timestamp()
           where id = ${matchId} and status = 'playing' and owner_instance = ${instanceId} returning id`,
@@ -294,16 +324,44 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     return rows.length > 0
   }
 
-  /** Renews the leases of the rooms this process serves and its heartbeat. Returns code -> ms left, for those still held. */
-  const renew = async (instanceId: string, codes: string[]): Promise<Map<string, number>> => {
-    await db.update(serverInstances).set({ heartbeatAt: sql`clock_timestamp()` }).where(eq(serverInstances.id, instanceId))
-    if (codes.length === 0) return new Map()
-    const { rows } = await db.execute<{ code: string; ms: number }>(
-      sql`update matches set lease_expires_at = clock_timestamp() + ${LEASE}
-          where owner_instance = ${instanceId} and status = 'waiting' and code in (${sql.join(codes.map(code => sql`${code}`), sql`, `)})
-          returning code, ${LEASE_LEFT_MS} as ms`,
+  /**
+   * Cancels the matches in progress whose owner has not beaten for 2 minutes (ADR-0011): the process died without
+   * cancelling them. One statement that re-checks `status = 'playing'` on the locked row, so two instances sweeping
+   * at once cancel each match exactly once. Returns how many it cancelled.
+   */
+  const sweepOwnerLost = (afterLock?: () => Promise<void>) =>
+    db.transaction((tx: Tx) => sweepOwnerLostIn(text => tx.execute(sql.raw(text)), afterLock))
+
+  /** Which of these sessions still exist and have not expired (the database clock decides). */
+  const liveSessions = async (ids: string[]) => {
+    if (ids.length === 0) return new Set<string>()
+    const { rows } = await db.execute<{ id: string }>(
+      sql`select id from session where expires_at > clock_timestamp() and id in (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`,
     )
-    return new Map(rows.map(row => [row.code, Number(row.ms)]))
+    return new Set(rows.map(row => row.id))
+  }
+
+  /** This instance's heartbeat, in its own short statement: nothing about a room can delay or undo it. */
+  const beat = async (instanceId: string) => {
+    await db.update(serverInstances).set({ heartbeatAt: sql`clock_timestamp()` }).where(eq(serverInstances.id, instanceId))
+  }
+
+  /**
+   * Renews the leases of the waiting rooms this process serves. Returns code -> ms left, for those still held. It is
+   * bounded: a room whose row is locked makes the whole renewal give up after `lockTimeoutMs` (an error), and the
+   * lease simply is not extended, so the fencing of ADR-0021 stops that room's publications when it runs out.
+   */
+  const renewLeases = async (instanceId: string, codes: string[], lockTimeoutMs = 2_000): Promise<Map<string, number>> => {
+    if (codes.length === 0) return new Map()
+    return db.transaction(async (tx: Tx) => {
+      await tx.execute(sql.raw(`set local lock_timeout = '${Math.max(1, Math.round(lockTimeoutMs))}ms'`))
+      const { rows } = await tx.execute<{ code: string; ms: number }>(
+        sql`update matches set lease_expires_at = clock_timestamp() + ${LEASE}
+            where owner_instance = ${instanceId} and status = 'waiting' and code in (${sql.join(codes.map(code => sql`${code}`), sql`, `)})
+            returning code, ${LEASE_LEFT_MS} as ms`,
+      )
+      return new Map(rows.map(row => [row.code, Number(row.ms)]))
+    })
   }
 
   /**
@@ -332,7 +390,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     )
   }
 
-  return { snapshot, admit, claimStart, publishable, renew, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy }
+  return { snapshot, admit, claimStart, publishable, beat, renewLeases, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy, sweepOwnerLost, liveSessions }
 }
 
 export type AdmissionRepository = ReturnType<typeof createAdmissionRepository>

@@ -33,6 +33,7 @@ import {
   INACTIVITY_FORFEIT_MS,
   INACTIVITY_WARNING_MS,
   INSTANCE_HEARTBEAT_MS,
+  MOVED_RETRY_HARD_CAP_MS,
   MOVED_RETRY_MAX_MS,
   ROOM_LEASE_MS,
   INVITE_TTL_MS,
@@ -480,6 +481,8 @@ describe('limits and timing', () => {
     expect(INSTANCE_HEARTBEAT_MS).toBe(20_000)
     expect(ROOM_LEASE_MS).toBe(60_000)
     expect(MOVED_RETRY_MAX_MS).toBe(ROOM_LEASE_MS + 30_000)
+    expect(MOVED_RETRY_HARD_CAP_MS).toBe(3 * 60_000)
+    expect(MOVED_RETRY_HARD_CAP_MS).toBeGreaterThan(OWNER_LOST_AFTER_MS)
     expect(OWNER_LOST_AFTER_MS).toBe(2 * 60_000)
     expect(INVITE_TTL_MS).toBe(24 * 60 * 60 * 1000)
   })

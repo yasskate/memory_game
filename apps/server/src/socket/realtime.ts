@@ -36,6 +36,11 @@ import { createRoomRegistry, type RealtimeSocket, type SocketData } from './room
 
 /** A process stops emitting for a room this long before its lease runs out, whatever the database said a moment ago. */
 const LEASE_SAFETY_MARGIN_MS = 10_000
+/** Every instance looks for dead owners this often, and revalidates its sockets' sessions at the second interval. */
+const SWEEP_MS = 60_000
+/** Shutdown waits this long for its cancellations and their publications; the owner-lost sweep is the fallback. */
+const DRAIN_MAX_MS = 10_000
+const SESSION_REVALIDATION_MS = 10 * 60_000
 
 const RATE_KIND = { [ROOM_JOIN_LIMIT.name]: 'room-join', [CARD_FLIP_LIMIT.name]: 'card-flip', [REMATCH_REQUEST_LIMIT.name]: 'rematch-request' } as const
 
@@ -53,6 +58,8 @@ export interface RealtimeHooks extends MatchHooks {
   afterLeaveSnapshot?: () => Promise<void>
   /** A join has entered its room's queue (after its rate limit, before any admission work). */
   joinQueued?: (code: string) => void
+  /** Shutdown is about to give the leases back. May stall it. */
+  beforeReleaseLease?: () => Promise<void>
   /** A heartbeat's renewal came back and is about to be applied. May pause it. */
   afterRenew?: () => Promise<void>
   /** A publication passed its database check and is about to be emitted. May pause it. */
@@ -71,6 +78,8 @@ export interface RealtimeOptions {
   instanceId: string
   /** Connections for the cross-process notifier (LISTEN/NOTIFY). Omitted: only this process hears HTTP changes. */
   pool?: Pick<pg.Pool, 'connect' | 'query'>
+  /** How long a lease renewal waits for a locked room before giving up (the heartbeat does not wait for it). */
+  leaseLockTimeoutMs?: number
   /** Renew leases and heartbeat on a timer. Tests turn it off and call `heartbeat()` themselves. */
   heartbeat?: boolean
   heartbeatMs?: number
@@ -91,7 +100,7 @@ export interface RealtimeOptions {
   now?: () => number
 }
 
-export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, pool, heartbeat: heartbeatOn = true, heartbeatMs = INSTANCE_HEARTBEAT_MS, clock = () => performance.now(), scheduler = realScheduler, random = Math.random, hooks: requestedHooks, now = Date.now }: RealtimeOptions) => {
+export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, pool, heartbeat: heartbeatOn = true, heartbeatMs = INSTANCE_HEARTBEAT_MS, leaseLockTimeoutMs = 2_000, clock = () => performance.now(), scheduler = realScheduler, random = Math.random, hooks: requestedHooks, now = Date.now }: RealtimeOptions) => {
   const hooks = process.env.NODE_ENV === 'test' ? requestedHooks : undefined
   const log = (message: string, fields: Record<string, unknown> = {}) => app.log.info(fields, message)
   const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(app.server, {
@@ -104,7 +113,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
   // Sockets are connections the HTTP server waits on: close them first so shutdown does not hang on them.
   app.addHook('preClose', async () => {
     await drain()
-    clearInterval(timer)
+    stoppers.forEach(stop => stop())
     await notifier?.close()
     io.disconnectSockets(true)
     io.engine.close()
@@ -126,7 +135,8 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     hooks,
   })
   let draining = false
-  let timer: NodeJS.Timeout | undefined
+  /** Stops the repeating tasks (heartbeat, sweep, session check) on shutdown. */
+  const stoppers: (() => void)[] = []
 
   /** Typed command: zod before anything runs, an `invalid` answer otherwise, and never a thrown error to the client. */
   const command = <S extends z.ZodType, R extends { ok: boolean }>(
@@ -234,12 +244,28 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
    */
   const heartbeat = async () => {
     // A match in progress has no lease to renew; its heartbeat is the instance's.
+    // It beats only while there is something to keep alive (a room or a match in progress): an idle process
+    // leaves the database alone, so staging can sleep (ADR-0016).
+    if (registry.codes().length === 0 && match.activeCount() === 0) return
     const codes = registry.codes().filter(code => !match.has(code))
     const asked = clock()
     const tokens = new Map(codes.map(code => [code, registry.tokenOf(code)]))
-    const held = await admission.renew(instanceId, codes)
+    // The beat first, in its own statement: a room that cannot be renewed must never keep the process from beating.
+    await admission.beat(instanceId)
+    let held = new Map<string, number>()
+    let renewed = true
+    try {
+      held = await admission.renewLeases(instanceId, codes, leaseLockTimeoutMs)
+    } catch (error) {
+      // A locked room (or the database) made the renewal give up: the leases are not extended, so the rooms are
+      // fenced by their own expiry; the beat above already landed.
+      renewed = false
+      log('lease.renewal-failed', { err: String(sanitizeError(error)) })
+    }
     await hooks?.afterRenew?.()
-    for (const code of codes) {
+    // The sweep may have cancelled a match this process still plays (its beat was late): learn it, tell the players.
+    void match.reconcileOwned()
+    for (const code of renewed ? codes : []) {
       const leftMs = held.get(code)
       if (leftMs === undefined) {
         // Not renewed: either another process took the room (the publication below is fenced and evicts) or the match
@@ -257,11 +283,76 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         .catch(failed('room revalidation failed'))
     }
   }
-  if (versusEnabled && heartbeatOn) timer = setInterval(() => void heartbeat().catch(failed('heartbeat failed')), heartbeatMs).unref()
+  /** Cancels the matches whose owner died (ADR-0011). */
+  const sweep = () => admission.sweepOwnerLost(hooks?.afterSweepLock)
+  /**
+   * The minute of the sweep: only while this process has sockets, rooms or matches. An idle process makes no query
+   * at all, so staging can sleep (ADR-0016); the players of a dead owner reconnect to a process that is then active,
+   * and the daily cleanup (ADR-0017) is the last backup. See docs/architecture/multiplayer.md.
+   */
+  const sweepTick = async () => {
+    const active = io.engine.clientsCount > 0 || registry.codes().length > 0 || match.activeCount() > 0
+    hooks?.onSweepTick?.(active)
+    if (active) await sweep()
+  }
+  /** Disconnects the sockets whose session was revoked or expired; the match sees a normal absence (pause, grace). */
+  const revalidateSessions = async () => {
+    const connected = [...io.sockets.sockets.values()]
+    const alive = await admission.liveSessions([...new Set(connected.map(socket => socket.data.sessionId))])
+    for (const socket of connected) {
+      // Transport close, not `disconnect(true)`: the client reconnects and the handshake tells it why it cannot stay.
+      if (!alive.has(socket.data.sessionId)) socket.conn.close()
+    }
+  }
+  /** Repeats `task` every `ms` on the injected scheduler, the next run only after the previous one finished. */
+  const every = (ms: number, label: string, task: () => Promise<void>) => {
+    let handle: unknown
+    let stopped = false
+    const arm = () => {
+      handle = scheduler.setTimeout(() => void task().catch(failed(label)).finally(() => !stopped && arm()), ms)
+    }
+    arm()
+    stoppers.push(() => {
+      stopped = true
+      scheduler.clearTimeout(handle)
+    })
+  }
+  if (versusEnabled && heartbeatOn) {
+    // One sweep at boot whatever the activity (a single query does not keep staging awake), then the idle-aware minutes.
+    void sweep().catch(failed('owner-lost sweep failed'))
+    every(heartbeatMs, 'heartbeat failed', heartbeat)
+    every(SWEEP_MS, 'owner-lost sweep failed', sweepTick)
+    every(SESSION_REVALIDATION_MS, 'session revalidation failed', revalidateSessions)
+  }
 
   /** SIGTERM: stop admitting, give every lease back and close the sockets of waiting rooms so clients reconnect to the new process. */
-  async function drain() {
+  /** Idempotent: shutdown calls it from the signal handler and again from the server's own close. */
+  let drainRun: Promise<void> | undefined
+  function drain() {
+    return (drainRun ??= runDrain())
+  }
+  async function runDrain() {
     draining = true
+    const startedAt = clock()
+    /** Waits for `work` at most `ms` of the shutdown's one budget (the injected clock and scheduler); false if it ran out. */
+    const within = async (ms: number, work: Promise<unknown>) => {
+      let handle: unknown
+      const ran = await Promise.race([work.then(() => true), new Promise<false>(resolve => (handle = scheduler.setTimeout(() => resolve(false), Math.max(0, ms))))])
+      scheduler.clearTimeout(handle)
+      return ran
+    }
+    // Rule 29: the matches in progress that this process owns are cancelled, and the players are told, before the
+    // sockets close. Waiting rooms are not lost: their leases are given back below.
+    if (versusEnabled) {
+      match.setDraining()
+      try {
+        if (!(await within(DRAIN_MAX_MS, match.cancelAll('server-update')))) {
+          log('shutdown.bound-exhausted', { step: 'cancel' }) // the owner-lost sweep of another instance is the fallback
+        }
+      } catch (error) {
+        app.log.error({ err: sanitizeError(error) }, 'shutdown cancellation failed')
+      }
+    }
     for (const socket of io.sockets.sockets.values()) {
       const held = socket.data.membership
       if (!held) continue
@@ -270,7 +361,20 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
       // Transport close, so the client reconnects to the process that takes the rooms over.
       socket.conn.close()
     }
-    if (versusEnabled) await admission.releaseLease(instanceId)
+    if (versusEnabled) {
+      // A failure is logged here, inside the bounded operation: shutdown goes on (the lease expires by itself).
+      const release = (async () => {
+        try {
+          await hooks?.beforeReleaseLease?.()
+          await admission.releaseLease(instanceId)
+        } catch (error) {
+          app.log.error({ err: sanitizeError(error) }, 'shutdown could not give the leases back')
+        }
+      })()
+      // Same overall bound: whatever is left of it. A lease not given back expires by itself (ADR-0021).
+      if (!(await within(DRAIN_MAX_MS - (clock() - startedAt), release))) log('shutdown.bound-exhausted', { step: 'release-leases' })
+    }
+    stoppers.forEach(stop => stop())
   }
 
   io.on('connection', socket => {
@@ -291,7 +395,13 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
       hooks?.joinQueued?.(code)
       return registry.enqueue(code, async () => {
         const asked = clock()
-        const result = await admission.admit({ userId: socket.data.userId, sessionId: socket.data.sessionId, code, instanceId })
+        let result = await admission.admit({ userId: socket.data.userId, sessionId: socket.data.sessionId, code, instanceId })
+        // The owner of this match in progress is already past the 2 minutes: cancel its matches now (the same locked
+        // sweep as the minute's) and ask again, so the player sees how the match ended instead of waiting for a tick.
+        if (!result.ok && result.error === 'not-owner' && result.ownerGone) {
+          await sweep()
+          result = await admission.admit({ userId: socket.data.userId, sessionId: socket.data.sessionId, code, instanceId })
+        }
         if (!result.ok) {
           // A live lease elsewhere: the client waits and asks again over a new connection.
           if (result.error === 'not-owner') return { ok: false, error: 'moved', retryAfterSeconds: result.retryAfterSeconds } as const
@@ -404,5 +514,5 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     })
   })
 
-  return { io, instanceId, heartbeat, drain, absentSeats: (code: string) => match.absentSeats(code), hasGame: (code: string) => match.has(code), roomCodes: () => registry.codes(), occupantsOf: (code: string) => registry.occupants(code).map(({ seat }) => ({ seat })), claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
+  return { io, instanceId, heartbeat, drain, sweep, revalidateSessions, absentSeats: (code: string) => match.absentSeats(code), hasGame: (code: string) => match.has(code), roomCodes: () => registry.codes(), occupantsOf: (code: string) => registry.occupants(code).map(({ seat }) => ({ seat })), claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
 }

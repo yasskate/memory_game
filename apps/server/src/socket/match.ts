@@ -58,10 +58,16 @@ interface Game {
 export interface MatchHooks {
   /** Tests of waiting rooms keep two live players without starting the match. */
   noStart?: boolean
+  /** The sweep of dead owners locked the dead instances and has not cancelled yet. May pause it. */
+  afterSweepLock?: () => Promise<void>
+  /** The periodic sweep ran its minute; `active` says whether this process had anything to do. */
+  onSweepTick?: (active: boolean) => void
   /** Before the start claim reaches the database. May pause the start. */
   beforeClaim?: () => Promise<void>
   /** Before each attempt to publish a saved result. May throw to simulate a publication failure. */
   beforeAnnounce?: (attempt: number) => Promise<void>
+  /** Before each attempt to confirm with the database that a start was ours. May throw. */
+  beforeConfirmStart?: () => Promise<void>
   /** After the start commit, before its answer is used. May throw to simulate a lost answer. */
   afterStartCommit?: () => Promise<void>
   /** Before each attempt to publish the state after a change (flip, presence, timer). May throw. */
@@ -99,6 +105,22 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
   const finished = (game: Game) => game.state.status === 'finished'
   const paused = (game: Game) => game.pausedAt !== null
   const absent = (game: Game) => ([0, 1] as const).filter(seat => game.absentSince[seat] !== null)
+  let draining = false
+  /** Retries scheduled and not yet finished: shutdown waits for them (under its own bound). */
+  let busy = 0
+  const idleWaiters: (() => void)[] = []
+  const retryLater = (run: () => Promise<unknown>, ms: number) => {
+    busy += 1
+    scheduler.setTimeout(() => {
+      void run()
+        .catch(() => undefined)
+        .finally(() => {
+          busy -= 1
+          if (busy === 0) idleWaiters.splice(0).forEach(resolve => resolve())
+        })
+    }, ms)
+  }
+  const whenIdle = () => (busy === 0 ? Promise.resolve() : new Promise<void>(resolve => idleWaiters.push(resolve)))
   const sleep = (ms: number) => new Promise<void>(resolve => scheduler.setTimeout(resolve, ms))
 
   const clearTimer = (game: Game, name: Timer) => {
@@ -197,10 +219,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       await publish(code)
     } catch (error) {
       log('error', 'match state not published', { err: sanitizeError(error), matchId: game.matchId, attempt })
-      scheduler.setTimeout(
-        () => void registry.enqueue(code, async () => (keepGoing() ? publishState(code, game, hook, then, attempt + 1, keepGoing) : undefined)).catch(() => undefined),
-        Math.min(30_000, 1_000 * 2 ** attempt),
-      )
+      retryLater(() => registry.enqueue(code, async () => (keepGoing() ? publishState(code, game, hook, then, attempt + 1, keepGoing) : undefined)), Math.min(30_000, 1_000 * 2 ** attempt))
       return
     }
     await then?.()
@@ -228,7 +247,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
    * confirms the cancellation, retried through the room's queue with growing waits. If the cancellation changes
    * nothing because the result was in fact committed (its answers were lost), that result is announced instead.
    */
-  const cancelUntilSaved = async (code: string, game: Game, reason: 'both-absent' | 'persistence-failure', attempt = 0): Promise<void> => {
+  const cancelUntilSaved = async (code: string, game: Game, reason: 'both-absent' | 'persistence-failure' | 'server-update', attempt = 0): Promise<void> => {
     game.saving = true
     for (const name of ['mismatch', 'grace', 'warn', 'forfeit'] as const) clearTimer(game, name)
     let committed: { durationMs: number } | null = null
@@ -237,10 +256,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       if (!(await admission.cancelPlaying(game.matchId, instanceId, reason))) committed = await admission.committedResult(game.matchId)
     } catch (error) {
       log('error', 'match cancellation not saved', { err: sanitizeError(error), matchId: game.matchId, attempt })
-      scheduler.setTimeout(
-        () => void registry.enqueue(code, async () => (isCurrent(code, game) ? cancelUntilSaved(code, game, reason, attempt + 1) : undefined)).catch(() => undefined),
-        Math.min(30_000, 1_000 * 2 ** attempt),
-      )
+      retryLater(() => registry.enqueue(code, async () => (isCurrent(code, game) ? cancelUntilSaved(code, game, reason, attempt + 1) : undefined)), Math.min(30_000, 1_000 * 2 ** attempt))
       return
     }
     if (committed && finished(game)) return announce(code, game, committed.durationMs)
@@ -258,8 +274,9 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       return cancelUntilSaved(code, game, 'persistence-failure')
     }
     if (outcome === 'gone') {
+      // The match is already over in the database (swept, cancelled): show everybody how, instead of leaving them playing.
       games.delete(code)
-      return
+      return publishState(code, game, hooks?.beforeStatePublish, undefined, 0, () => true)
     }
     await announce(code, game, durationMs)
   }
@@ -278,7 +295,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
    * and the two clients share enough faces. `claimStart` is the one door: the database decides the owner.
    */
   const maybeStart = async (code: string, snapshot: RoomSnapshot, attempt = 0): Promise<boolean> => {
-    if (games.has(code) || snapshot.status !== 'waiting' || hooks?.noStart) return false
+    if (games.has(code) || snapshot.status !== 'waiting' || hooks?.noStart || draining) return false
     const live = registry.occupants(code)
     if (live.length !== 2 || live.some(occupant => !occupant.socket.connected)) return false
     const faces = commonFaces(live.map(occupant => occupant.socket.data.cardFaceIds))
@@ -302,10 +319,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       if (confirmed === 'not-started') {
         // The claim did not commit: try again while the match is waiting and both players are still here. A
         // refusal that is an answer (not-ready, not-owner, quota) is not an error and ends the retries.
-        scheduler.setTimeout(
-          () => void registry.enqueue(code, async () => void (games.has(code) ? undefined : await maybeStart(code, snapshot, attempt + 1))).catch(() => undefined),
-          Math.min(30_000, 1_000 * 2 ** attempt),
-        )
+        retryLater(() => registry.enqueue(code, async () => void (games.has(code) ? undefined : await maybeStart(code, snapshot, attempt + 1))), Math.min(30_000, 1_000 * 2 ** attempt))
       }
       return confirmed === 'started'
     }
@@ -320,20 +334,19 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
    */
   const confirmStart = async (code: string, snapshot: RoomSnapshot, deck: GameCard[], firstTurn: Seat, attempt: number): Promise<'started' | 'not-started' | 'unknown'> => {
     try {
+      await hooks?.beforeConfirmStart?.()
       if (!(await admission.startedBy(snapshot.matchId, instanceId))) return 'not-started'
       if (!games.has(code)) await begin(code, snapshot, deck, firstTurn)
       return 'started'
     } catch (error) {
       log('error', 'match start not confirmed', { err: sanitizeError(error), matchId: snapshot.matchId, attempt })
-      scheduler.setTimeout(
+      retryLater(
         () =>
-          void registry
-            .enqueue(code, async () => {
-              if (games.has(code)) return
-              // Confirmed at last that the claim never committed: the start itself is tried again.
-              if ((await confirmStart(code, snapshot, deck, firstTurn, attempt + 1)) === 'not-started') await maybeStart(code, snapshot, attempt + 1)
-            })
-            .catch(() => undefined),
+          registry.enqueue(code, async () => {
+            if (games.has(code)) return
+            // Confirmed at last that the claim never committed: the start itself is tried again.
+            if ((await confirmStart(code, snapshot, deck, firstTurn, attempt + 1)) === 'not-started') await maybeStart(code, snapshot, attempt + 1)
+          }),
         Math.min(30_000, 1_000 * 2 ** attempt),
       )
       return 'unknown'
@@ -359,6 +372,8 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       timers: {},
     }
     games.set(code, game)
+    // A start that got through while shutting down (a delayed confirmation, a retry) is cancelled at once.
+    if (draining) return cancelUntilSaved(code, game, 'server-update')
     if (liveSeats.length < 2) rearmGrace(code, game)
     else armIdle(code, game)
     log('info', 'match.started', { matchId: snapshot.matchId })
@@ -457,7 +472,50 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     }
   }
 
+  /**
+   * SIGTERM (rule 29): cancels every match in progress this process owns, telling the players before the sockets
+   * close. Each room is handled in its own queue, after whatever it was doing (a start whose claim is in flight, a
+   * result being saved), and the retries of failed cancellations and publications are waited for.
+   */
+  const cancelAll = async (reason: 'server-update') => {
+    const pass = () => Promise.all(
+      [...new Set([...registry.codes(), ...games.keys()])].map(code =>
+        registry
+          .enqueue(code, async () => {
+            const game = games.get(code)
+            if (game && !finished(game) && !game.saving) await cancelUntilSaved(code, game, reason)
+          })
+          .catch((error: unknown) => log('error', 'match not cancelled on shutdown', { err: sanitizeError(error) })),
+      ),
+    )
+    await pass()
+    await whenIdle()
+    // Whatever the retries brought in meanwhile (a start confirmed late) is looked at once more.
+    await pass()
+  }
+
+  /** Another process, or the sweep, cancelled a match this one still plays: forget it and tell the players. */
+  const reconcileOwned = async () => {
+    for (const [code, game] of [...games]) {
+      if (finished(game) || game.saving) continue
+      void registry
+        .enqueue(code, async () => {
+          if (!isCurrent(code, game) || finished(game) || game.saving) return
+          if ((await admission.snapshot(code))?.status !== 'cancelled') return
+          for (const name of ['mismatch', 'grace', 'warn', 'forfeit'] as const) clearTimer(game, name)
+          games.delete(code)
+          await publishState(code, game, hooks?.beforeStatePublish, undefined, 0, () => true)
+        })
+        .catch((error: unknown) => log('error', 'match not reconciled', { err: sanitizeError(error) }))
+    }
+  }
+
   return {
+    cancelAll,
+    reconcileOwned,
+    setDraining: () => void (draining = true),
+    /** Matches in progress (not finished) this process owns: what its heartbeat has to keep alive. */
+    activeCount: () => [...games.values()].filter(game => !finished(game)).length,
     maybeStart,
     flip,
     onAbsent,
