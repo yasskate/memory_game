@@ -36,6 +36,9 @@ import { createRoomRegistry, type RealtimeSocket, type SocketData } from './room
 
 /** A process stops emitting for a room this long before its lease runs out, whatever the database said a moment ago. */
 const LEASE_SAFETY_MARGIN_MS = 10_000
+/** Every instance looks for dead owners this often, and revalidates its sockets' sessions at the second interval. */
+const SWEEP_MS = 60_000
+const SESSION_REVALIDATION_MS = 10 * 60_000
 
 const RATE_KIND = { [ROOM_JOIN_LIMIT.name]: 'room-join', [CARD_FLIP_LIMIT.name]: 'card-flip', [REMATCH_REQUEST_LIMIT.name]: 'rematch-request' } as const
 
@@ -105,6 +108,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
   app.addHook('preClose', async () => {
     await drain()
     clearInterval(timer)
+    periodic.forEach(clearInterval)
     await notifier?.close()
     io.disconnectSockets(true)
     io.engine.close()
@@ -127,6 +131,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
   })
   let draining = false
   let timer: NodeJS.Timeout | undefined
+  const periodic: NodeJS.Timeout[] = []
 
   /** Typed command: zod before anything runs, an `invalid` answer otherwise, and never a thrown error to the client. */
   const command = <S extends z.ZodType, R extends { ok: boolean }>(
@@ -234,6 +239,9 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
    */
   const heartbeat = async () => {
     // A match in progress has no lease to renew; its heartbeat is the instance's.
+    // It beats only while there is something to keep alive (a room or a match in progress): an idle process
+    // leaves the database alone, so staging can sleep (ADR-0016).
+    if (registry.codes().length === 0 && match.activeCount() === 0) return
     const codes = registry.codes().filter(code => !match.has(code))
     const asked = clock()
     const tokens = new Map(codes.map(code => [code, registry.tokenOf(code)]))
@@ -257,11 +265,32 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         .catch(failed('room revalidation failed'))
     }
   }
+  /** Cancels the matches whose owner died (ADR-0011): at boot and every minute, on any instance. */
+  const sweep = () => admission.sweepOwnerLost()
+  /** Disconnects the sockets whose session was revoked or expired; the match sees a normal absence (pause, grace). */
+  const revalidateSessions = async () => {
+    const connected = [...io.sockets.sockets.values()]
+    const alive = await admission.liveSessions([...new Set(connected.map(socket => socket.data.sessionId))])
+    for (const socket of connected) {
+      // Transport close, not `disconnect(true)`: the client reconnects and the handshake tells it why it cannot stay.
+      if (!alive.has(socket.data.sessionId)) socket.conn.close()
+    }
+  }
+  if (versusEnabled && heartbeatOn) {
+    void sweep().catch(failed('owner-lost sweep failed'))
+    periodic.push(
+      setInterval(() => void sweep().catch(failed('owner-lost sweep failed')), SWEEP_MS).unref(),
+      setInterval(() => void revalidateSessions().catch(failed('session revalidation failed')), SESSION_REVALIDATION_MS).unref(),
+    )
+  }
   if (versusEnabled && heartbeatOn) timer = setInterval(() => void heartbeat().catch(failed('heartbeat failed')), heartbeatMs).unref()
 
   /** SIGTERM: stop admitting, give every lease back and close the sockets of waiting rooms so clients reconnect to the new process. */
   async function drain() {
     draining = true
+    // Rule 29: the matches in progress that this process owns are cancelled, and the players are told, before the
+    // sockets close. Waiting rooms are not lost: their leases are given back below.
+    if (versusEnabled) await match.cancelAll('server-update')
     for (const socket of io.sockets.sockets.values()) {
       const held = socket.data.membership
       if (!held) continue
@@ -404,5 +433,5 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     })
   })
 
-  return { io, instanceId, heartbeat, drain, absentSeats: (code: string) => match.absentSeats(code), hasGame: (code: string) => match.has(code), roomCodes: () => registry.codes(), occupantsOf: (code: string) => registry.occupants(code).map(({ seat }) => ({ seat })), claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
+  return { io, instanceId, heartbeat, drain, sweep, revalidateSessions, absentSeats: (code: string) => match.absentSeats(code), hasGame: (code: string) => match.has(code), roomCodes: () => registry.codes(), occupantsOf: (code: string) => registry.occupants(code).map(({ seat }) => ({ seat })), claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
 }

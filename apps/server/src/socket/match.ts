@@ -228,7 +228,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
    * confirms the cancellation, retried through the room's queue with growing waits. If the cancellation changes
    * nothing because the result was in fact committed (its answers were lost), that result is announced instead.
    */
-  const cancelUntilSaved = async (code: string, game: Game, reason: 'both-absent' | 'persistence-failure', attempt = 0): Promise<void> => {
+  const cancelUntilSaved = async (code: string, game: Game, reason: 'both-absent' | 'persistence-failure' | 'server-update', attempt = 0): Promise<void> => {
     game.saving = true
     for (const name of ['mismatch', 'grace', 'warn', 'forfeit'] as const) clearTimer(game, name)
     let committed: { durationMs: number } | null = null
@@ -457,7 +457,22 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     }
   }
 
+  /** SIGTERM (rule 29): cancels every match in progress this process owns, telling the players before the sockets close. */
+  const cancelAll = async (reason: 'server-update') => {
+    const targets = [...games].filter(([, game]) => !finished(game) && !game.saving)
+    await Promise.all(
+      targets.map(([code, game]) =>
+        registry
+          .enqueue(code, async () => (isCurrent(code, game) && !finished(game) && !game.saving ? cancelUntilSaved(code, game, reason) : undefined))
+          .catch((error: unknown) => log('error', 'match not cancelled on shutdown', { err: sanitizeError(error), matchId: game.matchId })),
+      ),
+    )
+  }
+
   return {
+    cancelAll,
+    /** Matches in progress (not finished) this process owns: what its heartbeat has to keep alive. */
+    activeCount: () => [...games.values()].filter(game => !finished(game)).length,
     maybeStart,
     flip,
     onAbsent,

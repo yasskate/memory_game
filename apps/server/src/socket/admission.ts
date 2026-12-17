@@ -1,4 +1,4 @@
-import { CANCEL_REASONS, LIMITS, ROOM_LEASE_MS, type CancelReason, type Difficulty, type ForfeitCause, type VersusResult } from '@memory-game/game'
+import { CANCEL_REASONS, LIMITS, OWNER_LOST_AFTER_MS, ROOM_LEASE_MS, type CancelReason, type Difficulty, type ForfeitCause, type VersusResult } from '@memory-game/game'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { touchUserActivity } from '../auth/activity'
 import type { Database } from '../db/client'
@@ -286,12 +286,37 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
   }
 
   /** Cancels a match in progress that this process owns, without a result. False when it is no longer ours. */
-  const cancelPlaying = async (matchId: string, instanceId: string, reason: 'both-absent' | 'persistence-failure') => {
+  const cancelPlaying = async (matchId: string, instanceId: string, reason: 'both-absent' | 'persistence-failure' | 'server-update') => {
     const { rows } = await db.execute(
       sql`update matches set status = 'cancelled', cancel_reason = ${reason}, finished_at = clock_timestamp()
           where id = ${matchId} and status = 'playing' and owner_instance = ${instanceId} returning id`,
     )
     return rows.length > 0
+  }
+
+  /**
+   * Cancels the matches in progress whose owner has not beaten for 2 minutes (ADR-0011): the process died without
+   * cancelling them. One statement that re-checks `status = 'playing'` on the locked row, so two instances sweeping
+   * at once cancel each match exactly once. Returns how many it cancelled.
+   */
+  const sweepOwnerLost = async () => {
+    const { rows } = await db.execute(
+      sql`update matches set status = 'cancelled', cancel_reason = 'owner-lost', finished_at = clock_timestamp()
+          where status = 'playing'
+            and (owner_instance is null
+                 or owner_instance in (select id from server_instances where heartbeat_at < clock_timestamp() - ${sql.raw(`${OWNER_LOST_AFTER_MS} * interval '1 millisecond'`)}))
+          returning id`,
+    )
+    return rows.length
+  }
+
+  /** Which of these sessions still exist and have not expired (the database clock decides). */
+  const liveSessions = async (ids: string[]) => {
+    if (ids.length === 0) return new Set<string>()
+    const { rows } = await db.execute<{ id: string }>(
+      sql`select id from session where expires_at > clock_timestamp() and id in (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`,
+    )
+    return new Set(rows.map(row => row.id))
   }
 
   /** Renews the leases of the rooms this process serves and its heartbeat. Returns code -> ms left, for those still held. */
@@ -332,7 +357,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     )
   }
 
-  return { snapshot, admit, claimStart, publishable, renew, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy }
+  return { snapshot, admit, claimStart, publishable, renew, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy, sweepOwnerLost, liveSessions }
 }
 
 export type AdmissionRepository = ReturnType<typeof createAdmissionRepository>
