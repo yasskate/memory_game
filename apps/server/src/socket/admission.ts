@@ -257,6 +257,12 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       return { ok: true } as const
     })
 
+  /** The saved duration of a finished match, or null if it is not finished (used to reconcile after lost answers). */
+  const committedResult = async (matchId: string) => {
+    const [row] = await db.select({ status: matches.status, durationMs: matches.durationMs }).from(matches).where(eq(matches.id, matchId))
+    return row?.status === 'finished' ? { durationMs: row.durationMs ?? 0 } : null
+  }
+
   /** Cancels a match in progress that this process owns, without a result. False when it is no longer ours. */
   const cancelPlaying = async (matchId: string, instanceId: string, reason: 'both-absent' | 'persistence-failure') => {
     const { rows } = await db.execute(
@@ -304,7 +310,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     )
   }
 
-  return { snapshot, admit, claimStart, publishable, renew, releaseSeat, releaseLease, finishMatch, cancelPlaying }
+  return { snapshot, admit, claimStart, publishable, renew, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult }
 }
 
 export type AdmissionRepository = ReturnType<typeof createAdmissionRepository>

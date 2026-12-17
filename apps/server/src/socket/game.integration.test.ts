@@ -1,4 +1,5 @@
 import { CARD_FACE_IDS, PAIRS_BY_DIFFICULTY, createDeck, createMatchResponseSchema, joinAckSchema, type GameCard } from '@memory-game/game'
+import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { connectTestDatabase } from '../integration/database'
 import { cookieHeader, writeHeaders } from '../integration/identityApp'
@@ -118,6 +119,27 @@ describe('starting', () => {
     }
   })
 
+  it('a player lost while the claim is in flight never leaves a playable start', async () => {
+    let release: () => void = () => undefined
+    let reached: () => void = () => undefined
+    const atClaim = new Promise<void>(resolve => (reached = resolve))
+    const ctx = await setup({ startGame: false, hooks: { beforeClaim: () => new Promise<void>(resolve => { reached(); release = resolve }) } })
+    await ctx.join(ctx.clients[0])
+    const joining = ctx.join(ctx.clients[1]).catch(() => undefined) // its own ack is lost with its connection
+    await atClaim
+    // A flip queues behind the start; the other player's connection then goes away before the start finishes.
+    const flipping = ctx.flip(0, 0)
+    await ctx.clients[0].socket.emitWithAck('room:leave', { matchId: randomUUID() }) // the flip has been received
+    const id = ctx.clients[1].socket.id!
+    ctx.clients[1].socket.close()
+    await until('the server saw the player leave', () => !ctx.server.realtime.io.sockets.sockets.has(id))
+    release()
+    await joining
+    expect(await flipping).toEqual({ ok: false, error: 'paused' })
+    expect(ctx.server.realtime.absentSeats(ctx.code)).toEqual([1])
+    expect(view(ctx.clients[0]).phase).toBe('paused')
+  })
+
   it('does not start when the common catalog is too small, and says why', async () => {
     const clock = createManualClock()
     const server = await startServer(database, { autostart: true, clock: clock.now, scheduler: clock.scheduler, random: seededRandom(SEED) })
@@ -227,6 +249,28 @@ describe('playing', () => {
 })
 
 describe('presence and forfeit', () => {
+  it('a mismatch covered during a pause does not push the inactivity deadline forward', async () => {
+    const ctx = await setup()
+    const [taker, next] = [ctx.deal.first, idle(ctx)]
+    await ctx.flip(taker, ctx.deal.pairs[0]![0]!)
+    await ctx.flip(taker, ctx.deal.pairs[1]![0]!)
+    await until('resolving', () => view(ctx.clients[taker]).phase === 'resolving')
+    ctx.clients[next].socket.close() // the player who will be on turn goes away
+    await until('paused', () => view(ctx.clients[taker]).phase === 'paused')
+    ctx.clock.advance(900) // covered while paused
+    await until('turn passed', () => view(ctx.clients[taker]).turn === next)
+    ctx.clock.advance(10_000)
+    await ctx.reconnect(next)
+    await until('resumed', () => view(ctx.clients[taker]).phase === 'playing')
+    // The count starts again at the reconnection: 180 s later, not a moment more.
+    ctx.clock.advance(179_900)
+    expect(await ctx.join(ctx.clients[next])).toMatchObject({ ok: true })
+    expect((await matchRow(ctx.matchId)).status).toBe('playing')
+    ctx.clock.advance(100)
+    await until('forfeit', async () => (await matchRow(ctx.matchId)).status === 'finished')
+    expect(await matchRow(ctx.matchId)).toMatchObject({ forfeit_cause: 'inactivity' })
+  })
+
   it('reconnectBeforeDeadlineWinsQueue: a reconnection queued before the grace expiry keeps the match', async () => {
     const ctx = await setup()
     const away = idle(ctx)
@@ -366,5 +410,35 @@ describe('the result', () => {
     expect(await matchRow(ctx.matchId)).toMatchObject({ cancel_reason: 'persistence-failure', end_reason: null })
     await until('told', () => ctx.clients.every(client => view(client).cancelReason === 'persistence-failure'))
     for (const client of ctx.clients) expect(client.rec.named('match:finished')).toEqual([])
+  })
+
+  it('a cancellation that fails is kept and retried: the match stays closed until the database confirms it', async () => {
+    let attempts = 0
+    const ctx = await setup({ hooks: { beforeCancel: async () => { if (attempts++ === 0) throw new Error('database down') } } })
+    ctx.clients[0].socket.close()
+    ctx.clients[1].socket.close()
+    await until('both absent registered', () => ctx.server.realtime.absentSeats(ctx.code).length === 2)
+    ctx.clock.advance(60_000)
+    await until('the first cancellation failed', () => attempts >= 1)
+    expect((await matchRow(ctx.matchId)).status).toBe('playing')
+    expect(ctx.server.realtime.absentSeats(ctx.code)).toEqual([0, 1]) // the match is still known, not playable
+    await until('cancelled by the retry', async () => { ctx.clock.advance(1_000); return (await matchRow(ctx.matchId)).status === 'cancelled' })
+    expect(await matchRow(ctx.matchId)).toMatchObject({ cancel_reason: 'both-absent' })
+    await until('forgotten once confirmed', () => ctx.server.realtime.absentSeats(ctx.code).length === 0)
+  })
+
+  it('when every answer of the save was lost, the committed result is announced instead of a cancellation', async () => {
+    const ctx = await setup({ hooks: { afterResultCommitted: async () => { throw new Error('connection lost after commit') } } })
+    const { winner, last } = await playToLastFlip(ctx)
+    const finalFlip = ctx.flip(winner, last[1]!)
+    await until('announced', () => { ctx.clock.advance(5_000); return ctx.clients.every(client => client.rec.named('match:finished').length === 1) })
+    await finalFlip
+    const row = await matchRow(ctx.matchId)
+    expect(row.status).toBe('finished')
+    for (const client of ctx.clients) {
+      expect(client.rec.named('match:finished')[0]!.payload).toMatchObject({ matchId: ctx.matchId, totalMoves: 8, durationMs: row.duration_ms })
+      expect(view(client).phase).toBe('finished')
+      expect(view(client).cancelReason).toBeNull()
+    }
   })
 })

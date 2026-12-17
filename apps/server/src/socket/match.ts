@@ -57,6 +57,10 @@ interface Game {
 export interface MatchHooks {
   /** Tests of waiting rooms keep two live players without starting the match. */
   noStart?: boolean
+  /** Before the start claim reaches the database. May pause the start. */
+  beforeClaim?: () => Promise<void>
+  /** Before each attempt to cancel a match in the database. May throw to simulate a failure. */
+  beforeCancel?: (attempt: number) => Promise<void>
   /** Before each attempt to save the result. May throw to simulate a failure. */
   beforeResultPersist?: (attempt: number) => Promise<void>
   /** After the result was committed, before the attempt returns. May throw to simulate a lost answer. */
@@ -130,7 +134,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       // A reconnection that reached the queue first has already cleared the absence.
       if (missing.length === 0 || finished(game) || game.saving) return
       if (clock() < Math.min(...game.absentSince.flatMap(at => (at === null ? [] : [at]))) + DISCONNECT_GRACE_MS) return rearmGrace(code, game)
-      if (missing.length === 2) return cancel(code, game, 'both-absent')
+      if (missing.length === 2) return cancelUntilSaved(code, game, 'both-absent')
       await end(code, game, missing[0]!, 'disconnect')
     })
   }
@@ -167,38 +171,8 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     return 'failed'
   }
 
-  /**
-   * Never announce a result that is not saved: after three failures the match is cancelled. If even that cannot be
-   * saved, the attempt is kept (growing waits) until the database answers, and the room stays closed meanwhile.
-   */
-  const failPersistence = async (code: string, game: Game) => {
-    log('error', 'match.persistence-failed', { matchId: game.matchId })
-    // `inQueue`: the first attempt runs inside the room's queue already; later ones come from a timer.
-    const cancelNow = async (attempt: number, inQueue: boolean): Promise<void> => {
-      try {
-        await admission.cancelPlaying(game.matchId, instanceId, 'persistence-failure')
-      } catch (error) {
-        log('error', 'match cancellation not saved', { err: sanitizeError(error), matchId: game.matchId })
-        scheduler.setTimeout(() => void cancelNow(attempt + 1, false), Math.min(30_000, 1_000 * 2 ** attempt))
-        return
-      }
-      games.delete(code)
-      if (inQueue) await publish(code)
-      else await registry.enqueue(code, () => publish(code)).catch(() => undefined)
-    }
-    await cancelNow(0, true)
-  }
-
-  const finish = async (code: string, game: Game) => {
-    game.saving = true
-    for (const name of ['mismatch', 'grace', 'warn', 'forfeit'] as const) clearTimer(game, name)
-    const durationMs = durationOf(game, clock())
-    const outcome = await persist(game, durationMs)
-    if (outcome === 'failed') return failPersistence(code, game)
-    if (outcome === 'gone') {
-      games.delete(code)
-      return
-    }
+  /** The result is saved: publish the final state, then tell both players (never before). */
+  const announce = async (code: string, game: Game, durationMs: number) => {
     game.saving = false
     game.summary = { durationMs, totalMoves: totalMoves(game.state) }
     await publish(code)
@@ -207,18 +181,53 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     after(code, game, 'retention', FINISHED_ROOM_RETENTION_MS, async () => void games.delete(code))
   }
 
+  /**
+   * Cancels the match without a result: after three failed saves (`persistence-failure`) or when both players are
+   * gone (`both-absent`). The game stays known and closed (nothing accepted, nothing published) until the database
+   * confirms the cancellation, retried through the room's queue with growing waits. If the cancellation changes
+   * nothing because the result was in fact committed (its answers were lost), that result is announced instead.
+   */
+  const cancelUntilSaved = async (code: string, game: Game, reason: 'both-absent' | 'persistence-failure', attempt = 0): Promise<void> => {
+    game.saving = true
+    for (const name of ['mismatch', 'grace', 'warn', 'forfeit'] as const) clearTimer(game, name)
+    let committed: { durationMs: number } | null = null
+    try {
+      await hooks?.beforeCancel?.(attempt)
+      if (!(await admission.cancelPlaying(game.matchId, instanceId, reason))) committed = await admission.committedResult(game.matchId)
+    } catch (error) {
+      log('error', 'match cancellation not saved', { err: sanitizeError(error), matchId: game.matchId, attempt })
+      scheduler.setTimeout(
+        () => void registry.enqueue(code, async () => (isCurrent(code, game) ? cancelUntilSaved(code, game, reason, attempt + 1) : undefined)).catch(() => undefined),
+        Math.min(30_000, 1_000 * 2 ** attempt),
+      )
+      return
+    }
+    if (committed && finished(game)) return announce(code, game, committed.durationMs)
+    games.delete(code)
+    await publish(code)
+  }
+
+  const finish = async (code: string, game: Game) => {
+    game.saving = true
+    for (const name of ['mismatch', 'grace', 'warn', 'forfeit'] as const) clearTimer(game, name)
+    const durationMs = durationOf(game, clock())
+    const outcome = await persist(game, durationMs)
+    if (outcome === 'failed') {
+      log('error', 'match.persistence-failed', { matchId: game.matchId })
+      return cancelUntilSaved(code, game, 'persistence-failure')
+    }
+    if (outcome === 'gone') {
+      games.delete(code)
+      return
+    }
+    await announce(code, game, durationMs)
+  }
+
   /** `loser` forfeits (leaving, a grace that ran out, inactivity): the reducer decides the result. */
   const end = async (code: string, game: Game, loser: Seat, cause: ForfeitCause) => {
     game.state = versusReducer(game.state, { type: 'forfeit', seat: loser })
     game.forfeitCause = cause
     await finish(code, game)
-  }
-
-  const cancel = async (code: string, game: Game, reason: 'both-absent') => {
-    for (const name of ['mismatch', 'grace', 'warn', 'forfeit'] as const) clearTimer(game, name)
-    games.delete(code)
-    await admission.cancelPlaying(game.matchId, instanceId, reason)
-    await publish(code)
   }
 
   // --- the public surface -------------------------------------------------------------------
@@ -236,26 +245,31 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     if (faces.length < pairs) return false
     const deck = createDeck(pairs, faces, random)
     const firstTurn: Seat = random() < 0.5 ? 0 : 1
+    await hooks?.beforeClaim?.()
     const claim = await admission.claimStart(snapshot.matchId, instanceId)
     if (!claim.ok) {
       log('info', 'match.start-refused', { matchId: snapshot.matchId, reason: claim.error })
       return false
     }
+    // The claim was awaited: a connection that went away meanwhile must not give a playable start.
+    const at = clock()
+    const liveSeats = registry.occupants(code).filter(occupant => occupant.socket.connected).map(occupant => occupant.seat)
     const game: Game = {
       matchId: snapshot.matchId,
       state: createVersusGame(deck, firstTurn),
       firstFlipAt: null,
-      pausedAt: null,
+      pausedAt: liveSeats.length < 2 ? at : null,
       pausedMs: 0,
-      absentSince: [null, null],
-      idleSince: clock(),
+      absentSince: [liveSeats.includes(0) ? null : at, liveSeats.includes(1) ? null : at],
+      idleSince: at,
       forfeitCause: null,
       saving: false,
       summary: null,
       timers: {},
     }
     games.set(code, game)
-    armIdle(code, game)
+    if (liveSeats.length < 2) rearmGrace(code, game)
+    else armIdle(code, game)
     log('info', 'match.started', { matchId: snapshot.matchId })
     await publish(code)
     return true
@@ -276,7 +290,9 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       after(code, game, 'mismatch', MISMATCH_DELAY_MS, async () => {
         if (game.state.status !== 'resolving') return
         game.state = versusReducer(game.state, { type: 'resolve-mismatch' })
-        game.idleSince = clock()
+        // Covered while paused: the count of the new turn starts when the pause ends, not at this moment (the
+        // resume adds the whole pause to `idleSince`).
+        game.idleSince = game.pausedAt ?? clock()
         armIdle(code, game)
         await publish(code)
       })
