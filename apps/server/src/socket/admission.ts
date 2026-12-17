@@ -1,4 +1,4 @@
-import { CANCEL_REASONS, LIMITS, ROOM_LEASE_MS, type CancelReason, type Difficulty } from '@memory-game/game'
+import { CANCEL_REASONS, LIMITS, ROOM_LEASE_MS, type CancelReason, type Difficulty, type ForfeitCause, type VersusResult } from '@memory-game/game'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { touchUserActivity } from '../auth/activity'
 import type { Database } from '../db/client'
@@ -27,7 +27,9 @@ export interface RoomSnapshot {
   status: MatchStatus
   expiresAt: Date
   cancelReason: CancelReason | null
-  players: { seat: 0 | 1; userId: string | null; nickname: string; isGuest: boolean }[]
+  /** Saved result of a finished match: what a view needs once the room forgot the game. */
+  saved: { reason: 'completed' | 'forfeit'; forfeitCause: ForfeitCause | null; totalMoves: number; durationMs: number } | null
+  players: { seat: 0 | 1; userId: string | null; nickname: string; isGuest: boolean; moves: number; pairs: number; outcome: 'win' | 'loss' | 'draw' | null }[]
 }
 
 export type AdmitFailure =
@@ -56,12 +58,12 @@ const stateFailure = (status: MatchStatus): AdmitFailure => ({
 
 const loadSnapshot = async (executor: Pick<Db, 'select'>, where: ReturnType<typeof eq>): Promise<RoomSnapshot | undefined> => {
   const [match] = await executor
-    .select({ id: matches.id, code: matches.code, difficulty: matches.difficulty, status: matches.status, expiresAt: matches.expiresAt, cancelReason: matches.cancelReason })
+    .select({ id: matches.id, code: matches.code, difficulty: matches.difficulty, status: matches.status, expiresAt: matches.expiresAt, cancelReason: matches.cancelReason, endReason: matches.endReason, forfeitCause: matches.forfeitCause, totalMoves: matches.totalMoves, durationMs: matches.durationMs })
     .from(matches)
     .where(and(where, eq(matches.mode, 'versus')))
   if (!match?.code || !match.expiresAt) return undefined
   const players = await executor
-    .select({ seat: matchPlayers.seat, userId: matchPlayers.userId, nickname: user.nickname, isAnonymous: user.isAnonymous })
+    .select({ seat: matchPlayers.seat, userId: matchPlayers.userId, nickname: user.nickname, isAnonymous: user.isAnonymous, moves: matchPlayers.moves, pairs: matchPlayers.pairs, outcome: matchPlayers.outcome })
     .from(matchPlayers)
     .leftJoin(user, eq(user.id, matchPlayers.userId))
     .where(eq(matchPlayers.matchId, match.id))
@@ -73,11 +75,18 @@ const loadSnapshot = async (executor: Pick<Db, 'select'>, where: ReturnType<type
     status: match.status,
     expiresAt: match.expiresAt,
     cancelReason: CANCEL_REASONS.find(reason => reason === match.cancelReason) ?? null,
+    saved:
+      match.status === 'finished' && match.endReason
+        ? { reason: match.endReason, forfeitCause: match.forfeitCause, totalMoves: match.totalMoves ?? 0, durationMs: match.durationMs ?? 0 }
+        : null,
     players: players.map(player => ({
       seat: player.seat === 1 ? 1 : 0,
       userId: player.userId,
       nickname: player.nickname ?? '',
       isGuest: player.isAnonymous ?? false,
+      moves: player.moves,
+      pairs: player.pairs,
+      outcome: player.outcome,
     })),
   }
 }
@@ -124,6 +133,11 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
           return { ok: false, error: 'not-owner', retryAfterSeconds: Math.max(1, Math.ceil(held.leftMs / 1000)) } as const
         }
       }
+      // A match in progress lives in memory on the process that started it: nobody else can serve it.
+      if (match.status === 'playing') {
+        const held = await leaseOf(tx, match.id)
+        if (held.owner !== instanceId) return { ok: false, error: 'not-owner', retryAfterSeconds: 5 } as const
+      }
       const acquire = async () => {
         if (match.status !== 'waiting') return 0
         const { rows } = await tx.execute<{ ms: number }>(
@@ -152,7 +166,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
    * waiting, unexpired and seated twice. The loser gets `not-waiting` and must not start a game.
    * PR 6 extends this transaction with the deck, the turn and the nickname snapshots.
    */
-  const claimStart = (matchId: string, instanceId: string): Promise<StartClaim> =>
+  const claimStart = (matchId: string, instanceId: string, stillPresent: () => boolean = () => true): Promise<StartClaim> =>
     db.transaction(async (tx: Tx) => {
       const peek = await tx.select({ userId: matchPlayers.userId }).from(matchPlayers).where(eq(matchPlayers.matchId, matchId))
       const ids = peek.flatMap(row => (row.userId ? [row.userId] : [])).sort()
@@ -174,7 +188,13 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       if (match.owner !== instanceId || !match.lease || match.lease <= (await clock(tx))) return { ok: false, error: 'not-owner' } as const
       // Both identities are locked, so neither can gain an active match while this one is counted.
       for (const id of ids) if ((await activeMatchesOf(tx, id, matchId)) >= LIMITS.activeMatches) return ACTIVE_QUOTA
+      // Judged by the caller on its live connections, as late as possible: a player who went away while this waited
+      // for the locks must not get a match (the room stays waiting, no game, no grace). A disconnect after this
+      // point, before the commit, is the one window left; the caller then starts the game already paused.
+      if (!stillPresent()) return { ok: false, error: 'not-ready' } as const
       await tx.update(matches).set({ status: 'playing', ownerInstance: instanceId, leaseExpiresAt: null, startedAt: await clock(tx) }).where(eq(matches.id, matchId))
+      // The nickname each player had when the match started (ADR-0011, section 9).
+      await tx.execute(sql`update match_players p set nickname = u.nickname from "user" u where p.match_id = ${matchId} and u.id = p.user_id`)
       return { ok: true } as const
     })
 
@@ -194,7 +214,10 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
           and(
             eq(matches.code, code),
             eq(matches.mode, 'versus'),
-            sql`((${matches.ownerInstance} = ${instanceId} and (${matches.status} <> 'waiting' or ${matches.leaseExpiresAt} > clock_timestamp()))
+            // A finished, cancelled or expired match has nothing left to protect: any process may show it. Waiting and
+            // playing matches stay fenced on their owner (and, waiting, on a live lease).
+            sql`(${matches.status} in ('finished', 'cancelled', 'expired')
+                 or (${matches.ownerInstance} = ${instanceId} and (${matches.status} <> 'waiting' or ${matches.leaseExpiresAt} > clock_timestamp()))
                  or (${matches.ownerInstance} is null and ${matches.status} <> 'waiting'))`,
           ),
         )
@@ -206,6 +229,70 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       const snapshot = await loadSnapshot(tx, eq(matches.id, row.id))
       return snapshot ? { kind: 'ok', snapshot, version: row.version } : { kind: 'missing' }
     })
+
+  /**
+   * Saves the result of the match this process owns. Idempotent: `where status = 'playing'`, and a match that is
+   * already finished counts as saved, so a retry after a lost answer is harmless. Lock order: the players' user
+   * rows (sorted by id, bumping their activity), then the match, then its players. `gone` means the match is
+   * no longer ours to finish (cancelled, or owned by another process).
+   */
+  const finishMatch = (input: {
+    matchId: string
+    instanceId: string
+    result: VersusResult
+    forfeitCause: ForfeitCause | null
+    players: [{ moves: number; pairs: number }, { moves: number; pairs: number }]
+    totalMoves: number
+    durationMs: number
+  }): Promise<{ ok: true } | { ok: false; error: 'gone' }> =>
+    db.transaction(async (tx: Tx) => {
+      const seated = await tx.select({ userId: matchPlayers.userId }).from(matchPlayers).where(eq(matchPlayers.matchId, input.matchId))
+      for (const id of seated.flatMap(row => (row.userId ? [row.userId] : [])).sort()) await touchUserActivity(tx, id)
+      const [match] = await tx.select({ status: matches.status, owner: matches.ownerInstance }).from(matches).where(eq(matches.id, input.matchId)).for('update')
+      if (!match) return { ok: false, error: 'gone' } as const
+      if (match.status === 'finished') return { ok: true } as const
+      if (match.status !== 'playing' || match.owner !== input.instanceId) return { ok: false, error: 'gone' } as const
+      await tx
+        .update(matches)
+        .set({
+          status: 'finished',
+          endReason: input.result.kind === 'win' ? input.result.reason : 'completed',
+          forfeitCause: input.forfeitCause,
+          finishedAt: await clock(tx),
+          totalMoves: input.totalMoves,
+          durationMs: input.durationMs,
+        })
+        .where(eq(matches.id, input.matchId))
+      for (const seat of [0, 1] as const) {
+        const outcome = input.result.kind === 'draw' ? 'draw' : input.result.winner === seat ? 'win' : 'loss'
+        await tx
+          .update(matchPlayers)
+          .set({ moves: input.players[seat].moves, pairs: input.players[seat].pairs, outcome })
+          .where(and(eq(matchPlayers.matchId, input.matchId), eq(matchPlayers.seat, seat)))
+      }
+      return { ok: true } as const
+    })
+
+  /** True when the match is in progress and this process owns it: the start that was committed was ours. */
+  const startedBy = async (matchId: string, instanceId: string) => {
+    const [row] = await db.select({ status: matches.status, owner: matches.ownerInstance }).from(matches).where(eq(matches.id, matchId))
+    return row?.status === 'playing' && row.owner === instanceId
+  }
+
+  /** The saved duration of a finished match, or null if it is not finished (used to reconcile after lost answers). */
+  const committedResult = async (matchId: string) => {
+    const [row] = await db.select({ status: matches.status, durationMs: matches.durationMs }).from(matches).where(eq(matches.id, matchId))
+    return row?.status === 'finished' ? { durationMs: row.durationMs ?? 0 } : null
+  }
+
+  /** Cancels a match in progress that this process owns, without a result. False when it is no longer ours. */
+  const cancelPlaying = async (matchId: string, instanceId: string, reason: 'both-absent' | 'persistence-failure') => {
+    const { rows } = await db.execute(
+      sql`update matches set status = 'cancelled', cancel_reason = ${reason}, finished_at = clock_timestamp()
+          where id = ${matchId} and status = 'playing' and owner_instance = ${instanceId} returning id`,
+    )
+    return rows.length > 0
+  }
 
   /** Renews the leases of the rooms this process serves and its heartbeat. Returns code -> ms left, for those still held. */
   const renew = async (instanceId: string, codes: string[]): Promise<Map<string, number>> => {
@@ -245,7 +332,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     )
   }
 
-  return { snapshot, admit, claimStart, publishable, renew, releaseSeat, releaseLease }
+  return { snapshot, admit, claimStart, publishable, renew, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy }
 }
 
 export type AdmissionRepository = ReturnType<typeof createAdmissionRepository>

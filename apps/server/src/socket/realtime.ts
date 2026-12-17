@@ -24,6 +24,7 @@ import { CARD_FLIP_LIMIT, REMATCH_REQUEST_LIMIT, ROOM_JOIN_LIMIT } from '../limi
 import type { HttpLimits } from '../limits/http'
 import { RateLimitedError, createConnectionLimiter, type LimitDefinition } from '../limits/limiter'
 import { createAdmissionRepository, registerInstance, type RoomSnapshot } from './admission'
+import { createMatchRuntime, realScheduler, type MatchHooks, type Scheduler } from './match'
 import { registerHandshake } from './handshake'
 import { createRoomNotifier } from './notifier'
 import { createRoomRegistry, type RealtimeSocket, type SocketData } from './rooms'
@@ -47,7 +48,7 @@ const rateLimited = (definition: LimitDefinition, retryAfterSeconds: number) =>
   }) as const
 
 /** Observation and pause points for race tests; each is called at one fixed place in a command. */
-export interface RealtimeHooks {
+export interface RealtimeHooks extends MatchHooks {
   /** A leave finished reading the match and is about to act on it. May pause the command. */
   afterLeaveSnapshot?: () => Promise<void>
   /** A join has entered its room's queue (after its rate limit, before any admission work). */
@@ -79,6 +80,10 @@ export interface RealtimeOptions {
    * monotonic time at the request plus the remaining lease the database computed, not an absolute timestamp.
    */
   clock?: () => number
+  /** Timers of the match (mismatch, grace, inactivity, retries); injectable so tests move time by hand. */
+  scheduler?: Scheduler
+  /** Random source for the deck and the first turn; injectable so tests can rebuild what was dealt. */
+  random?: () => number
   /** HTTP writes notify it after their commit so connected rooms refresh. */
   roomEvents?: RoomEvents
   /** Test seams (see `RealtimeHooks`). Ignored unless `NODE_ENV` is `test`, so production cannot set them. */
@@ -86,7 +91,7 @@ export interface RealtimeOptions {
   now?: () => number
 }
 
-export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, pool, heartbeat: heartbeatOn = true, heartbeatMs = INSTANCE_HEARTBEAT_MS, clock = () => performance.now(), hooks: requestedHooks, now = Date.now }: RealtimeOptions) => {
+export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, pool, heartbeat: heartbeatOn = true, heartbeatMs = INSTANCE_HEARTBEAT_MS, clock = () => performance.now(), scheduler = realScheduler, random = Math.random, hooks: requestedHooks, now = Date.now }: RealtimeOptions) => {
   const hooks = process.env.NODE_ENV === 'test' ? requestedHooks : undefined
   const log = (message: string, fields: Record<string, unknown> = {}) => app.log.info(fields, message)
   const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(app.server, {
@@ -108,6 +113,18 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
   const admission = createAdmissionRepository({ db: identity.db })
   const registry = createRoomRegistry()
   if (versusEnabled) await registerInstance(identity.db, instanceId)
+  const match = createMatchRuntime({
+    admission,
+    registry,
+    instanceId,
+    clock,
+    wall: () => Date.now(),
+    scheduler,
+    random,
+    publish: code => publish(code),
+    log: (level, message, fields = {}) => app.log[level](fields, message),
+    hooks,
+  })
   let draining = false
   let timer: NodeJS.Timeout | undefined
 
@@ -141,7 +158,8 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
    * the same state that is sent.
    */
   const publish = async (code: string, review?: (snapshot: RoomSnapshot) => void) => {
-    if (registry.occupants(code).length === 0) return
+    // A result being saved is not announced, not even as a board that is already full.
+    if (registry.occupants(code).length === 0 || match.isSaving(code)) return
     const published = await admission.publishable(code, instanceId)
     await hooks?.afterPublishable?.()
     if (published.kind === 'fenced') return evict(code)
@@ -150,7 +168,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     // The residual window (a stall between this check and the emit) is documented in docs/architecture/multiplayer.md.
     if (published.snapshot.status === 'waiting' && clock() >= (registry.deadlineOf(code) ?? 0) - LEASE_SAFETY_MARGIN_MS) return evict(code)
     review?.(published.snapshot)
-    registry.broadcast(published.snapshot, published.version)
+    registry.broadcast(published.snapshot, published.version, match.viewOf(code))
   }
   /** This process lost the room (its lease is gone): publish nothing, drop its sockets so clients reconnect to the owner. */
   const evict = (code: string) => {
@@ -176,6 +194,8 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         if (!registry.vacate(expected.code, expected.seat, expected.generation, socket)) return
         // Only the same match, seat and generation is this membership.
         if (sameMembership(socket.data.membership, expected)) delete socket.data.membership
+        // A match in progress pauses and starts the grace period; anything else just tells the peer.
+        if (await match.onAbsent(expected.code, expected.seat)) return
         if (!registry.hasPeer(expected.code, expected.seat)) return releaseIfEmpty(expected.code)
         await publish(expected.code)
       })
@@ -213,7 +233,8 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
    * not (a notification was lost) is refreshed.
    */
   const heartbeat = async () => {
-    const codes = registry.codes()
+    // A match in progress has no lease to renew; its heartbeat is the instance's.
+    const codes = registry.codes().filter(code => !match.has(code))
     const asked = clock()
     const tokens = new Map(codes.map(code => [code, registry.tokenOf(code)]))
     const held = await admission.renew(instanceId, codes)
@@ -306,7 +327,8 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
           }
         }
         log('room.joined', { matchId: result.snapshot.matchId, seat: result.seat, connectionId, replaced: replaced !== null })
-        await publish(code)
+        // A reconnection resumes the match; otherwise the second live seat starts it. Either publishes.
+        if (!(await match.onPresent(code, result.seat)) && !(await match.maybeStart(code, result.snapshot))) await publish(code)
         return { ok: true, seat: result.seat } as const
       })
     })
@@ -318,7 +340,13 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         if (!sameMembership(socket.data.membership, held)) return { ok: false, error: 'stale-match' } as const
         const snapshot = await admission.snapshot(held.code)
         await hooks?.afterLeaveSnapshot?.()
-        // TODO(phase 5, PR 6): leaving a match in progress forfeits it.
+        // Leaving a match in progress forfeits it at once (the result is saved before this answers).
+        if (await match.leave(held.code, held.seat)) {
+          registry.vacate(held.code, held.seat, held.generation, socket)
+          if (sameMembership(socket.data.membership, held)) delete socket.data.membership
+          return { ok: true } as const
+        }
+        // A match in progress that this process does not hold (it never started it): nothing to forfeit here.
         if (snapshot?.status === 'playing') return { ok: false, error: 'invalid' } as const
         if (held.seat === 1) {
           const released = await admission.releaseSeat({ userId: socket.data.userId, sessionId: socket.data.sessionId, code: held.code, instanceId })
@@ -343,14 +371,19 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
       })
     })
 
-    command(socket, 'card:flip', cardFlipPayloadSchema, flipAckSchema, { ok: false, error: 'invalid' }, async () => {
+    command(socket, 'card:flip', cardFlipPayloadSchema, flipAckSchema, { ok: false, error: 'invalid' }, async ({ matchId, cardIndex }) => {
       const verdict = flips.consume()
       if (!verdict.allowed) {
         limits.rejections.record(CARD_FLIP_LIMIT.name, connectionId)
         return rateLimited(CARD_FLIP_LIMIT, verdict.retryAfterSeconds)
       }
-      // TODO(phase 5, PR 6): apply the flip through the room's versusReducer. No match plays yet, so none is current.
-      return { ok: false, error: 'stale-match' } as const
+      const held = socket.data.membership
+      if (!held || held.matchId !== matchId) return { ok: false, error: 'stale-match' } as const
+      return registry.enqueue(held.code, async () => {
+        // Judged inside the queue: the seat may have been replaced while this waited.
+        if (!sameMembership(socket.data.membership, held)) return { ok: false, error: 'stale-match' } as const
+        return match.flip(held.code, held.seat, cardIndex)
+      })
     })
 
     command(socket, 'rematch:request', rematchRequestPayloadSchema, rematchAckSchema, { ok: false, error: 'invalid' }, async () => {
@@ -371,5 +404,5 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     })
   })
 
-  return { io, instanceId, heartbeat, drain, roomCodes: () => registry.codes(), occupantsOf: (code: string) => registry.occupants(code).map(({ seat }) => ({ seat })), claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
+  return { io, instanceId, heartbeat, drain, absentSeats: (code: string) => match.absentSeats(code), hasGame: (code: string) => match.has(code), roomCodes: () => registry.codes(), occupantsOf: (code: string) => registry.occupants(code).map(({ seat }) => ({ seat })), claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
 }

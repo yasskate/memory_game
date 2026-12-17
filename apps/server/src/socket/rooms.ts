@@ -1,4 +1,15 @@
-import { serializeRoomView, type ClientToServerEvents, type RoomView, type ServerToClientEvents } from '@memory-game/game'
+import {
+  CARD_FACE_IDS,
+  PAIRS_BY_DIFFICULTY,
+  serializeRoomView,
+  toBoardView,
+  type ClientToServerEvents,
+  type ForfeitCause,
+  type RoomDeadlines,
+  type RoomView,
+  type ServerToClientEvents,
+  type VersusState,
+} from '@memory-game/game'
 import type { Socket } from 'socket.io'
 import type { RoomSnapshot } from './admission'
 
@@ -14,6 +25,18 @@ export interface SocketData {
   membership?: { code: string; matchId: string; seat: 0 | 1; generation: number }
 }
 export type RealtimeSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>
+
+/** What the match in progress adds to a view: its state (the board is projected with `toBoardView`), phase and deadlines. */
+export interface GameView {
+  state: VersusState
+  phase: 'playing' | 'resolving' | 'paused' | 'finished'
+  deadlines: RoomDeadlines
+  summary: { durationMs: number; totalMoves: number } | null
+  forfeitCause: ForfeitCause | null
+}
+
+/** The faces both clients can show and the server knows: what a deck can be dealt from. */
+export const commonFaces = (catalogs: readonly (readonly number[])[]) => CARD_FACE_IDS.filter(id => catalogs.every(catalog => catalog.includes(id)))
 
 interface Occupant {
   socket: RealtimeSocket
@@ -73,31 +96,40 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
   }
 
   /** `version` comes from the database (`matches.state_version`), so a rebuilt room never goes backwards. */
-  const viewFor = (snapshot: RoomSnapshot, you: 0 | 1, version: number): RoomView => {
+  const viewFor = (snapshot: RoomSnapshot, you: 0 | 1, version: number, game?: GameView): RoomView => {
     const room = roomOf(snapshot.code)
+    const catalogs = room.seats.flatMap(occupant => (occupant ? [occupant.socket.data.cardFaceIds] : []))
+    const blocked =
+      !game && snapshot.status === 'waiting' && catalogs.length === 2 && commonFaces(catalogs).length < PAIRS_BY_DIFFICULTY[snapshot.difficulty]
+    // A match cancelled while it was being played shows as cancelled whatever the game said.
+    const playing = game && (snapshot.status === 'playing' || snapshot.status === 'finished') ? game : undefined
+    // A finished match whose game the room already forgot: the saved result and scores, with no board (a matched
+    // board cannot be rebuilt without the faces, and a face is never invented).
+    const saved = !playing && snapshot.status === 'finished' ? snapshot.saved : null
+    const winner = snapshot.players.find(player => player.outcome === 'win')
+    const savedResult = saved ? (winner ? ({ kind: 'win', winner: winner.seat, reason: saved.reason } as const) : ({ kind: 'draw' } as const)) : null
     return serializeRoomView({
       matchId: snapshot.matchId,
       code: snapshot.code,
       difficulty: snapshot.difficulty,
-      phase: PHASE[snapshot.status],
+      phase: playing ? playing.phase : PHASE[snapshot.status],
       cancelReason: snapshot.cancelReason,
-      forfeitCause: null,
-      startBlockedReason: null,
-      // TODO(phase 5, PR 6): the projected board once the match plays; waiting rooms have none.
-      board: [],
+      forfeitCause: playing?.forfeitCause ?? saved?.forfeitCause ?? null,
+      startBlockedReason: blocked ? 'catalog-insufficient' : null,
+      board: playing ? toBoardView(playing.state) : [],
       players: snapshot.players.map(player => ({
         seat: player.seat,
         nickname: player.nickname,
         isGuest: player.isGuest,
-        moves: 0,
-        pairs: 0,
+        moves: playing?.state.players[player.seat].moves ?? (saved ? player.moves : 0),
+        pairs: playing?.state.players[player.seat].pairs ?? (saved ? player.pairs : 0),
         connected: room.seats[player.seat] !== null,
       })),
-      turn: 0,
+      turn: playing?.state.turn ?? 0,
       you,
-      result: null,
-      summary: null,
-      deadlines: snapshot.status === 'waiting' ? { waitingEndsAt: snapshot.expiresAt.toISOString() } : {},
+      result: playing?.state.result ?? savedResult,
+      summary: playing?.summary ?? (saved ? { durationMs: saved.durationMs, totalMoves: saved.totalMoves } : null),
+      deadlines: playing ? playing.deadlines : snapshot.status === 'waiting' ? { waitingEndsAt: snapshot.expiresAt.toISOString() } : {},
       rematch: { state: 'none' },
       serverNow: now().toISOString(),
       version,
@@ -105,10 +137,10 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
   }
 
   /** Sends every connected seat its own view. */
-  const broadcast = (snapshot: RoomSnapshot, version: number) => {
+  const broadcast = (snapshot: RoomSnapshot, version: number, game?: GameView) => {
     const room = rooms.get(snapshot.code)
     if (!room) return
-    for (const seat of [0, 1] as const) room.seats[seat]?.socket.emit('room:state', viewFor(snapshot, seat, version))
+    for (const seat of [0, 1] as const) room.seats[seat]?.socket.emit('room:state', viewFor(snapshot, seat, version, game))
   }
 
   const occupants = (code: string) =>
