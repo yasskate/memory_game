@@ -1,4 +1,4 @@
-import { CANCEL_REASONS, LIMITS, type CancelReason, type Difficulty } from '@memory-game/game'
+import { CANCEL_REASONS, LIMITS, ROOM_LEASE_MS, type CancelReason, type Difficulty } from '@memory-game/game'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { touchUserActivity } from '../auth/activity'
 import type { Database } from '../db/client'
@@ -9,11 +9,11 @@ import { authorize, clock, lockMatch, type Tx } from '../matches/repository'
 // `session` row, then the `user` row (touchUserActivity), then `matches`, then `match_players`. `authorize` does
 // the first two, so a join is rejected when the session was revoked after the handshake (ADR-0019).
 //
-// TODO(PR 5b): waiting rooms have no cross-process owner yet. They live in Postgres and each process rebuilds
-// them, so during a deploy overlap two processes can both hold occupants of one waiting match. PR 5b adds the
-// ownership lease (owner and expiry on waiting matches, renewed by the heartbeat). Until it merges the
-// multiplayer switch must stay closed. The ownership must also fence an old owner's pending publications: a
-// process that lost its lease must not emit a state (or bump `state_version`) after the new owner took over.
+// OWNERSHIP of waiting rooms (PR 5b). A waiting match is served by one process at a time: the one in
+// `matches.owner_instance` while `lease_expires_at` is in the future. `admit` acquires or renews the lease under
+// the match row lock; another process may only take it over once it expired or was released (an emptied room, or
+// shutdown). The heartbeat renews it, every publication is fenced on it (`publishable`) and `claimStart` needs it,
+// so a process that lost the lease can neither publish nor start a game, whatever its memory still believes.
 
 type Db = Database['db']
 
@@ -32,13 +32,22 @@ export interface RoomSnapshot {
 
 export type AdmitFailure =
   | { ok: false; error: 'unauthorized' }
+  /** A live lease belongs to another process: the caller answers `moved` and seats nobody. */
+  | { ok: false; error: 'not-owner'; retryAfterSeconds: number }
   | { ok: false; error: 'not-found' | 'expired' | 'cancelled' | 'full' }
   | { ok: false; error: 'quota-exceeded'; limit: { kind: 'active-matches'; max: number } }
-export type Admission = { ok: true; seat: 0 | 1; snapshot: RoomSnapshot } | AdmitFailure
+/** `leaseMs`: what is left of the lease just taken or renewed (0 when the match is not waiting). */
+export type Admission = { ok: true; seat: 0 | 1; snapshot: RoomSnapshot; leaseMs: number } | AdmitFailure
+export type Published = { kind: 'ok'; snapshot: RoomSnapshot; version: number } | { kind: 'fenced' } | { kind: 'missing' }
 export type StartClaim =
   | { ok: true }
-  | { ok: false; error: 'not-waiting' | 'not-ready' }
+  | { ok: false; error: 'not-waiting' | 'not-ready' | 'not-owner' }
   | { ok: false; error: 'quota-exceeded'; limit: { kind: 'active-matches'; max: number } }
+
+/** How long a lease lasts without a heartbeat (`ROOM_LEASE_MS`). */
+const LEASE = sql.raw(`${ROOM_LEASE_MS} * interval '1 millisecond'`)
+/** Milliseconds left on a lease, read from the database clock. */
+const LEASE_LEFT_MS = sql.raw(`(extract(epoch from (lease_expires_at - clock_timestamp())) * 1000)::float8`)
 
 const stateFailure = (status: MatchStatus): AdmitFailure => ({
   ok: false,
@@ -84,6 +93,14 @@ const activeMatchesOf = async (tx: Tx, userId: string, except?: string) => {
 }
 const ACTIVE_QUOTA = { ok: false, error: 'quota-exceeded', limit: { kind: 'active-matches', max: LIMITS.activeMatches } } as const
 
+/** Owner and remaining lease (ms, negative or 0 when over) of a match, under the caller's row lock. */
+const leaseOf = async (tx: Tx, matchId: string) => {
+  const { rows } = await tx.execute<{ owner: string | null; left: number | null }>(
+    sql`select owner_instance as owner, ${LEASE_LEFT_MS} as left from matches where id = ${matchId}`,
+  )
+  return { owner: rows[0]?.owner ?? null, leftMs: Number(rows[0]?.left ?? 0) }
+}
+
 export const createAdmissionRepository = ({ db }: { db: Db }) => {
   /** Read-only view of a match by code (leave and presence refreshes). */
   const snapshot = (code: string) => loadSnapshot(db, eq(matches.code, code))
@@ -92,23 +109,40 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
    * Seats the identity: the creator keeps seat 0, the first other identity reserves seat 1, anyone else is `full`.
    * Asking again from a seat already held is a success. A reservation counts as the identity's one active match.
    */
-  const admit = ({ userId, sessionId, code }: { userId: string; sessionId: string; code: string }): Promise<Admission> =>
+  const admit = ({ userId, sessionId, code, instanceId }: { userId: string; sessionId: string; code: string; instanceId: string }): Promise<Admission> =>
     db.transaction(async (tx: Tx) => {
       if (!(await authorize(tx, userId, sessionId))) return { ok: false, error: 'unauthorized' } as const
       const match = await lockMatch(tx, code)
       if (!match) return { ok: false, error: 'not-found' } as const
       if (match.status === 'expired' || match.status === 'cancelled') return stateFailure(match.status)
 
+      // Another process may hold a live lease: say so before anything is written. The lease itself is taken
+      // only once the admission succeeded, so a failed one commits nothing.
+      if (match.status === 'waiting') {
+        const held = await leaseOf(tx, match.id)
+        if (held.owner !== null && held.owner !== instanceId && held.leftMs > 0) {
+          return { ok: false, error: 'not-owner', retryAfterSeconds: Math.max(1, Math.ceil(held.leftMs / 1000)) } as const
+        }
+      }
+      const acquire = async () => {
+        if (match.status !== 'waiting') return 0
+        const { rows } = await tx.execute<{ ms: number }>(
+          sql`update matches set owner_instance = ${instanceId}, lease_expires_at = clock_timestamp() + ${LEASE}
+              where id = ${match.id} returning ${LEASE_LEFT_MS} as ms`,
+        )
+        return Number(rows[0]?.ms ?? 0)
+      }
+
       let current = (await loadSnapshot(tx, eq(matches.id, match.id)))!
       const mine = current.players.find(player => player.userId === userId)
-      if (mine) return { ok: true, seat: mine.seat, snapshot: current } as const
+      if (mine) return { ok: true, seat: mine.seat, snapshot: current, leaseMs: await acquire() } as const
       if (match.status !== 'waiting' || current.players.some(player => player.seat === 1)) return stateFailure(match.status)
 
       // The user row lock taken by `authorize` serializes this identity's own writes, so the count cannot race.
       if ((await activeMatchesOf(tx, userId)) >= LIMITS.activeMatches) return ACTIVE_QUOTA
       await tx.insert(matchPlayers).values({ matchId: match.id, seat: 1, userId })
       current = (await loadSnapshot(tx, eq(matches.id, match.id)))!
-      return { ok: true, seat: 1, snapshot: current } as const
+      return { ok: true, seat: 1, snapshot: current, leaseMs: await acquire() } as const
     })
 
   /**
@@ -124,7 +158,11 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       const ids = peek.flatMap(row => (row.userId ? [row.userId] : [])).sort()
       for (const id of ids) if (!(await touchUserActivity(tx, id))) return { ok: false, error: 'not-ready' } as const
 
-      const [match] = await tx.select({ status: matches.status, expiresAt: matches.expiresAt }).from(matches).where(eq(matches.id, matchId)).for('update')
+      const [match] = await tx
+        .select({ status: matches.status, expiresAt: matches.expiresAt, owner: matches.ownerInstance, lease: matches.leaseExpiresAt })
+        .from(matches)
+        .where(eq(matches.id, matchId))
+        .for('update')
       if (!match || match.status !== 'waiting' || !match.expiresAt || match.expiresAt <= (await clock(tx))) {
         return { ok: false, error: 'not-waiting' } as const
       }
@@ -132,9 +170,11 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       if (seated.length !== 2 || seated.some(row => row.userId === null) || seated.some(row => !ids.includes(row.userId!))) {
         return { ok: false, error: 'not-ready' } as const
       }
+      // Only the process serving the room may start it, and only while its lease is alive.
+      if (match.owner !== instanceId || !match.lease || match.lease <= (await clock(tx))) return { ok: false, error: 'not-owner' } as const
       // Both identities are locked, so neither can gain an active match while this one is counted.
       for (const id of ids) if ((await activeMatchesOf(tx, id, matchId)) >= LIMITS.activeMatches) return ACTIVE_QUOTA
-      await tx.update(matches).set({ status: 'playing', ownerInstance: instanceId, startedAt: await clock(tx) }).where(eq(matches.id, matchId))
+      await tx.update(matches).set({ status: 'playing', ownerInstance: instanceId, leaseExpiresAt: null, startedAt: await clock(tx) }).where(eq(matches.id, matchId))
       return { ok: true } as const
     })
 
@@ -144,22 +184,71 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
    * version describes: a snapshot built early can never carry a higher version than a newer one. Clients discard
    * lower versions, so a late emission of an older state is harmless.
    */
-  const publishable = (code: string): Promise<{ snapshot: RoomSnapshot; version: number } | undefined> =>
+  const publishable = (code: string, instanceId: string): Promise<Published> =>
     db.transaction(async (tx: Tx) => {
+      // Fenced on ownership in the same statement as the bump: a process that lost the lease changes nothing.
       const [row] = await tx
         .update(matches)
         .set({ stateVersion: sql`${matches.stateVersion} + 1` })
-        .where(and(eq(matches.code, code), eq(matches.mode, 'versus')))
+        .where(
+          and(
+            eq(matches.code, code),
+            eq(matches.mode, 'versus'),
+            sql`((${matches.ownerInstance} = ${instanceId} and (${matches.status} <> 'waiting' or ${matches.leaseExpiresAt} > clock_timestamp()))
+                 or (${matches.ownerInstance} is null and ${matches.status} <> 'waiting'))`,
+          ),
+        )
         .returning({ id: matches.id, version: matches.stateVersion })
-      if (!row) return undefined
+      if (!row) {
+        const [exists] = await tx.select({ id: matches.id }).from(matches).where(eq(matches.code, code))
+        return exists ? { kind: 'fenced' } : { kind: 'missing' }
+      }
       const snapshot = await loadSnapshot(tx, eq(matches.id, row.id))
-      return snapshot && { snapshot, version: row.version }
+      return snapshot ? { kind: 'ok', snapshot, version: row.version } : { kind: 'missing' }
     })
 
-  return { snapshot, admit, claimStart, publishable }
+  /** Renews the leases of the rooms this process serves and its heartbeat. Returns code -> ms left, for those still held. */
+  const renew = async (instanceId: string, codes: string[]): Promise<Map<string, number>> => {
+    await db.update(serverInstances).set({ heartbeatAt: sql`clock_timestamp()` }).where(eq(serverInstances.id, instanceId))
+    if (codes.length === 0) return new Map()
+    const { rows } = await db.execute<{ code: string; ms: number }>(
+      sql`update matches set lease_expires_at = clock_timestamp() + ${LEASE}
+          where owner_instance = ${instanceId} and status = 'waiting' and code in (${sql.join(codes.map(code => sql`${code}`), sql`, `)})
+          returning code, ${LEASE_LEFT_MS} as ms`,
+    )
+    return new Map(rows.map(row => [row.code, Number(row.ms)]))
+  }
+
+  /**
+   * A socket's own leave of the challenger seat: like the HTTP release, but only while THIS process holds the
+   * lease, checked under the match lock. A stale socket of a process that lost the room cannot free a seat the
+   * new owner is serving.
+   */
+  const releaseSeat = ({ userId, sessionId, code, instanceId }: { userId: string; sessionId: string; code: string; instanceId: string }) =>
+    db.transaction(async (tx: Tx) => {
+      if (!(await authorize(tx, userId, sessionId))) return { ok: false, error: 'unauthorized' } as const
+      const match = await lockMatch(tx, code)
+      if (!match) return { ok: true } as const
+      const held = await leaseOf(tx, match.id)
+      if (match.status === 'waiting' && (held.owner !== instanceId || held.leftMs <= 0)) return { ok: false, error: 'not-owner' } as const
+      if (match.status === 'waiting') {
+        await tx.delete(matchPlayers).where(and(eq(matchPlayers.matchId, match.id), eq(matchPlayers.userId, userId), eq(matchPlayers.seat, 1)))
+      }
+      return { ok: true } as const
+    })
+
+  /** Gives the lease back (an emptied room, or shutdown with `code` omitted) so another process can serve it at once. */
+  const releaseLease = async (instanceId: string, code?: string) => {
+    await db.execute(
+      sql`update matches set owner_instance = null, lease_expires_at = null
+          where owner_instance = ${instanceId} and status = 'waiting' ${code === undefined ? sql`` : sql`and code = ${code}`}`,
+    )
+  }
+
+  return { snapshot, admit, claimStart, publishable, renew, releaseSeat, releaseLease }
 }
 
 export type AdmissionRepository = ReturnType<typeof createAdmissionRepository>
 
-/** Registers this process so `matches.owner_instance` can reference it. The heartbeat that keeps it alive is PR 6. */
+/** Registers this process so `matches.owner_instance` can reference it. The heartbeat keeps it alive (`renew`). */
 export const registerInstance = (db: Db, instanceId: string) => db.insert(serverInstances).values({ id: instanceId }).onConflictDoNothing()
