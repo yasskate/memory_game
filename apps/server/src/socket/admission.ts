@@ -214,7 +214,10 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
           and(
             eq(matches.code, code),
             eq(matches.mode, 'versus'),
-            sql`((${matches.ownerInstance} = ${instanceId} and (${matches.status} <> 'waiting' or ${matches.leaseExpiresAt} > clock_timestamp()))
+            // A finished, cancelled or expired match has nothing left to protect: any process may show it. Waiting and
+            // playing matches stay fenced on their owner (and, waiting, on a live lease).
+            sql`(${matches.status} in ('finished', 'cancelled', 'expired')
+                 or (${matches.ownerInstance} = ${instanceId} and (${matches.status} <> 'waiting' or ${matches.leaseExpiresAt} > clock_timestamp()))
                  or (${matches.ownerInstance} is null and ${matches.status} <> 'waiting'))`,
           ),
         )
@@ -270,6 +273,12 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       return { ok: true } as const
     })
 
+  /** True when the match is in progress and this process owns it: the start that was committed was ours. */
+  const startedBy = async (matchId: string, instanceId: string) => {
+    const [row] = await db.select({ status: matches.status, owner: matches.ownerInstance }).from(matches).where(eq(matches.id, matchId))
+    return row?.status === 'playing' && row.owner === instanceId
+  }
+
   /** The saved duration of a finished match, or null if it is not finished (used to reconcile after lost answers). */
   const committedResult = async (matchId: string) => {
     const [row] = await db.select({ status: matches.status, durationMs: matches.durationMs }).from(matches).where(eq(matches.id, matchId))
@@ -323,7 +332,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     )
   }
 
-  return { snapshot, admit, claimStart, publishable, renew, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult }
+  return { snapshot, admit, claimStart, publishable, renew, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy }
 }
 
 export type AdmissionRepository = ReturnType<typeof createAdmissionRepository>

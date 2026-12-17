@@ -11,6 +11,7 @@ import {
   totalMoves,
   versusReducer,
   type FlipAck,
+  type GameCard,
   type ForfeitCause,
   type Seat,
   type VersusState,
@@ -61,6 +62,10 @@ export interface MatchHooks {
   beforeClaim?: () => Promise<void>
   /** Before each attempt to publish a saved result. May throw to simulate a publication failure. */
   beforeAnnounce?: (attempt: number) => Promise<void>
+  /** After the start commit, before its answer is used. May throw to simulate a lost answer. */
+  afterStartCommit?: () => Promise<void>
+  /** Before each attempt to publish the state after a change (flip, presence, timer). May throw. */
+  beforeStatePublish?: (attempt: number) => Promise<void>
   /** Before each attempt to cancel a match in the database. May throw to simulate a failure. */
   beforeCancel?: (attempt: number) => Promise<void>
   /** Before each attempt to save the result. May throw to simulate a failure. */
@@ -118,7 +123,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     clearTimer(game, 'forfeit')
     if (finished(game) || game.saving || paused(game)) return
     after(code, game, 'warn', game.idleSince + INACTIVITY_WARNING_MS - clock(), async () => {
-      if (!paused(game) && !finished(game)) await publish(code)
+      if (!paused(game) && !finished(game)) await settle(code, game)
     })
     after(code, game, 'forfeit', game.idleSince + INACTIVITY_FORFEIT_MS - clock(), async () => {
       if (paused(game) || finished(game) || game.saving || clock() < game.idleSince + INACTIVITY_FORFEIT_MS) return
@@ -174,27 +179,45 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
   }
 
   /**
-   * The result is saved: publish the final state, then tell both players (never before). If the publication fails
-   * the committed result is kept and the publication retried through the room's queue with growing waits; the
-   * `match:finished` notice and the retention timer happen once, after the publication succeeded.
+   * The one way a state goes out after a change was applied in memory. A failed publication never undoes or
+   * hides the change: it is retried through the room's queue with growing waits (always sending the latest state)
+   * until it succeeds or the match is gone, and `then` runs once, after the publication that succeeded.
    */
-  const announce = async (code: string, game: Game, durationMs: number, attempt = 0): Promise<void> => {
-    game.saving = false
-    game.summary = { durationMs, totalMoves: totalMoves(game.state) }
+  const publishState = async (
+    code: string,
+    game: Game,
+    hook?: (attempt: number) => Promise<void>,
+    then?: () => void | Promise<void>,
+    attempt = 0,
+  ): Promise<void> => {
     try {
-      await hooks?.beforeAnnounce?.(attempt)
+      await hook?.(attempt)
       await publish(code)
     } catch (error) {
-      log('error', 'match result not published', { err: sanitizeError(error), matchId: game.matchId, attempt })
+      log('error', 'match state not published', { err: sanitizeError(error), matchId: game.matchId, attempt })
       scheduler.setTimeout(
-        () => void registry.enqueue(code, async () => (isCurrent(code, game) ? announce(code, game, durationMs, attempt + 1) : undefined)).catch(() => undefined),
+        () => void registry.enqueue(code, async () => (isCurrent(code, game) ? publishState(code, game, hook, then, attempt + 1) : undefined)).catch(() => undefined),
         Math.min(30_000, 1_000 * 2 ** attempt),
       )
       return
     }
-    const payload = matchFinishedSchema.parse({ matchId: game.matchId, result: game.state.result, totalMoves: game.summary.totalMoves, durationMs })
-    for (const occupant of registry.occupants(code)) occupant.socket.emit('match:finished', payload)
-    after(code, game, 'retention', FINISHED_ROOM_RETENTION_MS, async () => void games.delete(code))
+    await then?.()
+  }
+  const settle = (code: string, game: Game) => publishState(code, game, hooks?.beforeStatePublish)
+
+  /**
+   * The result is saved: publish the final state, then tell both players (never before). If the publication fails
+   * the committed result is kept and the publication retried through the room's queue with growing waits; the
+   * `match:finished` notice and the retention timer happen once, after the publication succeeded.
+   */
+  const announce = async (code: string, game: Game, durationMs: number) => {
+    game.saving = false
+    game.summary = { durationMs, totalMoves: totalMoves(game.state) }
+    await publishState(code, game, hooks?.beforeAnnounce, () => {
+      const payload = matchFinishedSchema.parse({ matchId: game.matchId, result: game.state.result, totalMoves: game.summary!.totalMoves, durationMs })
+      for (const occupant of registry.occupants(code)) occupant.socket.emit('match:finished', payload)
+      after(code, game, 'retention', FINISHED_ROOM_RETENTION_MS, async () => void games.delete(code))
+    })
   }
 
   /**
@@ -263,11 +286,43 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     const firstTurn: Seat = random() < 0.5 ? 0 : 1
     await hooks?.beforeClaim?.()
     const bothLive = () => ([0, 1] as const).every(seat => registry.occupants(code).some(occupant => occupant.seat === seat && occupant.socket.connected))
-    const claim = await admission.claimStart(snapshot.matchId, instanceId, bothLive)
-    if (!claim.ok) {
-      log('info', 'match.start-refused', { matchId: snapshot.matchId, reason: claim.error })
+    try {
+      const claim = await admission.claimStart(snapshot.matchId, instanceId, bothLive)
+      await hooks?.afterStartCommit?.()
+      if (!claim.ok) {
+        log('info', 'match.start-refused', { matchId: snapshot.matchId, reason: claim.error })
+        return false
+      }
+    } catch (error) {
+      // The answer may have been lost after the commit: the database says whether this process started the match.
+      log('error', 'match start answer lost', { err: sanitizeError(error), matchId: snapshot.matchId })
+      return confirmStart(code, snapshot, deck, firstTurn, 0)
+    }
+    await begin(code, snapshot, deck, firstTurn)
+    return true
+  }
+
+  /**
+   * A start whose answer was lost: if the match is `playing` and this process owns it, the start was ours, so the
+   * game is created from the deck and first turn still in memory (otherwise nothing would ever end the match).
+   * If the database cannot be asked, the question is retried through the room's queue with growing waits.
+   */
+  const confirmStart = async (code: string, snapshot: RoomSnapshot, deck: GameCard[], firstTurn: Seat, attempt: number): Promise<boolean> => {
+    try {
+      if (!(await admission.startedBy(snapshot.matchId, instanceId))) return false
+      if (!games.has(code)) await begin(code, snapshot, deck, firstTurn)
+      return true
+    } catch (error) {
+      log('error', 'match start not confirmed', { err: sanitizeError(error), matchId: snapshot.matchId, attempt })
+      scheduler.setTimeout(
+        () => void registry.enqueue(code, async () => void (games.has(code) ? undefined : await confirmStart(code, snapshot, deck, firstTurn, attempt + 1))).catch(() => undefined),
+        Math.min(30_000, 1_000 * 2 ** attempt),
+      )
       return false
     }
+  }
+
+  const begin = async (code: string, snapshot: RoomSnapshot, deck: GameCard[], firstTurn: Seat) => {
     // A disconnect after start: one that happened in the last moments between the claim's check and its commit
     // still starts the match, but already paused with the grace running, never playable.
     const at = clock()
@@ -289,8 +344,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     if (liveSeats.length < 2) rearmGrace(code, game)
     else armIdle(code, game)
     log('info', 'match.started', { matchId: snapshot.matchId })
-    await publish(code)
-    return true
+    await settle(code, game)
   }
 
   const flip = async (code: string, seat: Seat, cardIndex: number): Promise<FlipAck> => {
@@ -312,13 +366,13 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
         // resume adds the whole pause to `idleSince`).
         game.idleSince = game.pausedAt ?? clock()
         armIdle(code, game)
-        await publish(code)
+        await settle(code, game)
       })
     }
     if (finished(game)) await finish(code, game)
     else {
       armIdle(code, game)
-      await publish(code)
+      await settle(code, game)
     }
     return { ok: true }
   }
@@ -334,7 +388,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       clearTimer(game, 'forfeit')
     }
     rearmGrace(code, game)
-    await publish(code)
+    await settle(code, game)
     return true
   }
 
@@ -351,7 +405,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       armIdle(code, game)
     }
     rearmGrace(code, game)
-    await publish(code)
+    await settle(code, game)
     return true
   }
 

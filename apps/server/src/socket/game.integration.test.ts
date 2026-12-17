@@ -523,4 +523,40 @@ describe('the result', () => {
     const back = await ctx.reconnect(ctx.deal.first)
     expect(view(back)).toMatchObject({ phase: 'finished', forfeitCause: 'leave', result: { kind: 'win', winner: ctx.deal.first, reason: 'forfeit' } })
   })
+
+  it('a start whose commit answer was lost still becomes a playable, finishable match', async () => {
+    let calls = 0
+    const ctx = await setup({ hooks: { afterStartCommit: async () => { if (calls++ === 0) throw new Error('answer lost after the start commit') } } })
+    expect((await matchRow(ctx.matchId)).status).toBe('playing')
+    const winner = ctx.deal.first
+    for (const pair of ctx.deal.pairs) await ctx.takePair(winner, pair)
+    await until('finished', () => ctx.clients.every(c => view(c).phase === 'finished'))
+    expect(await matchRow(ctx.matchId)).toMatchObject({ status: 'finished', end_reason: 'completed' })
+  })
+
+  it('a finished match can be recovered through another process', async () => {
+    const ctx = await setup()
+    const winner = ctx.deal.first
+    for (const pair of ctx.deal.pairs) await ctx.takePair(winner, pair)
+    await until('finished', () => ctx.clients.every(c => view(c).phase === 'finished'))
+    // A new process (a deploy, a restart) serves the player who comes back: not the owner, and nothing to fence.
+    const other = await startServer(database, { autostart: true })
+    servers.push(other)
+    const back = await connect(other, ctx.guests[winner]!)
+    expect(await ctx.join(back)).toMatchObject({ ok: true, seat: winner })
+    await until('the saved result', () => view(back)?.phase === 'finished')
+    expect(view(back)).toMatchObject({ result: { kind: 'win', winner, reason: 'completed' }, summary: { totalMoves: 8 } })
+    expect(back.socket.connected).toBe(true)
+  })
+
+  it('a transient publish failure after an accepted flip is acknowledged and the state arrives by retry', async () => {
+    let armed = false
+    const ctx = await setup({ hooks: { beforeStatePublish: async attempt => { if (armed && attempt === 0) { armed = false; throw new Error('database blip') } } } })
+    armed = true
+    const card = ctx.deal.pairs[0]![0]!
+    expect(await ctx.flip(ctx.deal.first, card)).toEqual({ ok: true })
+    expect(view(ctx.clients[ctx.deal.first]).board[card]!.state).toBe('down') // not published yet
+    await until('the card shows up', () => { ctx.clock.advance(1_000); return view(ctx.clients[ctx.deal.first]).board[card]!.state === 'up' })
+    expect(view(ctx.clients[idle(ctx)]).board[card]!.state).toBe('up')
+  })
 })
