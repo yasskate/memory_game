@@ -341,16 +341,27 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     return new Set(rows.map(row => row.id))
   }
 
-  /** Renews the leases of the rooms this process serves and its heartbeat. Returns code -> ms left, for those still held. */
-  const renew = async (instanceId: string, codes: string[]): Promise<Map<string, number>> => {
+  /** This instance's heartbeat, in its own short statement: nothing about a room can delay or undo it. */
+  const beat = async (instanceId: string) => {
     await db.update(serverInstances).set({ heartbeatAt: sql`clock_timestamp()` }).where(eq(serverInstances.id, instanceId))
+  }
+
+  /**
+   * Renews the leases of the waiting rooms this process serves. Returns code -> ms left, for those still held. It is
+   * bounded: a room whose row is locked makes the whole renewal give up after `lockTimeoutMs` (an error), and the
+   * lease simply is not extended, so the fencing of ADR-0021 stops that room's publications when it runs out.
+   */
+  const renewLeases = async (instanceId: string, codes: string[], lockTimeoutMs = 2_000): Promise<Map<string, number>> => {
     if (codes.length === 0) return new Map()
-    const { rows } = await db.execute<{ code: string; ms: number }>(
-      sql`update matches set lease_expires_at = clock_timestamp() + ${LEASE}
-          where owner_instance = ${instanceId} and status = 'waiting' and code in (${sql.join(codes.map(code => sql`${code}`), sql`, `)})
-          returning code, ${LEASE_LEFT_MS} as ms`,
-    )
-    return new Map(rows.map(row => [row.code, Number(row.ms)]))
+    return db.transaction(async (tx: Tx) => {
+      await tx.execute(sql.raw(`set local lock_timeout = '${Math.max(1, Math.round(lockTimeoutMs))}ms'`))
+      const { rows } = await tx.execute<{ code: string; ms: number }>(
+        sql`update matches set lease_expires_at = clock_timestamp() + ${LEASE}
+            where owner_instance = ${instanceId} and status = 'waiting' and code in (${sql.join(codes.map(code => sql`${code}`), sql`, `)})
+            returning code, ${LEASE_LEFT_MS} as ms`,
+      )
+      return new Map(rows.map(row => [row.code, Number(row.ms)]))
+    })
   }
 
   /**
@@ -379,7 +390,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     )
   }
 
-  return { snapshot, admit, claimStart, publishable, renew, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy, sweepOwnerLost, liveSessions }
+  return { snapshot, admit, claimStart, publishable, beat, renewLeases, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy, sweepOwnerLost, liveSessions }
 }
 
 export type AdmissionRepository = ReturnType<typeof createAdmissionRepository>

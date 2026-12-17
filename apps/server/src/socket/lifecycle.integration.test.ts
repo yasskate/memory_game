@@ -31,7 +31,7 @@ interface Guest { id: string; cookie: string }
 type Client = { socket: TestSocket; rec: ReturnType<typeof recorder> }
 type View = { phase: string; cancelReason: string | null }
 
-const boot = async (options: { hooks?: RealtimeHooks; heartbeatMs?: number } = {}) => {
+const boot = async (options: { hooks?: RealtimeHooks; heartbeatMs?: number; leaseLockTimeoutMs?: number } = {}) => {
   const clock = createManualClock()
   const server = await startServer(database, { autostart: true, clock: clock.now, scheduler: clock.scheduler, random: seededRandom(3), ...options })
   servers.push(server)
@@ -440,5 +440,36 @@ describe('shutdown bound', () => {
     let done = false
     void server.realtime.drain().then(() => void (done = true))
     await until('drained within the bound', () => { clock.advance(1_000); return done })
+  })
+})
+
+describe('the heartbeat and the lease renewal', () => {
+  it('a waiting room whose row is locked never stops the heartbeat of a process with a match in progress', async () => {
+    const { server: a } = await boot({ leaseLockTimeoutMs: 200 })
+    const { server: b } = await boot()
+    const { matchId } = await challenge(a, ['Ana', 'Beto'])
+    const waiting = await challenge(a, ['Cris', 'Dani'], false) // a waiting room, with its lease
+    await age(a.instanceId)
+    const holder = await lockHolder(database, 'select 1 from matches where id = $1 for update', [waiting.matchId])
+    try {
+      // The renewal of the locked room gives up after its short bound; the beat has landed and the call returns.
+      await Promise.race([a.realtime.heartbeat(), new Promise((_, reject) => setTimeout(() => reject(new Error('the heartbeat is stuck behind the locked room')), 3_000))])
+      expect(Date.now() - (await heartbeatOf(a.instanceId))).toBeLessThan(30_000)
+      expect(await b.realtime.sweep()).toBe(0)
+      expect((await matchRow(matchId)).status).toBe('playing')
+    } finally {
+      await holder.release()
+    }
+  })
+})
+
+describe('the sweep at boot', () => {
+  it('a process that starts with nobody connected still cancels the match of an owner that is already dead', async () => {
+    const { server: a } = await boot()
+    const { matchId } = await challenge(a, ['Ana', 'Beto'])
+    await age(a.instanceId, '5 minutes')
+    await boot({ heartbeatMs: 20_000 }) // no sockets, no rooms: only the boot sweep can see it
+    await until('cancelled at boot', async () => (await matchRow(matchId)).status === 'cancelled')
+    expect(await matchRow(matchId)).toMatchObject({ cancel_reason: 'owner-lost' })
   })
 })

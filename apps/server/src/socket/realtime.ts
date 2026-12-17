@@ -78,6 +78,8 @@ export interface RealtimeOptions {
   instanceId: string
   /** Connections for the cross-process notifier (LISTEN/NOTIFY). Omitted: only this process hears HTTP changes. */
   pool?: Pick<pg.Pool, 'connect' | 'query'>
+  /** How long a lease renewal waits for a locked room before giving up (the heartbeat does not wait for it). */
+  leaseLockTimeoutMs?: number
   /** Renew leases and heartbeat on a timer. Tests turn it off and call `heartbeat()` themselves. */
   heartbeat?: boolean
   heartbeatMs?: number
@@ -98,7 +100,7 @@ export interface RealtimeOptions {
   now?: () => number
 }
 
-export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, pool, heartbeat: heartbeatOn = true, heartbeatMs = INSTANCE_HEARTBEAT_MS, clock = () => performance.now(), scheduler = realScheduler, random = Math.random, hooks: requestedHooks, now = Date.now }: RealtimeOptions) => {
+export const attachRealtime = async (app: FastifyInstance, { identity, limits, webOrigin, versusEnabled, instanceId, roomEvents, pool, heartbeat: heartbeatOn = true, heartbeatMs = INSTANCE_HEARTBEAT_MS, leaseLockTimeoutMs = 2_000, clock = () => performance.now(), scheduler = realScheduler, random = Math.random, hooks: requestedHooks, now = Date.now }: RealtimeOptions) => {
   const hooks = process.env.NODE_ENV === 'test' ? requestedHooks : undefined
   const log = (message: string, fields: Record<string, unknown> = {}) => app.log.info(fields, message)
   const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(app.server, {
@@ -248,11 +250,22 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     const codes = registry.codes().filter(code => !match.has(code))
     const asked = clock()
     const tokens = new Map(codes.map(code => [code, registry.tokenOf(code)]))
-    const held = await admission.renew(instanceId, codes)
+    // The beat first, in its own statement: a room that cannot be renewed must never keep the process from beating.
+    await admission.beat(instanceId)
+    let held = new Map<string, number>()
+    let renewed = true
+    try {
+      held = await admission.renewLeases(instanceId, codes, leaseLockTimeoutMs)
+    } catch (error) {
+      // A locked room (or the database) made the renewal give up: the leases are not extended, so the rooms are
+      // fenced by their own expiry; the beat above already landed.
+      renewed = false
+      log('lease.renewal-failed', { err: String(sanitizeError(error)) })
+    }
     await hooks?.afterRenew?.()
     // The sweep may have cancelled a match this process still plays (its beat was late): learn it, tell the players.
     void match.reconcileOwned()
-    for (const code of codes) {
+    for (const code of renewed ? codes : []) {
       const leftMs = held.get(code)
       if (leftMs === undefined) {
         // Not renewed: either another process took the room (the publication below is fenced and evicts) or the match
@@ -305,6 +318,8 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     })
   }
   if (versusEnabled && heartbeatOn) {
+    // One sweep at boot whatever the activity (a single query does not keep staging awake), then the idle-aware minutes.
+    void sweep().catch(failed('owner-lost sweep failed'))
     every(heartbeatMs, 'heartbeat failed', heartbeat)
     every(SWEEP_MS, 'owner-lost sweep failed', sweepTick)
     every(SESSION_REVALIDATION_MS, 'session revalidation failed', revalidateSessions)
