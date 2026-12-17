@@ -119,25 +119,56 @@ describe('starting', () => {
     }
   })
 
-  it('a player lost while the claim is in flight never leaves a playable start', async () => {
+  it('a player lost while the claim is in flight never starts the match: it stays waiting until they are back', async () => {
     let release: () => void = () => undefined
     let reached: () => void = () => undefined
     const atClaim = new Promise<void>(resolve => (reached = resolve))
-    const ctx = await setup({ startGame: false, hooks: { beforeClaim: () => new Promise<void>(resolve => { reached(); release = resolve }) } })
+    let held = true
+    const ctx = await setup({ startGame: false, hooks: { beforeClaim: () => (held ? new Promise<void>(resolve => { reached(); release = resolve }) : Promise.resolve()) } })
     await ctx.join(ctx.clients[0])
     const joining = ctx.join(ctx.clients[1]).catch(() => undefined) // its own ack is lost with its connection
     await atClaim
-    // A flip queues behind the start; the other player's connection then goes away before the start finishes.
-    const flipping = ctx.flip(0, 0)
-    await ctx.clients[0].socket.emitWithAck('room:leave', { matchId: randomUUID() }) // the flip has been received
     const id = ctx.clients[1].socket.id!
     ctx.clients[1].socket.close()
     await until('the server saw the player leave', () => !ctx.server.realtime.io.sockets.sockets.has(id))
+    held = false
     release()
     await joining
-    expect(await flipping).toEqual({ ok: false, error: 'paused' })
-    expect(ctx.server.realtime.absentSeats(ctx.code)).toEqual([1])
-    expect(view(ctx.clients[0]).phase).toBe('paused')
+    // Nothing started: no playing row, no game, no grace that could forfeit anybody.
+    expect((await matchRow(ctx.matchId)).status).toBe('waiting')
+    expect(await ctx.flip(0, 0)).toEqual({ ok: false, error: 'invalid' })
+    expect(ctx.server.realtime.hasGame(ctx.code)).toBe(false)
+    ctx.clock.advance(5 * 60_000)
+    expect(await ctx.flip(0, 0)).toEqual({ ok: false, error: 'invalid' })
+    expect((await matchRow(ctx.matchId)).status).toBe('waiting')
+    // When the player comes back, the match starts normally.
+    await ctx.reconnect(1)
+    await until('started', () => view(ctx.clients[0]).phase === 'playing')
+    expect((await matchRow(ctx.matchId)).status).toBe('playing')
+  })
+
+  it('a disconnect while the claim waits on the database also leaves the match waiting', async () => {
+    let claims = 0
+    const ctx = await setup({ startGame: false, hooks: { beforeClaim: async () => void claims++ } })
+    await ctx.join(ctx.clients[0])
+    // Admission goes through; only the claim reads the players with a lock, so that is where it waits.
+    const holder = await lockHolder(database, 'select 1 from match_players where match_id = $1 for update', [ctx.matchId])
+    try {
+      const joining = ctx.join(ctx.clients[1]).catch(() => undefined)
+      await holder.blockedByHolder() // the claim is waiting inside its transaction
+      const id = ctx.clients[1].socket.id!
+      ctx.clients[1].socket.close()
+      await until('the server saw the player leave', () => !ctx.server.realtime.io.sockets.sockets.has(id))
+      await holder.release()
+      await joining
+    } finally {
+      await holder.release()
+    }
+    // The ack of the lost player is gone with its connection, so the room queue is the barrier: this flip runs after the start attempt.
+    expect(await ctx.flip(0, 0)).toEqual({ ok: false, error: 'invalid' })
+    expect(claims).toBe(1) // the claim did run, and was refused
+    expect((await matchRow(ctx.matchId)).status).toBe('waiting')
+    expect(ctx.server.realtime.hasGame(ctx.code)).toBe(false)
   })
 
   it('does not start when the common catalog is too small, and says why', async () => {
@@ -440,5 +471,56 @@ describe('the result', () => {
       expect(view(client).phase).toBe('finished')
       expect(view(client).cancelReason).toBeNull()
     }
+  })
+
+  it('a publish that fails after the result is saved is retried, and the result is announced once', async () => {
+    let attempts = 0
+    const ctx = await setup({ hooks: { beforeAnnounce: async () => { if (attempts++ === 0) throw new Error('database down while publishing') } } })
+    const { winner, last } = await playToLastFlip(ctx)
+    expect(await ctx.flip(winner, last[1]!)).toEqual({ ok: true })
+    expect((await matchRow(ctx.matchId)).status).toBe('finished') // saved
+    for (const client of ctx.clients) expect(client.rec.named('match:finished')).toEqual([])
+    await until('announced by the retry', () => { ctx.clock.advance(1_000); return ctx.clients.every(client => client.rec.named('match:finished').length === 1) })
+    for (const client of ctx.clients) expect(view(client).phase).toBe('finished')
+    ctx.clock.advance(60_000)
+    for (const client of ctx.clients) expect(client.rec.named('match:finished')).toHaveLength(1)
+  })
+
+  it('the same holds when the reconciliation after lost answers is what announces', async () => {
+    let attempts = 0
+    const ctx = await setup({
+      hooks: { afterResultCommitted: async () => { throw new Error('lost') }, beforeAnnounce: async () => { if (attempts++ === 0) throw new Error('publish failed') } },
+    })
+    const { winner, last } = await playToLastFlip(ctx)
+    const finalFlip = ctx.flip(winner, last[1]!)
+    await until('announced', () => { ctx.clock.advance(5_000); return ctx.clients.every(client => client.rec.named('match:finished').length === 1) })
+    await finalFlip
+    expect((await matchRow(ctx.matchId)).status).toBe('finished')
+  })
+
+  it('a finished match keeps its result for a player who comes back after the room was forgotten', async () => {
+    const ctx = await setup()
+    const winner = ctx.deal.first
+    for (const pair of ctx.deal.pairs) await ctx.takePair(winner, pair)
+    await until('finished', () => ctx.clients.every(c => view(c).phase === 'finished'))
+    ctx.clients[0].socket.close()
+    ctx.clients[1].socket.close()
+    ctx.clock.advance(5 * 60_000 + 1)
+    await until('forgotten', () => !ctx.server.realtime.hasGame(ctx.code))
+    const back = await ctx.reconnect(idle(ctx))
+    const state = view(back)
+    expect(state).toMatchObject({ phase: 'finished', result: { kind: 'win', winner, reason: 'completed' }, forfeitCause: null, summary: { durationMs: 0, totalMoves: 8 } })
+    expect(state.players.map(p => [p.moves, p.pairs])).toEqual(winner === 0 ? [[8, 8], [0, 0]] : [[0, 0], [8, 8]])
+  })
+
+  it('after the room was forgotten a forfeit still shows who won and why', async () => {
+    const ctx = await setup()
+    const leaver = idle(ctx)
+    expect(await ctx.clients[leaver].socket.emitWithAck('room:leave', { matchId: ctx.matchId })).toEqual({ ok: true })
+    ctx.clients[ctx.deal.first].socket.close()
+    ctx.clock.advance(5 * 60_000 + 1)
+    await until('forgotten', () => !ctx.server.realtime.hasGame(ctx.code))
+    const back = await ctx.reconnect(ctx.deal.first)
+    expect(view(back)).toMatchObject({ phase: 'finished', forfeitCause: 'leave', result: { kind: 'win', winner: ctx.deal.first, reason: 'forfeit' } })
   })
 })

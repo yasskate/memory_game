@@ -27,7 +27,9 @@ export interface RoomSnapshot {
   status: MatchStatus
   expiresAt: Date
   cancelReason: CancelReason | null
-  players: { seat: 0 | 1; userId: string | null; nickname: string; isGuest: boolean }[]
+  /** Saved result of a finished match: what a view needs once the room forgot the game. */
+  saved: { reason: 'completed' | 'forfeit'; forfeitCause: ForfeitCause | null; totalMoves: number; durationMs: number } | null
+  players: { seat: 0 | 1; userId: string | null; nickname: string; isGuest: boolean; moves: number; pairs: number; outcome: 'win' | 'loss' | 'draw' | null }[]
 }
 
 export type AdmitFailure =
@@ -56,12 +58,12 @@ const stateFailure = (status: MatchStatus): AdmitFailure => ({
 
 const loadSnapshot = async (executor: Pick<Db, 'select'>, where: ReturnType<typeof eq>): Promise<RoomSnapshot | undefined> => {
   const [match] = await executor
-    .select({ id: matches.id, code: matches.code, difficulty: matches.difficulty, status: matches.status, expiresAt: matches.expiresAt, cancelReason: matches.cancelReason })
+    .select({ id: matches.id, code: matches.code, difficulty: matches.difficulty, status: matches.status, expiresAt: matches.expiresAt, cancelReason: matches.cancelReason, endReason: matches.endReason, forfeitCause: matches.forfeitCause, totalMoves: matches.totalMoves, durationMs: matches.durationMs })
     .from(matches)
     .where(and(where, eq(matches.mode, 'versus')))
   if (!match?.code || !match.expiresAt) return undefined
   const players = await executor
-    .select({ seat: matchPlayers.seat, userId: matchPlayers.userId, nickname: user.nickname, isAnonymous: user.isAnonymous })
+    .select({ seat: matchPlayers.seat, userId: matchPlayers.userId, nickname: user.nickname, isAnonymous: user.isAnonymous, moves: matchPlayers.moves, pairs: matchPlayers.pairs, outcome: matchPlayers.outcome })
     .from(matchPlayers)
     .leftJoin(user, eq(user.id, matchPlayers.userId))
     .where(eq(matchPlayers.matchId, match.id))
@@ -73,11 +75,18 @@ const loadSnapshot = async (executor: Pick<Db, 'select'>, where: ReturnType<type
     status: match.status,
     expiresAt: match.expiresAt,
     cancelReason: CANCEL_REASONS.find(reason => reason === match.cancelReason) ?? null,
+    saved:
+      match.status === 'finished' && match.endReason
+        ? { reason: match.endReason, forfeitCause: match.forfeitCause, totalMoves: match.totalMoves ?? 0, durationMs: match.durationMs ?? 0 }
+        : null,
     players: players.map(player => ({
       seat: player.seat === 1 ? 1 : 0,
       userId: player.userId,
       nickname: player.nickname ?? '',
       isGuest: player.isAnonymous ?? false,
+      moves: player.moves,
+      pairs: player.pairs,
+      outcome: player.outcome,
     })),
   }
 }
@@ -157,7 +166,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
    * waiting, unexpired and seated twice. The loser gets `not-waiting` and must not start a game.
    * PR 6 extends this transaction with the deck, the turn and the nickname snapshots.
    */
-  const claimStart = (matchId: string, instanceId: string): Promise<StartClaim> =>
+  const claimStart = (matchId: string, instanceId: string, stillPresent: () => boolean = () => true): Promise<StartClaim> =>
     db.transaction(async (tx: Tx) => {
       const peek = await tx.select({ userId: matchPlayers.userId }).from(matchPlayers).where(eq(matchPlayers.matchId, matchId))
       const ids = peek.flatMap(row => (row.userId ? [row.userId] : [])).sort()
@@ -179,6 +188,10 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       if (match.owner !== instanceId || !match.lease || match.lease <= (await clock(tx))) return { ok: false, error: 'not-owner' } as const
       // Both identities are locked, so neither can gain an active match while this one is counted.
       for (const id of ids) if ((await activeMatchesOf(tx, id, matchId)) >= LIMITS.activeMatches) return ACTIVE_QUOTA
+      // Judged by the caller on its live connections, as late as possible: a player who went away while this waited
+      // for the locks must not get a match (the room stays waiting, no game, no grace). A disconnect after this
+      // point, before the commit, is the one window left; the caller then starts the game already paused.
+      if (!stillPresent()) return { ok: false, error: 'not-ready' } as const
       await tx.update(matches).set({ status: 'playing', ownerInstance: instanceId, leaseExpiresAt: null, startedAt: await clock(tx) }).where(eq(matches.id, matchId))
       // The nickname each player had when the match started (ADR-0011, section 9).
       await tx.execute(sql`update match_players p set nickname = u.nickname from "user" u where p.match_id = ${matchId} and u.id = p.user_id`)

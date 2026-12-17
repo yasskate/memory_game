@@ -404,5 +404,5 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     })
   })
 
-  return { io, instanceId, heartbeat, drain, absentSeats: (code: string) => match.absentSeats(code), roomCodes: () => registry.codes(), occupantsOf: (code: string) => registry.occupants(code).map(({ seat }) => ({ seat })), claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
+  return { io, instanceId, heartbeat, drain, absentSeats: (code: string) => match.absentSeats(code), hasGame: (code: string) => match.has(code), roomCodes: () => registry.codes(), occupantsOf: (code: string) => registry.occupants(code).map(({ seat }) => ({ seat })), claimStart: (matchId: string) => admission.claimStart(matchId, instanceId) }
 }

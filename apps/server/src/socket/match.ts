@@ -59,6 +59,8 @@ export interface MatchHooks {
   noStart?: boolean
   /** Before the start claim reaches the database. May pause the start. */
   beforeClaim?: () => Promise<void>
+  /** Before each attempt to publish a saved result. May throw to simulate a publication failure. */
+  beforeAnnounce?: (attempt: number) => Promise<void>
   /** Before each attempt to cancel a match in the database. May throw to simulate a failure. */
   beforeCancel?: (attempt: number) => Promise<void>
   /** Before each attempt to save the result. May throw to simulate a failure. */
@@ -171,11 +173,25 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     return 'failed'
   }
 
-  /** The result is saved: publish the final state, then tell both players (never before). */
-  const announce = async (code: string, game: Game, durationMs: number) => {
+  /**
+   * The result is saved: publish the final state, then tell both players (never before). If the publication fails
+   * the committed result is kept and the publication retried through the room's queue with growing waits; the
+   * `match:finished` notice and the retention timer happen once, after the publication succeeded.
+   */
+  const announce = async (code: string, game: Game, durationMs: number, attempt = 0): Promise<void> => {
     game.saving = false
     game.summary = { durationMs, totalMoves: totalMoves(game.state) }
-    await publish(code)
+    try {
+      await hooks?.beforeAnnounce?.(attempt)
+      await publish(code)
+    } catch (error) {
+      log('error', 'match result not published', { err: sanitizeError(error), matchId: game.matchId, attempt })
+      scheduler.setTimeout(
+        () => void registry.enqueue(code, async () => (isCurrent(code, game) ? announce(code, game, durationMs, attempt + 1) : undefined)).catch(() => undefined),
+        Math.min(30_000, 1_000 * 2 ** attempt),
+      )
+      return
+    }
     const payload = matchFinishedSchema.parse({ matchId: game.matchId, result: game.state.result, totalMoves: game.summary.totalMoves, durationMs })
     for (const occupant of registry.occupants(code)) occupant.socket.emit('match:finished', payload)
     after(code, game, 'retention', FINISHED_ROOM_RETENTION_MS, async () => void games.delete(code))
@@ -246,12 +262,14 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     const deck = createDeck(pairs, faces, random)
     const firstTurn: Seat = random() < 0.5 ? 0 : 1
     await hooks?.beforeClaim?.()
-    const claim = await admission.claimStart(snapshot.matchId, instanceId)
+    const bothLive = () => ([0, 1] as const).every(seat => registry.occupants(code).some(occupant => occupant.seat === seat && occupant.socket.connected))
+    const claim = await admission.claimStart(snapshot.matchId, instanceId, bothLive)
     if (!claim.ok) {
       log('info', 'match.start-refused', { matchId: snapshot.matchId, reason: claim.error })
       return false
     }
-    // The claim was awaited: a connection that went away meanwhile must not give a playable start.
+    // A disconnect after start: one that happened in the last moments between the claim's check and its commit
+    // still starts the match, but already paused with the grace running, never playable.
     const at = clock()
     const liveSeats = registry.occupants(code).filter(occupant => occupant.socket.connected).map(occupant => occupant.seat)
     const game: Game = {

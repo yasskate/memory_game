@@ -103,27 +103,32 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
       !game && snapshot.status === 'waiting' && catalogs.length === 2 && commonFaces(catalogs).length < PAIRS_BY_DIFFICULTY[snapshot.difficulty]
     // A match cancelled while it was being played shows as cancelled whatever the game said.
     const playing = game && (snapshot.status === 'playing' || snapshot.status === 'finished') ? game : undefined
+    // A finished match whose game the room already forgot: the saved result and scores, with no board (a matched
+    // board cannot be rebuilt without the faces, and a face is never invented).
+    const saved = !playing && snapshot.status === 'finished' ? snapshot.saved : null
+    const winner = snapshot.players.find(player => player.outcome === 'win')
+    const savedResult = saved ? (winner ? ({ kind: 'win', winner: winner.seat, reason: saved.reason } as const) : ({ kind: 'draw' } as const)) : null
     return serializeRoomView({
       matchId: snapshot.matchId,
       code: snapshot.code,
       difficulty: snapshot.difficulty,
       phase: playing ? playing.phase : PHASE[snapshot.status],
       cancelReason: snapshot.cancelReason,
-      forfeitCause: playing?.forfeitCause ?? null,
+      forfeitCause: playing?.forfeitCause ?? saved?.forfeitCause ?? null,
       startBlockedReason: blocked ? 'catalog-insufficient' : null,
       board: playing ? toBoardView(playing.state) : [],
       players: snapshot.players.map(player => ({
         seat: player.seat,
         nickname: player.nickname,
         isGuest: player.isGuest,
-        moves: playing?.state.players[player.seat].moves ?? 0,
-        pairs: playing?.state.players[player.seat].pairs ?? 0,
+        moves: playing?.state.players[player.seat].moves ?? (saved ? player.moves : 0),
+        pairs: playing?.state.players[player.seat].pairs ?? (saved ? player.pairs : 0),
         connected: room.seats[player.seat] !== null,
       })),
       turn: playing?.state.turn ?? 0,
       you,
-      result: playing?.state.result ?? null,
-      summary: playing?.summary ?? null,
+      result: playing?.state.result ?? savedResult,
+      summary: playing?.summary ?? (saved ? { durationMs: saved.durationMs, totalMoves: saved.totalMoves } : null),
       deadlines: playing ? playing.deadlines : snapshot.status === 'waiting' ? { waitingEndsAt: snapshot.expiresAt.toISOString() } : {},
       rematch: { state: 'none' },
       serverNow: now().toISOString(),
