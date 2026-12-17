@@ -28,7 +28,7 @@ Fuente de requisitos: [especificación del multijugador](../specs/multiplayer.md
 | [0018](0018-validacion-y-logs.md) | Validación de entradas y logs del servidor | Aceptado (la decisión de gasto, reemplazada por ADR-0020) |
 | [0019](0019-duracion-y-revocacion-de-sesiones.md) | Duración y revocación de sesiones | Aceptado |
 | [0020](0020-alerta-de-gasto-por-workspace.md) | Alerta de gasto por workspace, sin límite duro | Aceptado (reemplaza la parte de gasto de ADR-0018) |
-| [0021](0021-propiedad-de-salas-en-espera.md) | Propiedad de las salas en espera entre procesos | Propuesto (precisa ADR-0011, secciones 2 y 4) |
+| [0021](0021-propiedad-de-salas-en-espera.md) | Propiedad de las salas en espera entre procesos | Aceptado (precisa ADR-0011, secciones 2 y 4) |
 
 ## Plantilla
 
