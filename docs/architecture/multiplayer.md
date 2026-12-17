@@ -107,6 +107,8 @@ La compatibilidad entre versiones de web y servidor está en **ADR-0014**. Resum
 
 **Propiedad de salas en espera (fase 5, PR 5b).** Concesión en Postgres (`owner_instance` + `lease_expires_at`, migración `0005`): adquirida o renovada en la transacción de admisión bajo el bloqueo de la partida, de 60 s, renovada por el latido de 20 s (ADR-0021), devuelta al vaciarse la sala o en `SIGTERM`. Un proceso sin concesión no publica (el `UPDATE` de `state_version` se condiciona al dueño), no admite (`moved` con `retryAfterSeconds`; el cliente reintenta por una conexión nueva) y no inicia (`claimStart` exige la concesión); además deja de emitir 10 s antes del vencimiento que calculó. **Riesgo residual:** un proceso detenido más allá de ese plazo entre la comprobación y el envío podría emitir una instantánea de presencia de una sala en espera; solo afecta a la presencia, y el siguiente estado la corrige. Los cambios HTTP llegan al dueño por `LISTEN/NOTIFY` (`socket/notifier.ts`), con el latido como red de seguridad.
 
+**Partida en curso (fase 5, PR 6a).** `apps/server/src/socket/match.ts`: el estado de juego (`versusReducer`), el tiempo (900 ms, gracia, inactividad, duración sin pausas) y el guardado del resultado antes de anunciarlo; `rooms.ts` proyecta el tablero con `toBoardView` y `serializeRoomView` sigue siendo la única salida. Reloj, planificador y azar son inyectables.
+
 **Refinamientos aditivos de `RoomView` (ADR-0011, sección 8), fase 5 PR 1:**
 
 - `summary: { durationMs, totalMoves } | null`: duración y movimientos totales al terminar.

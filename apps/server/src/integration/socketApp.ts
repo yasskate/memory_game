@@ -15,7 +15,7 @@ export type TestSocket = Socket<ServerToClientEvents, ClientToServerEvents>
 // Mid-window instant, so fixed windows never roll over during a test.
 const NOW = Date.UTC(2026, 0, 1, 0, 30, 30)
 
-export const startServer = async (database: Database, options: { versusEnabled?: boolean; instanceId?: string; logger?: Parameters<typeof buildApp>[1]; hooks?: Parameters<typeof attachRealtime>[1]['hooks']; heartbeatMs?: number; clock?: () => number } = {}) => {
+export const startServer = async (database: Database, options: { versusEnabled?: boolean; instanceId?: string; logger?: Parameters<typeof buildApp>[1]; hooks?: Parameters<typeof attachRealtime>[1]['hooks']; heartbeatMs?: number; clock?: () => number; scheduler?: Parameters<typeof attachRealtime>[1]['scheduler']; random?: () => number; autostart?: boolean } = {}) => {
   const versusEnabled = options.versusEnabled ?? true
   const limits = createHttpLimits({ pool: database.pool, secret: 'k'.repeat(32), now: () => NOW })
   const identity = createTestIdentity(database, { limits })
@@ -32,9 +32,13 @@ export const startServer = async (database: Database, options: { versusEnabled?:
     heartbeat: options.heartbeatMs !== undefined,
     ...(options.heartbeatMs !== undefined && { heartbeatMs: options.heartbeatMs }),
     ...(options.clock && { clock: options.clock }),
-    now: () => NOW,
+    ...(options.scheduler && { scheduler: options.scheduler }),
+    ...(options.random && { random: options.random }),
+    // Per-connection limiters: a game flips dozens of cards, so each reading is a new window (the limit has its own test).
+    now: options.autostart ? ((t = 0) => () => (t += 150))() : () => NOW,
     roomEvents,
-    ...(options.hooks && { hooks: options.hooks }),
+    // Most tests keep two live players in a waiting room; the game tests ask for the match to start.
+    hooks: { ...(options.autostart ? {} : { noStart: true }), ...options.hooks },
   })
   await app.listen({ port: 0, host: '127.0.0.1' })
   const url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`
@@ -130,6 +134,46 @@ export const lockHolder = async (database: Database, lockQuery: string, params: 
       released = true
       await client.query('rollback').catch(() => undefined)
       client.release()
+    },
+  }
+}
+
+/** A deterministic random source (mulberry32), so a test can rebuild the deck the server dealt. */
+export const seededRandom = (seed: number) => {
+  let state = seed
+  return () => {
+    state = (state + 0x6d2b79f5) | 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/** Time the test moves by hand: a monotonic clock plus the timers that depend on it. Due timers run in order. */
+export const createManualClock = (start = 1_000_000) => {
+  let now = start
+  let sequence = 0
+  const timers = new Map<number, { at: number; run: () => void }>()
+  return {
+    now: () => now,
+    scheduler: {
+      setTimeout: (run: () => void, ms: number): unknown => {
+        const id = ++sequence
+        timers.set(id, { at: now + ms, run })
+        return id
+      },
+      clearTimeout: (handle: unknown) => void timers.delete(handle as number),
+    },
+    advance(ms: number) {
+      const target = now + ms
+      for (;;) {
+        const due = [...timers].filter(([, timer]) => timer.at <= target).sort((a, b) => a[1].at - b[1].at)[0]
+        if (!due) break
+        timers.delete(due[0])
+        now = Math.max(now, due[1].at)
+        due[1].run()
+      }
+      now = target
     },
   }
 }
