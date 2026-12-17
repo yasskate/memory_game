@@ -66,6 +66,8 @@ export interface MatchHooks {
   beforeClaim?: () => Promise<void>
   /** Before each attempt to publish a saved result. May throw to simulate a publication failure. */
   beforeAnnounce?: (attempt: number) => Promise<void>
+  /** Before each attempt to confirm with the database that a start was ours. May throw. */
+  beforeConfirmStart?: () => Promise<void>
   /** After the start commit, before its answer is used. May throw to simulate a lost answer. */
   afterStartCommit?: () => Promise<void>
   /** Before each attempt to publish the state after a change (flip, presence, timer). May throw. */
@@ -272,8 +274,9 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       return cancelUntilSaved(code, game, 'persistence-failure')
     }
     if (outcome === 'gone') {
+      // The match is already over in the database (swept, cancelled): show everybody how, instead of leaving them playing.
       games.delete(code)
-      return
+      return publishState(code, game, hooks?.beforeStatePublish, undefined, 0, () => true)
     }
     await announce(code, game, durationMs)
   }
@@ -331,6 +334,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
    */
   const confirmStart = async (code: string, snapshot: RoomSnapshot, deck: GameCard[], firstTurn: Seat, attempt: number): Promise<'started' | 'not-started' | 'unknown'> => {
     try {
+      await hooks?.beforeConfirmStart?.()
       if (!(await admission.startedBy(snapshot.matchId, instanceId))) return 'not-started'
       if (!games.has(code)) await begin(code, snapshot, deck, firstTurn)
       return 'started'
@@ -368,6 +372,8 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       timers: {},
     }
     games.set(code, game)
+    // A start that got through while shutting down (a delayed confirmation, a retry) is cancelled at once.
+    if (draining) return cancelUntilSaved(code, game, 'server-update')
     if (liveSeats.length < 2) rearmGrace(code, game)
     else armIdle(code, game)
     log('info', 'match.started', { matchId: snapshot.matchId })
@@ -472,7 +478,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
    * result being saved), and the retries of failed cancellations and publications are waited for.
    */
   const cancelAll = async (reason: 'server-update') => {
-    await Promise.all(
+    const pass = () => Promise.all(
       [...new Set([...registry.codes(), ...games.keys()])].map(code =>
         registry
           .enqueue(code, async () => {
@@ -482,7 +488,10 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
           .catch((error: unknown) => log('error', 'match not cancelled on shutdown', { err: sanitizeError(error) })),
       ),
     )
+    await pass()
     await whenIdle()
+    // Whatever the retries brought in meanwhile (a start confirmed late) is looked at once more.
+    await pass()
   }
 
   /** Another process, or the sweep, cancelled a match this one still plays: forget it and tell the players. */

@@ -161,10 +161,13 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     (recovery: NonNullable<typeof recoveryRef.current>, retryAfterSeconds = 0) => {
       clearTimeout(recovery.retry)
       const known = minRetryRef.current?.epoch === recovery.epoch ? minRetryRef.current.at : 0
-      minRetryRef.current = { epoch: recovery.epoch, at: Math.max(known, Date.now() + retryAfterSeconds * 1000) }
+      // The hint only extends the deadline (see the moved handler): between attempts the wait is capped, so a live
+      // owner on another connection is reached well within its grace period.
+      const hintMs = Math.min(retryAfterSeconds * 1000, MOVED_MAX_DELAY_MS)
+      minRetryRef.current = { epoch: recovery.epoch, at: Math.max(known, Date.now() + hintMs) }
       const backoff = Math.min(MOVED_MIN_DELAY_MS + recovery.count++ * MOVED_STEP_MS, MOVED_MAX_DELAY_MS)
       const untilDeadline = Math.max(0, recovery.deadlineAt - Date.now())
-      const delay = Math.min(Math.max(backoff, retryAfterSeconds * 1000), untilDeadline)
+      const delay = Math.min(Math.max(backoff, hintMs), untilDeadline)
       recovery.retry = setTimeout(() => {
         recovery.retry = undefined
         if (recoveryRef.current !== recovery || stoppedRef.current) return

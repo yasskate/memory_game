@@ -330,8 +330,12 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     // sockets close. Waiting rooms are not lost: their leases are given back below.
     if (versusEnabled) {
       match.setDraining()
-      if (!(await within(DRAIN_MAX_MS, match.cancelAll('server-update')))) {
-        log('shutdown.bound-exhausted', { step: 'cancel' }) // the owner-lost sweep of another instance is the fallback
+      try {
+        if (!(await within(DRAIN_MAX_MS, match.cancelAll('server-update')))) {
+          log('shutdown.bound-exhausted', { step: 'cancel' }) // the owner-lost sweep of another instance is the fallback
+        }
+      } catch (error) {
+        app.log.error({ err: sanitizeError(error) }, 'shutdown cancellation failed')
       }
     }
     for (const socket of io.sockets.sockets.values()) {
@@ -343,13 +347,17 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
       socket.conn.close()
     }
     if (versusEnabled) {
+      // A failure is logged here, inside the bounded operation: shutdown goes on (the lease expires by itself).
       const release = (async () => {
-        await hooks?.beforeReleaseLease?.()
-        await admission.releaseLease(instanceId)
+        try {
+          await hooks?.beforeReleaseLease?.()
+          await admission.releaseLease(instanceId)
+        } catch (error) {
+          app.log.error({ err: sanitizeError(error) }, 'shutdown could not give the leases back')
+        }
       })()
       // Same overall bound: whatever is left of it. A lease not given back expires by itself (ADR-0021).
       if (!(await within(DRAIN_MAX_MS - (clock() - startedAt), release))) log('shutdown.bound-exhausted', { step: 'release-leases' })
-      void release.catch(() => undefined)
     }
     stoppers.forEach(stop => stop())
   }

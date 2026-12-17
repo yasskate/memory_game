@@ -389,6 +389,49 @@ describe('the daily cleanup and the heartbeat', () => {
   })
 })
 
+describe('shutdown details', () => {
+  it('a delayed start confirmation that succeeds while shutting down is cancelled with server-update', async () => {
+    let confirms = 0
+    const { server, clock } = await boot({ hooks: { afterStartCommit: async () => { throw new Error('answer lost') }, beforeConfirmStart: async () => { if (confirms++ === 0) throw new Error('database blip') } } })
+    const guests = [await guest(server, 'Ana'), await guest(server, 'Beto')] as [Guest, Guest]
+    const made = await server.app.inject({ method: 'POST', url: '/api/matches', headers: writeHeaders(guests[0].cookie), payload: { difficulty: 'easy' } })
+    const { code, matchId } = createMatchResponseSchema.parse(made.json())
+    const clients = [await connect(server, guests[0]), await connect(server, guests[1])] as [Client, Client]
+    await clients[0].socket.emitWithAck('room:join', { code })
+    await clients[1].socket.emitWithAck('room:join', { code })
+    expect((await matchRow(matchId)).status).toBe('playing') // committed; nobody knows yet
+    let done = false
+    const draining = server.realtime.drain().then(() => void (done = true))
+    await until('drained', () => { clock.advance(1_000); return done })
+    await draining
+    expect(await matchRow(matchId)).toMatchObject({ status: 'cancelled', cancel_reason: 'server-update' })
+    for (const client of clients) expect(view(client)).toMatchObject({ phase: 'cancelled', cancelReason: 'server-update' })
+  })
+
+  it('a match swept by another instance is shown cancelled to both players when its last flip arrives first', async () => {
+    const { server: a } = await boot()
+    const { server: b } = await boot()
+    const { matchId, clients } = await challenge(a, ['Ana', 'Beto'])
+    const deal = dealt()
+    const flip = (index: number) => clients[deal.first].socket.emitWithAck('card:flip', { matchId, cardIndex: index })
+    for (const pair of deal.pairs.slice(0, -1)) { await flip(pair[0]!); await flip(pair[1]!) }
+    const last = deal.pairs.at(-1)!
+    await flip(last[0]!)
+    await age(a.instanceId)
+    expect(await b.realtime.sweep()).toBe(1)
+    await flip(last[1]!) // before any heartbeat of A could notice
+    for (const client of clients) await until('told', () => view(client).cancelReason === 'owner-lost')
+    expect((await matchRow(matchId)).status).toBe('cancelled')
+  })
+
+  it('a lease release that fails does not abort the shutdown', async () => {
+    const { server } = await boot({ hooks: { beforeReleaseLease: async () => { throw new Error('database down') } } })
+    await challenge(server, ['Ana', 'Beto'], false)
+    await expect(server.realtime.drain()).resolves.toBeUndefined()
+    await expect(server.realtime.drain()).resolves.toBeUndefined()
+  })
+})
+
 describe('shutdown bound', () => {
   it('a lease release that never answers does not hold the shutdown past the bound', async () => {
     const stalled = gate()

@@ -389,29 +389,34 @@ describe('useVersusGame', () => {
     expect(result.current.room?.code).toBe('aB3dE6gH9k')
   })
 
-  it('a natural reconnect before the server minimum waits for it to ask again', async () => {
+  it('a natural reconnect before the server minimum waits for it, but the minimum never exceeds 10 s', async () => {
     const { socket, result } = connected()
     await movedJoin(socket, result, 30)
     act(() => vi.advanceTimersByTime(1_000))
     act(() => socket.drop())
     act(() => socket.open())
-    act(() => vi.advanceTimersByTime(27_000))
+    act(() => vi.advanceTimersByTime(8_000))
     expect(socket.emitsOf('room:join')).toHaveLength(1)
     act(() => vi.advanceTimersByTime(2_000))
     expect(socket.emitsOf('room:join')).toHaveLength(2)
   })
 
-  it('keeps the server minimum beyond the deadline for the single attempt of a late reconnection', async () => {
+  it('a long hint only extends the deadline: the attempts keep coming every 10 s at most', async () => {
     const { socket, result } = connected()
-    await movedJoin(socket, result, 120)
-    act(() => vi.advanceTimersByTime(91_000)) // past the 90 s deadline
-    act(() => socket.drop())
-    act(() => socket.open())
-    expect(socket.emitsOf('room:join')).toHaveLength(1)
-    act(() => vi.advanceTimersByTime(28_000))
-    expect(socket.emitsOf('room:join')).toHaveLength(1)
-    act(() => vi.advanceTimersByTime(2_000))
-    expect(socket.emitsOf('room:join')).toHaveLength(2)
+    await movedJoin(socket, result, 150)
+    let elapsed = 0
+    for (let attempt = 2; attempt <= 3; attempt++) {
+      act(() => vi.advanceTimersByTime(10_000))
+      elapsed += 10_000
+      act(() => socket.open())
+      expect(socket.emitsOf('room:join')).toHaveLength(attempt)
+      if (attempt === 2) await act(async () => socket.emitsOf('room:join')[1].ack?.({ ok: false, error: 'moved', retryAfterSeconds: 140 }))
+    }
+    // The live owner answers on the third connection, about 20 s in, well within a 60 s grace.
+    await act(async () => socket.emitsOf('room:join')[2].ack?.({ ok: true, seat: 1 }))
+    expect(elapsed).toBeLessThanOrEqual(20_000)
+    expect(result.current.recovering).toBe(false)
+    expect(result.current.error).toBeNull()
   })
 
   it('extends the deadline when the server says the owner can only be swept later, up to a hard cap', async () => {
@@ -447,10 +452,10 @@ describe('useVersusGame', () => {
     expect(result.current.error).toEqual({ kind: 'unauthorized' })
   })
 
-  it('honors a server retry hint above the backoff cap', async () => {
+  it('caps the wait between attempts at 10 s whatever the server hint says', async () => {
     const { socket, result } = connected()
     await movedJoin(socket, result, 30)
-    act(() => vi.advanceTimersByTime(29_000))
+    act(() => vi.advanceTimersByTime(9_000))
     expect(socket.disconnectCalls).toBe(0)
     act(() => vi.advanceTimersByTime(1_000))
     expect(socket.disconnectCalls).toBe(1)
