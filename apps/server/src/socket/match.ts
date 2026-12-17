@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto'
 import {
   DISCONNECT_GRACE_MS,
   FINISHED_ROOM_RETENTION_MS,
   INACTIVITY_FORFEIT_MS,
   INACTIVITY_WARNING_MS,
   MISMATCH_DELAY_MS,
+  REMATCH_OFFER_TTL_MS,
   PAIRS_BY_DIFFICULTY,
   createDeck,
   createVersusGame,
@@ -12,6 +14,8 @@ import {
   versusReducer,
   type FlipAck,
   type GameCard,
+  type RematchAck,
+  type RematchView,
   type ForfeitCause,
   type Seat,
   type VersusState,
@@ -35,7 +39,7 @@ export const realScheduler: Scheduler = {
   clearTimeout: handle => clearTimeout(handle as NodeJS.Timeout),
 }
 
-type Timer = 'mismatch' | 'grace' | 'warn' | 'forfeit' | 'retention'
+type Timer = 'mismatch' | 'grace' | 'warn' | 'forfeit' | 'retention' | 'rematch'
 
 interface Game {
   matchId: string
@@ -52,6 +56,8 @@ interface Game {
   /** The result is being saved: nothing is published or accepted until it is. */
   saving: boolean
   summary: { durationMs: number; totalMoves: number } | null
+  /** The rematch of a finished match: an offer with its id and expiry, then the successor. */
+  rematch: { view: RematchView; offerId?: string; expiresAt?: number }
   timers: Partial<Record<Timer, unknown>>
 }
 
@@ -369,6 +375,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       forfeitCause: null,
       saving: false,
       summary: null,
+      rematch: { view: { state: 'none' } },
       timers: {},
     }
     games.set(code, game)
@@ -457,19 +464,93 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     const at = (deadline: number) => new Date(wall() + (deadline - clock())).toISOString()
     const missing = absent(game)
     const firstAbsent = missing.length === 0 ? null : missing.reduce((a, b) => ((game.absentSince[a] ?? 0) <= (game.absentSince[b] ?? 0) ? a : b))
+    const offer = game.rematch.view.state === 'offered' && game.rematch.expiresAt !== undefined ? at(game.rematch.expiresAt) : undefined
     const phase = finished(game) ? 'finished' : paused(game) ? 'paused' : game.state.status === 'resolving' ? 'resolving' : 'playing'
     return {
       state: game.state,
       phase,
       deadlines:
         phase === 'finished'
-          ? {}
+          ? offer
+            ? { rematchExpiresAt: offer }
+            : {}
           : firstAbsent !== null
             ? { absentSeat: firstAbsent, graceEndsAt: at((game.absentSince[firstAbsent] ?? 0) + DISCONNECT_GRACE_MS) }
             : { inactivityWarningAt: at(game.idleSince + INACTIVITY_WARNING_MS), inactivityForfeitAt: at(game.idleSince + INACTIVITY_FORFEIT_MS) },
       summary: game.summary,
       forfeitCause: game.forfeitCause,
+      rematch: game.rematch.view,
     }
+  }
+
+  // --- the rematch (ADR-0011, section 7) --------------------------------------------------------
+
+  /** The finished match of the room whose result was announced, if the two players are both here to rematch. */
+  const rematchable = (code: string) => {
+    const game = games.get(code)
+    const bothHere = ([0, 1] as const).every(seat => registry.occupants(code).some(occupant => occupant.seat === seat && occupant.socket.connected))
+    return game && finished(game) && !game.saving && game.summary && bothHere ? game : undefined
+  }
+  const toSeat = (code: string, seat: Seat) => registry.occupants(code).find(occupant => occupant.seat === seat)?.socket
+
+  /** Creates the successor (once), tells both players, and answers with it. A repeat returns the same match. */
+  const acceptRematch = async (code: string, game: Game): Promise<RematchAck> => {
+    const made = await admission.createRematch({ matchId: game.matchId, instanceId })
+    if (!made.ok) return made.error === 'gone' ? { ok: false, error: 'not-available' } : made
+    clearTimer(game, 'rematch')
+    game.rematch = { view: { state: 'accepted', next: { matchId: made.matchId, code: made.code } }, ...(game.rematch.offerId && { offerId: game.rematch.offerId }) }
+    await settle(code, game)
+    if (made.created) {
+      for (const occupant of registry.occupants(code)) occupant.socket.emit('rematch:started', { matchId: game.matchId, nextMatchId: made.matchId, code: made.code })
+    }
+    return { ok: true, next: { matchId: made.matchId, code: made.code } }
+  }
+
+  const requestRematch = async (code: string, seat: Seat): Promise<RematchAck> => {
+    const game = rematchable(code)
+    if (!game) return { ok: false, error: 'not-available' }
+    const view = game.rematch.view
+    if (view.state === 'accepted') return { ok: true, next: view.next }
+    if (view.state === 'offered') return view.offeredBy === seat ? { ok: true, next: null } : acceptRematch(code, game) // crossed: it accepts itself
+    const offerId = randomUUID()
+    game.rematch = { view: { state: 'offered', offeredBy: seat, offerId }, offerId, expiresAt: clock() + REMATCH_OFFER_TTL_MS }
+    after(code, game, 'rematch', REMATCH_OFFER_TTL_MS, async () => {
+      if (game.rematch.offerId !== offerId || game.rematch.view.state !== 'offered') return
+      game.rematch = { view: { state: 'expired' } }
+      await settle(code, game)
+    })
+    await settle(code, game)
+    toSeat(code, seat === 0 ? 1 : 0)?.emit('rematch:offered', {
+      matchId: game.matchId,
+      offerId,
+      offeredBy: seat,
+      expiresAt: new Date(wall() + REMATCH_OFFER_TTL_MS).toISOString(),
+    })
+    return { ok: true, next: null }
+  }
+
+  const respondRematch = async (code: string, seat: Seat, offerId: string, accept: boolean): Promise<RematchAck> => {
+    const game = rematchable(code)
+    if (!game) return { ok: false, error: 'not-available' }
+    const view = game.rematch.view
+    if (view.state === 'accepted') return game.rematch.offerId === offerId ? { ok: true, next: view.next } : { ok: false, error: 'stale-offer' }
+    if (view.state !== 'offered' || view.offerId !== offerId) return { ok: false, error: 'stale-offer' }
+    if (view.offeredBy === seat) return { ok: false, error: 'invalid' }
+    if (accept) return acceptRematch(code, game)
+    clearTimer(game, 'rematch')
+    game.rematch = { view: { state: 'rejected' } }
+    await settle(code, game)
+    return { ok: true, next: null }
+  }
+
+  /** A player left or lost the connection: an open offer is cancelled. True if there was one (and it was published). */
+  const cancelRematch = async (code: string): Promise<boolean> => {
+    const game = games.get(code)
+    if (!game || !finished(game) || game.rematch.view.state !== 'offered') return false
+    clearTimer(game, 'rematch')
+    game.rematch = { view: { state: 'cancelled' } }
+    await settle(code, game)
+    return true
   }
 
   /**
@@ -511,6 +592,9 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
   }
 
   return {
+    requestRematch,
+    respondRematch,
+    cancelRematch,
     cancelAll,
     reconcileOwned,
     setDraining: () => void (draining = true),

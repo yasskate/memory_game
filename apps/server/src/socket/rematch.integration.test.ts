@@ -1,0 +1,213 @@
+import {
+  CARD_FACE_IDS, PAIRS_BY_DIFFICULTY, REMATCH_OFFER_TTL_MS, createDeck, createMatchResponseSchema, joinAckSchema, rematchAckSchema,
+} from '@memory-game/game'
+import { randomUUID } from 'node:crypto'
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { connectTestDatabase } from '../integration/database'
+import { cookieHeader, writeHeaders } from '../integration/identityApp'
+import { closed, connectClient, createManualClock, opened, recorder, seededRandom, startServer, until, type TestServer, type TestSocket } from '../integration/socketApp'
+
+// The rematch (phase 5, PR 7; ADR-0011, section 7): an offer with an id and a 30 s life, crossed requests that accept,
+// one successor with both seats reserved, and the commands of the previous match that must not reach it.
+
+const database = connectTestDatabase()
+const servers: TestServer[] = []
+const sockets: TestSocket[] = []
+afterAll(() => database.close())
+beforeEach(async () => {
+  await database.pool.query('truncate rate_limit_windows')
+  await database.pool.query('truncate matches cascade')
+  await database.pool.query('truncate "user" cascade')
+  await database.pool.query('truncate server_instances cascade')
+})
+afterEach(async () => {
+  sockets.splice(0).forEach(socket => socket.close())
+  await Promise.all(servers.splice(0).map(server => server.close()))
+})
+
+interface Guest { id: string; cookie: string }
+type Client = { socket: TestSocket; rec: ReturnType<typeof recorder> }
+type View = { phase: string; turn: number; board: { state: string }[]; rematch: { state: string; offerId?: string; offeredBy?: number; next?: { matchId: string; code: string } }; deadlines: Record<string, string> }
+
+const SEED = 11
+const dealt = () => {
+  const random = seededRandom(SEED)
+  const deck = createDeck(PAIRS_BY_DIFFICULTY.easy, CARD_FACE_IDS, random)
+  const first = random() < 0.5 ? 0 : 1
+  const pairs = new Map<number, number[]>()
+  deck.forEach((card, index) => pairs.set(card.pairId, [...(pairs.get(card.pairId) ?? []), index]))
+  return { first: first as 0 | 1, pairs: [...pairs.values()] }
+}
+const guest = async (server: TestServer, nickname: string): Promise<Guest> => {
+  const response = await server.app.inject({ method: 'POST', url: '/api/guests', headers: writeHeaders(), payload: { nickname } })
+  return { id: response.json().id, cookie: cookieHeader(response) }
+}
+const connect = async (server: TestServer, who: Guest): Promise<Client> => {
+  const socket = connectClient(server, { cookie: who.cookie })
+  sockets.push(socket)
+  await opened(socket)
+  return { socket, rec: recorder(socket) }
+}
+const view = (client: Client) => client.rec.states().at(-1) as unknown as View
+const row = async (matchId: string) => (await database.pool.query('select * from matches where id = $1', [matchId])).rows[0]
+
+/** A match played to the end, both players still connected to its room. */
+const finishedMatch = async () => {
+  const clock = createManualClock()
+  const server = await startServer(database, { autostart: true, clock: clock.now, scheduler: clock.scheduler, random: seededRandom(SEED) })
+  servers.push(server)
+  const guests = [await guest(server, 'Cris'), await guest(server, 'Otro')] as [Guest, Guest]
+  const made = await server.app.inject({ method: 'POST', url: '/api/matches', headers: writeHeaders(guests[0].cookie), payload: { difficulty: 'easy' } })
+  const { code, matchId } = createMatchResponseSchema.parse(made.json())
+  const clients = [await connect(server, guests[0]), await connect(server, guests[1])] as [Client, Client]
+  const join = async (client: Client, to = code) => joinAckSchema.parse(await client.socket.emitWithAck('room:join', { code: to }))
+  await join(clients[0])
+  await join(clients[1])
+  await until('started', () => view(clients[0])?.phase === 'playing')
+  const deal = dealt()
+  for (const pair of deal.pairs) {
+    await clients[deal.first].socket.emitWithAck('card:flip', { matchId, cardIndex: pair[0]! })
+    await clients[deal.first].socket.emitWithAck('card:flip', { matchId, cardIndex: pair[1]! })
+  }
+  await until('finished', () => clients.every(c => view(c).phase === 'finished'))
+  const request = async (seat: 0 | 1, id = matchId) => rematchAckSchema.parse(await clients[seat].socket.emitWithAck('rematch:request', { matchId: id }))
+  const respond = async (seat: 0 | 1, offerId: string, accept: boolean, id = matchId) =>
+    rematchAckSchema.parse(await clients[seat].socket.emitWithAck('rematch:respond', { matchId: id, offerId, accept }))
+  const successors = async () => (await database.pool.query('select * from matches where rematch_of = $1', [matchId])).rows
+  return { clock, server, guests, code, matchId, clients, join, request, respond, successors }
+}
+type Finished = Awaited<ReturnType<typeof finishedMatch>>
+const offerOf = async (ctx: Finished, seat: 0 | 1 = 1) => {
+  await until('an offer is shown', () => view(ctx.clients[seat]).rematch.state === 'offered')
+  return view(ctx.clients[seat]).rematch.offerId!
+}
+
+describe('the rematch', () => {
+  it('is not available before the match is over, nor to somebody who is not in it', async () => {
+    const ctx = await finishedMatch()
+    const stranger = await connect(ctx.server, await guest(ctx.server, 'Tercero'))
+    expect(rematchAckSchema.parse(await stranger.socket.emitWithAck('rematch:request', { matchId: ctx.matchId }))).toEqual({ ok: false, error: 'stale-match' })
+    expect(await ctx.request(0, randomUUID())).toEqual({ ok: false, error: 'stale-match' })
+  })
+
+  it('crossedRequestsCreateOneSuccessor: two requests at once make one match with both seats reserved', async () => {
+    const ctx = await finishedMatch()
+    const acks = await Promise.all([ctx.request(0), ctx.request(1)])
+    const next = acks.flatMap(ack => (ack.ok && ack.next ? [ack.next] : []))
+    expect(next).toHaveLength(1)
+    const successors = await ctx.successors()
+    expect(successors).toHaveLength(1)
+    expect(successors[0]).toMatchObject({ id: next[0]!.matchId, code: next[0]!.code, difficulty: 'easy', status: 'waiting', mode: 'versus' })
+    const seats = (await database.pool.query('select seat, user_id from match_players where match_id = $1 order by seat', [next[0]!.matchId])).rows
+    expect(seats.map(r => r.user_id)).toEqual(ctx.guests.map(g => g.id))
+    for (const client of ctx.clients) {
+      await until('accepted', () => view(client).rematch.state === 'accepted')
+      expect(view(client).rematch.next).toEqual(next[0])
+      expect(client.rec.named('rematch:started')).toHaveLength(1)
+    }
+    // Both follow the new room; the match starts as any other, with a fresh deal.
+    await ctx.join(ctx.clients[0], next[0]!.code)
+    await ctx.join(ctx.clients[1], next[0]!.code)
+    await until('the successor started', () => view(ctx.clients[0]).phase === 'playing' && view(ctx.clients[0]).board.length === 16)
+    expect((await row(next[0]!.matchId)).status).toBe('playing')
+  })
+
+  it('duplicateAcceptReturnsSameMatch: accepting again, or asking after it, returns the same successor', async () => {
+    const ctx = await finishedMatch()
+    expect(await ctx.request(0)).toEqual({ ok: true, next: null })
+    const offerId = await offerOf(ctx)
+    const first = await ctx.respond(1, offerId, true)
+    const second = await ctx.respond(1, offerId, true)
+    expect(first.ok && first.next).toBeTruthy()
+    expect(second).toEqual(first)
+    expect(await ctx.request(0)).toEqual(first)
+    expect(await ctx.successors()).toHaveLength(1)
+    for (const client of ctx.clients) expect(client.rec.named('rematch:started')).toHaveLength(1)
+  })
+
+  it('offerExpires: an unanswered offer lapses after 30 s and its id is stale', async () => {
+    const ctx = await finishedMatch()
+    await ctx.request(0)
+    const offerId = await offerOf(ctx)
+    expect(view(ctx.clients[1]).deadlines.rematchExpiresAt).toBeDefined()
+    ctx.clock.advance(REMATCH_OFFER_TTL_MS)
+    for (const client of ctx.clients) await until('expired', () => view(client).rematch.state === 'expired')
+    expect(await ctx.respond(1, offerId, true)).toEqual({ ok: false, error: 'stale-offer' })
+    expect(await ctx.successors()).toHaveLength(0)
+    // A new offer can be made after one lapsed.
+    expect(await ctx.request(1)).toEqual({ ok: true, next: null })
+    await until('a new offer', () => view(ctx.clients[0]).rematch.state === 'offered' && view(ctx.clients[0]).rematch.offerId !== offerId)
+  })
+
+  it('the one who offered cannot answer their own offer, and a refusal ends it', async () => {
+    const ctx = await finishedMatch()
+    await ctx.request(0)
+    const offerId = await offerOf(ctx)
+    expect(await ctx.respond(0, offerId, true)).toEqual({ ok: false, error: 'invalid' })
+    expect(await ctx.respond(1, randomUUID(), true)).toEqual({ ok: false, error: 'stale-offer' })
+    expect(await ctx.respond(1, offerId, false)).toEqual({ ok: true, next: null })
+    for (const client of ctx.clients) await until('rejected', () => view(client).rematch.state === 'rejected')
+    expect(await ctx.successors()).toHaveLength(0)
+  })
+
+  it('disconnectCancelsOffer: the other player leaving the room or the connection cancels the offer', async () => {
+    const ctx = await finishedMatch()
+    await ctx.request(0)
+    await offerOf(ctx)
+    const gone = closed(ctx.clients[1].socket)
+    ctx.clients[1].socket.close()
+    await gone
+    await until('cancelled', () => view(ctx.clients[0]).rematch.state === 'cancelled')
+    expect(await ctx.successors()).toHaveLength(0)
+  })
+
+  it('a leave cancels the offer too', async () => {
+    const ctx = await finishedMatch()
+    await ctx.request(1)
+    await offerOf(ctx, 0)
+    expect(await ctx.clients[0].socket.emitWithAck('room:leave', { matchId: ctx.matchId })).toEqual({ ok: true })
+    await until('cancelled', () => view(ctx.clients[1]).rematch.state === 'cancelled')
+    expect(await ctx.request(1)).toEqual({ ok: false, error: 'not-available' })
+  })
+
+  it('staleFlipCannotAffectRematch: a flip aimed at the previous match is refused and the new one is untouched', async () => {
+    const ctx = await finishedMatch()
+    await ctx.request(0)
+    const ack = await ctx.respond(1, await offerOf(ctx), true)
+    if (!ack.ok || !ack.next) throw new Error('no successor')
+    const next = ack.next
+    await ctx.join(ctx.clients[0], next.code)
+    await ctx.join(ctx.clients[1], next.code)
+    await until('started', () => view(ctx.clients[0]).phase === 'playing')
+    const versionBefore = (await row(next.matchId)).state_version
+    for (const seat of [0, 1] as const) {
+      expect(await ctx.clients[seat].socket.emitWithAck('card:flip', { matchId: ctx.matchId, cardIndex: 0 })).toEqual({ ok: false, error: 'stale-match' })
+    }
+    expect((await row(next.matchId)).state_version).toBe(versionBefore)
+    expect(view(ctx.clients[0]).board.every(card => card.state === 'down')).toBe(true)
+  })
+
+  it('rematchRespectsQuotaForBothIdentities: a player with another match in progress or reserved blocks the rematch', async () => {
+    const ctx = await finishedMatch()
+    const third = await guest(ctx.server, 'Cuarto')
+    const reserveElsewhere = async (who: Guest) => {
+      const made = await ctx.server.app.inject({ method: 'POST', url: '/api/matches', headers: writeHeaders(third.cookie), payload: { difficulty: 'easy' } })
+      const { matchId } = createMatchResponseSchema.parse(made.json())
+      await database.pool.query('insert into match_players (match_id, seat, user_id) values ($1, 1, $2)', [matchId, who.id])
+      return matchId
+    }
+    const free = (matchId: string) => database.pool.query('delete from match_players where match_id = $1 and seat = 1', [matchId])
+    const quota = { ok: false, error: 'quota-exceeded', limit: { kind: 'active-matches', max: 1 } }
+
+    await ctx.request(0)
+    const offerId = await offerOf(ctx)
+    for (const blocked of [ctx.guests[1], ctx.guests[0]]) {
+      const held = await reserveElsewhere(blocked)
+      expect(await ctx.respond(1, offerId, true)).toEqual(quota)
+      expect(await ctx.successors()).toHaveLength(0)
+      await free(held)
+    }
+    const ok = await ctx.respond(1, offerId, true)
+    expect(ok.ok && ok.next).toBeTruthy()
+  })
+})

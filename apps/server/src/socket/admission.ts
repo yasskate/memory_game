@@ -1,9 +1,10 @@
-import { CANCEL_REASONS, LIMITS, OWNER_LOST_AFTER_MS, ROOM_LEASE_MS, type CancelReason, type Difficulty, type ForfeitCause, type VersusResult } from '@memory-game/game'
+import { CANCEL_REASONS, INVITE_TTL_MS, LIMITS, OWNER_LOST_AFTER_MS, ROOM_LEASE_MS, type CancelReason, type Difficulty, type ForfeitCause, type VersusResult } from '@memory-game/game'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { touchUserActivity } from '../auth/activity'
 import type { Database } from '../db/client'
 import { matchPlayers, matches, serverInstances, user } from '../db/schema'
 import { sweepOwnerLostIn } from '../cleanup/ownerSweep'
+import { generateInviteCode } from '../matches/code'
 import { authorize, clock, lockMatch, type Tx } from '../matches/repository'
 
 // Room admission and the start claim (phase 5, PR 5). Lock order (cleanup/deleteGuest.ts): the caller's
@@ -309,6 +310,60 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     return row?.status === 'playing' && row.owner === instanceId
   }
 
+  /**
+   * The successor of a finished match (ADR-0011, section 7): same difficulty, the same two identities in the same
+   * seats, already reserved, owned by this process with a lease so it starts as any match once both are connected.
+   * Idempotent: `matches.rematch_of` is unique and the previous match's row lock serializes the creation, so a
+   * second call returns the first successor (`created: false`). Lock order: the two users (sorted), the instance,
+   * the previous match, then the new rows. Both identities must be free of another match in progress or reserved.
+   */
+  const createRematch = ({ matchId, instanceId, generateCode = generateInviteCode }: { matchId: string; instanceId: string; generateCode?: () => string }): Promise<
+    | { ok: true; matchId: string; code: string; created: boolean }
+    | { ok: false; error: 'gone' }
+    | { ok: false; error: 'quota-exceeded'; limit: { kind: 'active-matches'; max: number } }
+  > =>
+    db.transaction(async (tx: Tx) => {
+      const seated = await tx.select({ seat: matchPlayers.seat, userId: matchPlayers.userId }).from(matchPlayers).where(eq(matchPlayers.matchId, matchId))
+      const users = [0, 1].map(seat => seated.find(row => row.seat === seat)?.userId ?? null)
+      if (users.some(id => id === null)) return { ok: false, error: 'gone' } as const
+      for (const id of (users as string[]).slice().sort()) if (!(await touchUserActivity(tx, id))) return { ok: false, error: 'gone' } as const
+      await touchInstance(tx, instanceId)
+      const [previous] = await tx.select({ id: matches.id, status: matches.status, difficulty: matches.difficulty }).from(matches).where(eq(matches.id, matchId)).for('update')
+      if (!previous || previous.status !== 'finished') return { ok: false, error: 'gone' } as const
+      const [existing] = await tx.select({ id: matches.id, code: matches.code }).from(matches).where(eq(matches.rematchOf, matchId))
+      if (existing?.code) return { ok: true, matchId: existing.id, code: existing.code, created: false } as const
+      for (const id of users as string[]) {
+        if ((await activeMatchesOf(tx, id, matchId)) >= LIMITS.activeMatches) return ACTIVE_QUOTA
+      }
+      const at = await clock(tx)
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const code = generateCode()
+        const [created] = await tx
+          .insert(matches)
+          .values({
+            mode: 'versus',
+            difficulty: previous.difficulty,
+            status: 'waiting',
+            code,
+            createdBy: users[0]!,
+            createdAt: at,
+            expiresAt: new Date(at.getTime() + INVITE_TTL_MS),
+            rematchOf: matchId,
+            ownerInstance: instanceId,
+            leaseExpiresAt: sql`clock_timestamp() + ${LEASE}`,
+          })
+          .onConflictDoNothing({ target: matches.code })
+          .returning({ id: matches.id })
+        if (!created) continue
+        await tx.insert(matchPlayers).values([
+          { matchId: created.id, seat: 0, userId: users[0]! },
+          { matchId: created.id, seat: 1, userId: users[1]! },
+        ])
+        return { ok: true, matchId: created.id, code, created: true } as const
+      }
+      throw new Error('invitation code collision')
+    })
+
   /** The saved duration of a finished match, or null if it is not finished (used to reconcile after lost answers). */
   const committedResult = async (matchId: string) => {
     const [row] = await db.select({ status: matches.status, durationMs: matches.durationMs }).from(matches).where(eq(matches.id, matchId))
@@ -390,7 +445,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     )
   }
 
-  return { snapshot, admit, claimStart, publishable, beat, renewLeases, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy, sweepOwnerLost, liveSessions }
+  return { snapshot, admit, claimStart, publishable, beat, renewLeases, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy, createRematch, sweepOwnerLost, liveSessions }
 }
 
 export type AdmissionRepository = ReturnType<typeof createAdmissionRepository>
