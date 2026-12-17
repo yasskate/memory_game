@@ -189,6 +189,8 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     hook?: (attempt: number) => Promise<void>,
     then?: () => void | Promise<void>,
     attempt = 0,
+    /** Whether a failed publication is still worth retrying; a cancelled match's game is gone but its view is not. */
+    keepGoing: () => boolean = () => isCurrent(code, game),
   ): Promise<void> => {
     try {
       await hook?.(attempt)
@@ -196,7 +198,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     } catch (error) {
       log('error', 'match state not published', { err: sanitizeError(error), matchId: game.matchId, attempt })
       scheduler.setTimeout(
-        () => void registry.enqueue(code, async () => (isCurrent(code, game) ? publishState(code, game, hook, then, attempt + 1) : undefined)).catch(() => undefined),
+        () => void registry.enqueue(code, async () => (keepGoing() ? publishState(code, game, hook, then, attempt + 1, keepGoing) : undefined)).catch(() => undefined),
         Math.min(30_000, 1_000 * 2 ** attempt),
       )
       return
@@ -243,7 +245,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     }
     if (committed && finished(game)) return announce(code, game, committed.durationMs)
     games.delete(code)
-    await publish(code)
+    await publishState(code, game, hooks?.beforeStatePublish, undefined, 0, () => true)
   }
 
   const finish = async (code: string, game: Game) => {
@@ -275,7 +277,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
    * Starts the match, only when both seats have a live connection on this process (being seated is not enough)
    * and the two clients share enough faces. `claimStart` is the one door: the database decides the owner.
    */
-  const maybeStart = async (code: string, snapshot: RoomSnapshot): Promise<boolean> => {
+  const maybeStart = async (code: string, snapshot: RoomSnapshot, attempt = 0): Promise<boolean> => {
     if (games.has(code) || snapshot.status !== 'waiting' || hooks?.noStart) return false
     const live = registry.occupants(code)
     if (live.length !== 2 || live.some(occupant => !occupant.socket.connected)) return false
@@ -284,9 +286,9 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     if (faces.length < pairs) return false
     const deck = createDeck(pairs, faces, random)
     const firstTurn: Seat = random() < 0.5 ? 0 : 1
-    await hooks?.beforeClaim?.()
     const bothLive = () => ([0, 1] as const).every(seat => registry.occupants(code).some(occupant => occupant.seat === seat && occupant.socket.connected))
     try {
+      await hooks?.beforeClaim?.()
       const claim = await admission.claimStart(snapshot.matchId, instanceId, bothLive)
       await hooks?.afterStartCommit?.()
       if (!claim.ok) {
@@ -296,7 +298,16 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     } catch (error) {
       // The answer may have been lost after the commit: the database says whether this process started the match.
       log('error', 'match start answer lost', { err: sanitizeError(error), matchId: snapshot.matchId })
-      return confirmStart(code, snapshot, deck, firstTurn, 0)
+      const confirmed = await confirmStart(code, snapshot, deck, firstTurn, 0)
+      if (confirmed === 'not-started') {
+        // The claim did not commit: try again while the match is waiting and both players are still here. A
+        // refusal that is an answer (not-ready, not-owner, quota) is not an error and ends the retries.
+        scheduler.setTimeout(
+          () => void registry.enqueue(code, async () => void (games.has(code) ? undefined : await maybeStart(code, snapshot, attempt + 1))).catch(() => undefined),
+          Math.min(30_000, 1_000 * 2 ** attempt),
+        )
+      }
+      return confirmed === 'started'
     }
     await begin(code, snapshot, deck, firstTurn)
     return true
@@ -307,18 +318,25 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
    * game is created from the deck and first turn still in memory (otherwise nothing would ever end the match).
    * If the database cannot be asked, the question is retried through the room's queue with growing waits.
    */
-  const confirmStart = async (code: string, snapshot: RoomSnapshot, deck: GameCard[], firstTurn: Seat, attempt: number): Promise<boolean> => {
+  const confirmStart = async (code: string, snapshot: RoomSnapshot, deck: GameCard[], firstTurn: Seat, attempt: number): Promise<'started' | 'not-started' | 'unknown'> => {
     try {
-      if (!(await admission.startedBy(snapshot.matchId, instanceId))) return false
+      if (!(await admission.startedBy(snapshot.matchId, instanceId))) return 'not-started'
       if (!games.has(code)) await begin(code, snapshot, deck, firstTurn)
-      return true
+      return 'started'
     } catch (error) {
       log('error', 'match start not confirmed', { err: sanitizeError(error), matchId: snapshot.matchId, attempt })
       scheduler.setTimeout(
-        () => void registry.enqueue(code, async () => void (games.has(code) ? undefined : await confirmStart(code, snapshot, deck, firstTurn, attempt + 1))).catch(() => undefined),
+        () =>
+          void registry
+            .enqueue(code, async () => {
+              if (games.has(code)) return
+              // Confirmed at last that the claim never committed: the start itself is tried again.
+              if ((await confirmStart(code, snapshot, deck, firstTurn, attempt + 1)) === 'not-started') await maybeStart(code, snapshot, attempt + 1)
+            })
+            .catch(() => undefined),
         Math.min(30_000, 1_000 * 2 ** attempt),
       )
-      return false
+      return 'unknown'
     }
   }
 

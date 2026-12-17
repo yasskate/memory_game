@@ -559,4 +559,44 @@ describe('the result', () => {
     await until('the card shows up', () => { ctx.clock.advance(1_000); return view(ctx.clients[ctx.deal.first]).board[card]!.state === 'up' })
     expect(view(ctx.clients[idle(ctx)]).board[card]!.state).toBe('up')
   })
+
+  it('a failed start is retried while both players stay, and the match starts without anybody rejoining', async () => {
+    let claims = 0
+    const ctx = await setup({ startGame: false, hooks: { beforeClaim: async () => { if (claims++ === 0) throw new Error('database down at the claim') } } })
+    await ctx.join(ctx.clients[0])
+    await ctx.join(ctx.clients[1])
+    expect((await matchRow(ctx.matchId)).status).toBe('waiting')
+    await until('started by the retry', () => { ctx.clock.advance(1_000); return view(ctx.clients[0])?.phase === 'playing' })
+    expect((await matchRow(ctx.matchId)).status).toBe('playing')
+    expect(claims).toBe(2)
+  })
+
+  it('the start retry stops when a player is no longer there', async () => {
+    let claims = 0
+    const ctx = await setup({ startGame: false, hooks: { beforeClaim: async () => { claims++; throw new Error('database down at the claim') } } })
+    await ctx.join(ctx.clients[0])
+    await ctx.join(ctx.clients[1])
+    const id = ctx.clients[1].socket.id!
+    ctx.clients[1].socket.close()
+    await until('the server saw the player leave', () => !ctx.server.realtime.io.sockets.sockets.has(id))
+    ctx.clock.advance(60_000)
+    expect(await ctx.flip(0, 0)).toEqual({ ok: false, error: 'invalid' }) // queue barrier: the retry task has run
+    ctx.clock.advance(60_000)
+    expect(await ctx.flip(0, 0)).toEqual({ ok: false, error: 'invalid' })
+    expect(claims).toBe(1)
+    expect((await matchRow(ctx.matchId)).status).toBe('waiting')
+  })
+
+  it('a cancellation whose publication fails once still reaches both players', async () => {
+    let armed = false
+    const ctx = await setup({
+      hooks: { beforeResultPersist: async () => { throw new Error('database down') }, beforeStatePublish: async attempt => { if (armed && attempt === 0) { armed = false; throw new Error('blip') } } },
+    })
+    const { winner, last } = await playToLastFlip(ctx)
+    armed = true
+    const finalFlip = ctx.flip(winner, last[1]!)
+    await until('cancelled and told', () => { ctx.clock.advance(5_000); return ctx.clients.every(client => view(client).cancelReason === 'persistence-failure') })
+    await finalFlip
+    expect((await matchRow(ctx.matchId)).status).toBe('cancelled')
+  })
 })
