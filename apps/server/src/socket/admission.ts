@@ -110,6 +110,19 @@ const leaseOf = async (tx: Tx, matchId: string) => {
   return { owner: rows[0]?.owner ?? null, leftMs: Number(rows[0]?.left ?? 0) }
 }
 
+/**
+ * Makes this instance's registration and heartbeat fresh, inside the transaction that is about to write
+ * `owner_instance`: the row exists (the cleanup may have purged an idle instance) and an instance that sat idle for
+ * minutes cannot be judged dead by the sweep the moment it takes a room or starts a match. It comes right after
+ * the caller's session and user rows and before the match rows, which is also the order the sweep locks in
+ * (instance row, then matches), so the two cannot deadlock.
+ */
+const touchInstance = (tx: Tx, instanceId: string) =>
+  tx.execute(
+    sql`insert into server_instances (id, heartbeat_at) values (${instanceId}, clock_timestamp())
+        on conflict (id) do update set heartbeat_at = clock_timestamp()`,
+  )
+
 export const createAdmissionRepository = ({ db }: { db: Db }) => {
   /** Read-only view of a match by code (leave and presence refreshes). */
   const snapshot = (code: string) => loadSnapshot(db, eq(matches.code, code))
@@ -121,6 +134,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
   const admit = ({ userId, sessionId, code, instanceId }: { userId: string; sessionId: string; code: string; instanceId: string }): Promise<Admission> =>
     db.transaction(async (tx: Tx) => {
       if (!(await authorize(tx, userId, sessionId))) return { ok: false, error: 'unauthorized' } as const
+      await touchInstance(tx, instanceId)
       const match = await lockMatch(tx, code)
       if (!match) return { ok: false, error: 'not-found' } as const
       if (match.status === 'expired' || match.status === 'cancelled') return stateFailure(match.status)
@@ -171,6 +185,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       const peek = await tx.select({ userId: matchPlayers.userId }).from(matchPlayers).where(eq(matchPlayers.matchId, matchId))
       const ids = peek.flatMap(row => (row.userId ? [row.userId] : [])).sort()
       for (const id of ids) if (!(await touchUserActivity(tx, id))) return { ok: false, error: 'not-ready' } as const
+      await touchInstance(tx, instanceId)
 
       const [match] = await tx
         .select({ status: matches.status, expiresAt: matches.expiresAt, owner: matches.ownerInstance, lease: matches.leaseExpiresAt })
@@ -299,16 +314,25 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
    * cancelling them. One statement that re-checks `status = 'playing'` on the locked row, so two instances sweeping
    * at once cancel each match exactly once. Returns how many it cancelled.
    */
-  const sweepOwnerLost = async () => {
-    const { rows } = await db.execute(
-      sql`update matches set status = 'cancelled', cancel_reason = 'owner-lost', finished_at = clock_timestamp()
-          where status = 'playing'
-            and (owner_instance is null
-                 or owner_instance in (select id from server_instances where heartbeat_at < clock_timestamp() - ${sql.raw(`${OWNER_LOST_AFTER_MS} * interval '1 millisecond'`)}))
-          returning id`,
-    )
-    return rows.length
-  }
+  const sweepOwnerLost = (afterLock?: () => Promise<void>) =>
+    db.transaction(async (tx: Tx) => {
+      // The instance rows are the coordination point: the dead ones are locked first (READ COMMITTED re-checks the
+      // staleness on the latest version of a row that was just updated), so a heartbeat that lands first is seen and
+      // one that lands later waits for this transaction. Only matches of the instances locked here are cancelled.
+      const dead = await tx.execute<{ id: string }>(
+        sql`select id from server_instances
+            where heartbeat_at < clock_timestamp() - ${sql.raw(`${OWNER_LOST_AFTER_MS} * interval '1 millisecond'`)} for update`,
+      )
+      await afterLock?.()
+      const owners = dead.rows.map(row => sql`${row.id}::uuid`)
+      const { rows } = await tx.execute(
+        sql`update matches set status = 'cancelled', cancel_reason = 'owner-lost', finished_at = clock_timestamp()
+            where status = 'playing'
+              and (owner_instance is null ${owners.length > 0 ? sql`or owner_instance in (${sql.join(owners, sql`, `)})` : sql``})
+            returning id`,
+      )
+      return rows.length
+    })
 
   /** Which of these sessions still exist and have not expired (the database clock decides). */
   const liveSessions = async (ids: string[]) => {

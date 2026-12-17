@@ -38,6 +38,8 @@ import { createRoomRegistry, type RealtimeSocket, type SocketData } from './room
 const LEASE_SAFETY_MARGIN_MS = 10_000
 /** Every instance looks for dead owners this often, and revalidates its sockets' sessions at the second interval. */
 const SWEEP_MS = 60_000
+/** Shutdown waits this long for its cancellations and their publications; the owner-lost sweep is the fallback. */
+const DRAIN_MAX_MS = 10_000
 const SESSION_REVALIDATION_MS = 10 * 60_000
 
 const RATE_KIND = { [ROOM_JOIN_LIMIT.name]: 'room-join', [CARD_FLIP_LIMIT.name]: 'card-flip', [REMATCH_REQUEST_LIMIT.name]: 'rematch-request' } as const
@@ -107,8 +109,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
   // Sockets are connections the HTTP server waits on: close them first so shutdown does not hang on them.
   app.addHook('preClose', async () => {
     await drain()
-    clearInterval(timer)
-    periodic.forEach(clearInterval)
+    stoppers.forEach(stop => stop())
     await notifier?.close()
     io.disconnectSockets(true)
     io.engine.close()
@@ -130,8 +131,8 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     hooks,
   })
   let draining = false
-  let timer: NodeJS.Timeout | undefined
-  const periodic: NodeJS.Timeout[] = []
+  /** Stops the repeating tasks (heartbeat, sweep, session check) on shutdown. */
+  const stoppers: (() => void)[] = []
 
   /** Typed command: zod before anything runs, an `invalid` answer otherwise, and never a thrown error to the client. */
   const command = <S extends z.ZodType, R extends { ok: boolean }>(
@@ -247,6 +248,8 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     const tokens = new Map(codes.map(code => [code, registry.tokenOf(code)]))
     const held = await admission.renew(instanceId, codes)
     await hooks?.afterRenew?.()
+    // The sweep may have cancelled a match this process still plays (its beat was late): learn it, tell the players.
+    void match.reconcileOwned()
     for (const code of codes) {
       const leftMs = held.get(code)
       if (leftMs === undefined) {
@@ -265,8 +268,18 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         .catch(failed('room revalidation failed'))
     }
   }
-  /** Cancels the matches whose owner died (ADR-0011): at boot and every minute, on any instance. */
-  const sweep = () => admission.sweepOwnerLost()
+  /** Cancels the matches whose owner died (ADR-0011). */
+  const sweep = () => admission.sweepOwnerLost(hooks?.afterSweepLock)
+  /**
+   * The minute of the sweep: only while this process has sockets, rooms or matches. An idle process makes no query
+   * at all, so staging can sleep (ADR-0016); the players of a dead owner reconnect to a process that is then active,
+   * and the daily cleanup (ADR-0017) is the last backup. See docs/architecture/multiplayer.md.
+   */
+  const sweepTick = async () => {
+    const active = io.engine.clientsCount > 0 || registry.codes().length > 0 || match.activeCount() > 0
+    hooks?.onSweepTick?.(active)
+    if (active) await sweep()
+  }
   /** Disconnects the sockets whose session was revoked or expired; the match sees a normal absence (pause, grace). */
   const revalidateSessions = async () => {
     const connected = [...io.sockets.sockets.values()]
@@ -276,21 +289,43 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
       if (!alive.has(socket.data.sessionId)) socket.conn.close()
     }
   }
-  if (versusEnabled && heartbeatOn) {
-    void sweep().catch(failed('owner-lost sweep failed'))
-    periodic.push(
-      setInterval(() => void sweep().catch(failed('owner-lost sweep failed')), SWEEP_MS).unref(),
-      setInterval(() => void revalidateSessions().catch(failed('session revalidation failed')), SESSION_REVALIDATION_MS).unref(),
-    )
+  /** Repeats `task` every `ms` on the injected scheduler, the next run only after the previous one finished. */
+  const every = (ms: number, label: string, task: () => Promise<void>) => {
+    let handle: unknown
+    let stopped = false
+    const arm = () => {
+      handle = scheduler.setTimeout(() => void task().catch(failed(label)).finally(() => !stopped && arm()), ms)
+    }
+    arm()
+    stoppers.push(() => {
+      stopped = true
+      scheduler.clearTimeout(handle)
+    })
   }
-  if (versusEnabled && heartbeatOn) timer = setInterval(() => void heartbeat().catch(failed('heartbeat failed')), heartbeatMs).unref()
+  if (versusEnabled && heartbeatOn) {
+    every(heartbeatMs, 'heartbeat failed', heartbeat)
+    every(SWEEP_MS, 'owner-lost sweep failed', sweepTick)
+    every(SESSION_REVALIDATION_MS, 'session revalidation failed', revalidateSessions)
+  }
 
   /** SIGTERM: stop admitting, give every lease back and close the sockets of waiting rooms so clients reconnect to the new process. */
-  async function drain() {
+  /** Idempotent: shutdown calls it from the signal handler and again from the server's own close. */
+  let drainRun: Promise<void> | undefined
+  function drain() {
+    return (drainRun ??= runDrain())
+  }
+  async function runDrain() {
     draining = true
     // Rule 29: the matches in progress that this process owns are cancelled, and the players are told, before the
     // sockets close. Waiting rooms are not lost: their leases are given back below.
-    if (versusEnabled) await match.cancelAll('server-update')
+    if (versusEnabled) {
+      match.setDraining()
+      // Bounded: if the database stays down the matches are left to the owner-lost sweep of another instance.
+      let bound: unknown
+      const gaveUp = new Promise<void>(resolve => (bound = scheduler.setTimeout(resolve, DRAIN_MAX_MS)))
+      await Promise.race([match.cancelAll('server-update'), gaveUp])
+      scheduler.clearTimeout(bound)
+    }
     for (const socket of io.sockets.sockets.values()) {
       const held = socket.data.membership
       if (!held) continue

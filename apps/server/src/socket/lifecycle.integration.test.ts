@@ -1,4 +1,5 @@
-import { createMatchResponseSchema, joinAckSchema } from '@memory-game/game'
+import { CARD_FACE_IDS, PAIRS_BY_DIFFICULTY, createDeck, createMatchResponseSchema, joinAckSchema } from '@memory-game/game'
+import type { RealtimeHooks } from './realtime'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { connectTestDatabase } from '../integration/database'
 import { cookieHeader, writeHeaders } from '../integration/identityApp'
@@ -29,9 +30,9 @@ interface Guest { id: string; cookie: string }
 type Client = { socket: TestSocket; rec: ReturnType<typeof recorder> }
 type View = { phase: string; cancelReason: string | null }
 
-const boot = async () => {
+const boot = async (options: { hooks?: RealtimeHooks; heartbeatMs?: number } = {}) => {
   const clock = createManualClock()
-  const server = await startServer(database, { autostart: true, clock: clock.now, scheduler: clock.scheduler, random: seededRandom(3) })
+  const server = await startServer(database, { autostart: true, clock: clock.now, scheduler: clock.scheduler, random: seededRandom(3), ...options })
   servers.push(server)
   return { server, clock }
 }
@@ -167,5 +168,183 @@ describe('session revalidation', () => {
     const { clients } = await challenge(server, ['Ana', 'Beto'])
     await server.realtime.revalidateSessions()
     expect(clients.every(client => client.socket.connected)).toBe(true)
+  })
+})
+
+/** The deck and first turn the server deals with seed 3 (deck first, then the turn). */
+const dealt = () => {
+  const random = seededRandom(3)
+  const deck = createDeck(PAIRS_BY_DIFFICULTY.easy, CARD_FACE_IDS, random)
+  const first = random() < 0.5 ? 0 : 1
+  const pairs = new Map<number, number[]>()
+  deck.forEach((card, index) => pairs.set(card.pairId, [...(pairs.get(card.pairId) ?? []), index]))
+  return { first: first as 0 | 1, pairs: [...pairs.values()] }
+}
+const gate = () => {
+  let open: () => void = () => undefined
+  let reachedNow: () => void = () => undefined
+  const reached = new Promise<void>(resolve => (reachedNow = resolve))
+  const wait = () => new Promise<void>(resolve => { reachedNow(); open = resolve })
+  return { wait, reached, open: () => open() }
+}
+
+describe('an idle process and the heartbeat row', () => {
+  it('a process idle for minutes that then starts a match is not swept as dead', async () => {
+    const { server: a } = await boot()
+    const { server: b } = await boot()
+    await age(a.instanceId) // idle: it has not beaten for 3 minutes
+    const { matchId } = await challenge(a, ['Ana', 'Beto'])
+    expect(await b.realtime.sweep()).toBe(0)
+    expect((await matchRow(matchId)).status).toBe('playing')
+  })
+
+  it('a registration purged by the cleanup does not break the next admission', async () => {
+    const { server: a } = await boot()
+    await database.pool.query('delete from server_instances where id = $1', [a.instanceId])
+    const { matchId, clients } = await challenge(a, ['Ana', 'Beto'], false)
+    expect(view(clients[0])).toBeDefined()
+    expect((await matchRow(matchId)).owner_instance).toBe(a.instanceId)
+  })
+
+  it('a heartbeat that renews while the sweep waits for the instance row keeps the match', async () => {
+    const { server: a } = await boot()
+    const { server: b } = await boot()
+    const { matchId } = await challenge(a, ['Ana', 'Beto'])
+    await age(a.instanceId)
+    // The owner's renewal is in progress (row updated, not yet committed) when the sweep looks.
+    const holder = await lockHolder(database, 'update server_instances set heartbeat_at = clock_timestamp() where id = $1', [a.instanceId])
+    try {
+      const sweeping = b.realtime.sweep()
+      await holder.blockedByHolder()
+      await holder.commit()
+      expect(await sweeping).toBe(0)
+    } finally {
+      await holder.release()
+    }
+    expect((await matchRow(matchId)).status).toBe('playing')
+  })
+
+  it('a sweep that already locked the dead owner wins over a late heartbeat, and the owner learns it', async () => {
+    const reached = gate()
+    const { server: a } = await boot()
+    const { server: b } = await boot({ hooks: { afterSweepLock: reached.wait } })
+    const { matchId, clients } = await challenge(a, ['Ana', 'Beto'])
+    await age(a.instanceId)
+    const sweeping = b.realtime.sweep()
+    await reached.reached
+    const beating = a.realtime.heartbeat() // blocks on the row the sweep holds
+    reached.open()
+    expect(await sweeping).toBe(1)
+    await beating
+    expect(await matchRow(matchId)).toMatchObject({ status: 'cancelled', cancel_reason: 'owner-lost' })
+    for (const client of clients) await until('told', () => view(client).cancelReason === 'owner-lost')
+  })
+})
+
+describe('SIGTERM in detail', () => {
+  it('a start whose claim is in flight when SIGTERM arrives is cancelled with server-update', async () => {
+    const claim = gate()
+    const { server } = await boot({ hooks: { beforeClaim: claim.wait } })
+    const guests = [await guest(server, 'Ana'), await guest(server, 'Beto')] as [Guest, Guest]
+    const made = await server.app.inject({ method: 'POST', url: '/api/matches', headers: writeHeaders(guests[0].cookie), payload: { difficulty: 'easy' } })
+    const { code, matchId } = createMatchResponseSchema.parse(made.json())
+    const clients = [await connect(server, guests[0]), await connect(server, guests[1])] as [Client, Client]
+    await clients[0].socket.emitWithAck('room:join', { code })
+    void clients[1].socket.emitWithAck('room:join', { code }).catch(() => undefined)
+    await claim.reached
+    const draining = server.realtime.drain()
+    claim.open()
+    await draining
+    expect(await matchRow(matchId)).toMatchObject({ status: 'cancelled', cancel_reason: 'server-update' })
+    for (const client of clients) expect(view(client)).toMatchObject({ phase: 'cancelled', cancelReason: 'server-update' })
+  })
+
+  const drainWithRetries = async (hooks: RealtimeHooks) => {
+    const { server, clock } = await boot({ hooks })
+    const played = await challenge(server, ['Ana', 'Beto'])
+    let done = false
+    const draining = server.realtime.drain().then(() => void (done = true))
+    await until('drained', () => { clock.advance(1_000); return done })
+    await draining
+    return { server, ...played }
+  }
+
+  it('waits for a cancellation that failed once, and tells the players before closing', async () => {
+    let attempts = 0
+    const { matchId, clients } = await drainWithRetries({ beforeCancel: async () => { if (attempts++ === 0) throw new Error('database blip') } })
+    expect(await matchRow(matchId)).toMatchObject({ status: 'cancelled', cancel_reason: 'server-update' })
+    for (const client of clients) expect(view(client)).toMatchObject({ phase: 'cancelled', cancelReason: 'server-update' })
+  })
+
+  it('waits for a final publication that failed once', async () => {
+    let armed = false
+    const { server, clock } = await boot({ hooks: { beforeStatePublish: async () => { if (armed) { armed = false; throw new Error('publish blip') } } } })
+    const { clients } = await challenge(server, ['Ana', 'Beto'])
+    armed = true
+    let done = false
+    const draining = server.realtime.drain().then(() => void (done = true))
+    await until('drained', () => { clock.advance(1_000); return done })
+    await draining
+    for (const client of clients) expect(view(client)).toMatchObject({ phase: 'cancelled', cancelReason: 'server-update' })
+  })
+
+  it('a result being saved at SIGTERM is saved and announced, not cancelled', async () => {
+    const save = gate()
+    const { server, clock } = await boot({ hooks: { beforeResultPersist: save.wait } })
+    const { matchId, clients } = await challenge(server, ['Ana', 'Beto'])
+    const deal = dealt()
+    const first = deal.first
+    const flip = (index: number) => clients[first].socket.emitWithAck('card:flip', { matchId, cardIndex: index })
+    for (const pair of deal.pairs.slice(0, -1)) { await flip(pair[0]!); await flip(pair[1]!) }
+    const last = deal.pairs.at(-1)!
+    await flip(last[0]!)
+    const finalFlip = flip(last[1]!)
+    await save.reached
+    let done = false
+    const draining = server.realtime.drain().then(() => void (done = true))
+    save.open()
+    expect(await finalFlip).toEqual({ ok: true })
+    await until('drained', () => { clock.advance(1_000); return done })
+    await draining
+    expect((await matchRow(matchId)).status).toBe('finished')
+    for (const client of clients) expect(client.rec.named('match:finished')).toHaveLength(1)
+  })
+
+  it('gives up after the bound, leaving the match to the owner-lost sweep', async () => {
+    const { server, clock } = await boot({ hooks: { beforeCancel: async () => { throw new Error('database down') } } })
+    const { matchId, clients } = await challenge(server, ['Ana', 'Beto'])
+    let done = false
+    void server.realtime.drain().then(() => void (done = true))
+    await until('gave up', () => { clock.advance(1_000); return done })
+    expect((await matchRow(matchId)).status).toBe('playing')
+    await until('sockets closed', () => clients.every(client => !client.socket.connected))
+  })
+})
+
+describe('the periodic sweep while idle', () => {
+  const ticks = (store: boolean[]): RealtimeHooks => ({ onSweepTick: active => void store.push(active) })
+
+  it('an idle process does nothing on its minutes and an active one sweeps', async () => {
+    const store: boolean[] = []
+    const { server: dead } = await boot()
+    const { matchId } = await challenge(dead, ['Ana', 'Beto'])
+    await age(dead.instanceId)
+    const { server, clock } = await boot({ hooks: ticks(store), heartbeatMs: 20_000 })
+    const step = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        const before = store.length
+        clock.advance(60_000)
+        await until('a tick', () => store.length > before)
+      }
+    }
+    await step(3)
+    expect(store).toEqual([false, false, false])
+    expect((await matchRow(matchId)).status).toBe('playing') // nothing swept: no query was made
+    // A player connects: the process is active and the next minute sweeps the dead owner's match.
+    const other = await guest(server, 'Cris')
+    await connect(server, other)
+    await step(1)
+    expect(store.at(-1)).toBe(true)
+    await until('swept', async () => (await matchRow(matchId)).status === 'cancelled')
   })
 })
