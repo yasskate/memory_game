@@ -31,6 +31,9 @@ export const ROOM_LEASE_MS = 60_000
 /** A client whose join is answered `moved` keeps asking this long: a full lease plus a margin to reconnect. */
 export const MOVED_RETRY_MAX_MS = ROOM_LEASE_MS + 30_000
 
+/** A `moved` answer may ask for more (a dead owner that is not yet sweepable), but the wait never exceeds this. */
+export const MOVED_RETRY_HARD_CAP_MS = 3 * 60_000
+
 /** An owner with active matches and no heartbeat for this long is considered dead (`cancel_reason = 'owner-lost'`). */
 export const OWNER_LOST_AFTER_MS = 2 * 60_000
 

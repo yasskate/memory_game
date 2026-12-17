@@ -3,6 +3,7 @@ import { and, asc, eq, sql } from 'drizzle-orm'
 import { touchUserActivity } from '../auth/activity'
 import type { Database } from '../db/client'
 import { matchPlayers, matches, serverInstances, user } from '../db/schema'
+import { sweepOwnerLostIn } from '../cleanup/ownerSweep'
 import { authorize, clock, lockMatch, type Tx } from '../matches/repository'
 
 // Room admission and the start claim (phase 5, PR 5). Lock order (cleanup/deleteGuest.ts): the caller's
@@ -35,7 +36,7 @@ export interface RoomSnapshot {
 export type AdmitFailure =
   | { ok: false; error: 'unauthorized' }
   /** A live lease belongs to another process: the caller answers `moved` and seats nobody. */
-  | { ok: false; error: 'not-owner'; retryAfterSeconds: number }
+  | { ok: false; error: 'not-owner'; retryAfterSeconds: number; /** A match in progress whose owner is already past the 2 minutes: the caller sweeps and asks again. */ ownerGone?: true }
   | { ok: false; error: 'not-found' | 'expired' | 'cancelled' | 'full' }
   | { ok: false; error: 'quota-exceeded'; limit: { kind: 'active-matches'; max: number } }
 /** `leaseMs`: what is left of the lease just taken or renewed (0 when the match is not waiting). */
@@ -137,7 +138,12 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       await touchInstance(tx, instanceId)
       const match = await lockMatch(tx, code)
       if (!match) return { ok: false, error: 'not-found' } as const
-      if (match.status === 'expired' || match.status === 'cancelled') return stateFailure(match.status)
+      let current = (await loadSnapshot(tx, eq(matches.id, match.id)))!
+      const mine = current.players.find(player => player.userId === userId)
+      // A participant who comes back to a match that is over sees how it ended (read-only); anyone else is refused.
+      if (match.status === 'expired' || match.status === 'cancelled') {
+        return mine ? ({ ok: true, seat: mine.seat, snapshot: current, leaseMs: 0 } as const) : stateFailure(match.status)
+      }
 
       // Another process may hold a live lease: say so before anything is written. The lease itself is taken
       // only once the admission succeeded, so a failed one commits nothing.
@@ -147,10 +153,21 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
           return { ok: false, error: 'not-owner', retryAfterSeconds: Math.max(1, Math.ceil(held.leftMs / 1000)) } as const
         }
       }
-      // A match in progress lives in memory on the process that started it: nobody else can serve it.
-      if (match.status === 'playing') {
+      // A match in progress lives in memory on the process that started it: nobody else can serve it. If its
+      // owner is already past the 2 minutes the caller sweeps (outside this transaction, in the sweep's lock
+      // order) and asks again; otherwise it is told how long until the owner can be swept.
+      if (mine && match.status === 'playing') {
         const held = await leaseOf(tx, match.id)
-        if (held.owner !== instanceId) return { ok: false, error: 'not-owner', retryAfterSeconds: 5 } as const
+        if (held.owner !== instanceId) {
+          const { rows } = await tx.execute<{ stale_in: number | null }>(
+            sql`select (extract(epoch from (heartbeat_at + ${sql.raw(`${OWNER_LOST_AFTER_MS} * interval '1 millisecond'`)} - clock_timestamp())) * 1000)::float8 as stale_in
+                from server_instances where id = ${held.owner}`,
+          )
+          const staleInMs = held.owner === null || rows.length === 0 ? 0 : Number(rows[0]?.stale_in ?? 0)
+          return staleInMs <= 0
+            ? ({ ok: false, error: 'not-owner', retryAfterSeconds: 1, ownerGone: true } as const)
+            : ({ ok: false, error: 'not-owner', retryAfterSeconds: Math.ceil(staleInMs / 1000) + 1 } as const)
+        }
       }
       const acquire = async () => {
         if (match.status !== 'waiting') return 0
@@ -161,8 +178,6 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
         return Number(rows[0]?.ms ?? 0)
       }
 
-      let current = (await loadSnapshot(tx, eq(matches.id, match.id)))!
-      const mine = current.players.find(player => player.userId === userId)
       if (mine) return { ok: true, seat: mine.seat, snapshot: current, leaseMs: await acquire() } as const
       if (match.status !== 'waiting' || current.players.some(player => player.seat === 1)) return stateFailure(match.status)
 
@@ -315,24 +330,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
    * at once cancel each match exactly once. Returns how many it cancelled.
    */
   const sweepOwnerLost = (afterLock?: () => Promise<void>) =>
-    db.transaction(async (tx: Tx) => {
-      // The instance rows are the coordination point: the dead ones are locked first (READ COMMITTED re-checks the
-      // staleness on the latest version of a row that was just updated), so a heartbeat that lands first is seen and
-      // one that lands later waits for this transaction. Only matches of the instances locked here are cancelled.
-      const dead = await tx.execute<{ id: string }>(
-        sql`select id from server_instances
-            where heartbeat_at < clock_timestamp() - ${sql.raw(`${OWNER_LOST_AFTER_MS} * interval '1 millisecond'`)} for update`,
-      )
-      await afterLock?.()
-      const owners = dead.rows.map(row => sql`${row.id}::uuid`)
-      const { rows } = await tx.execute(
-        sql`update matches set status = 'cancelled', cancel_reason = 'owner-lost', finished_at = clock_timestamp()
-            where status = 'playing'
-              and (owner_instance is null ${owners.length > 0 ? sql`or owner_instance in (${sql.join(owners, sql`, `)})` : sql``})
-            returning id`,
-      )
-      return rows.length
-    })
+    db.transaction((tx: Tx) => sweepOwnerLostIn(text => tx.execute(sql.raw(text)), afterLock))
 
   /** Which of these sessions still exist and have not expired (the database clock decides). */
   const liveSessions = async (ids: string[]) => {

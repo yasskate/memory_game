@@ -1,5 +1,6 @@
 import {
   FLIP_ACK_TIMEOUT_MS,
+  MOVED_RETRY_HARD_CAP_MS,
   MOVED_RETRY_MAX_MS,
   VERSION_RETRY_INTERVAL_MS,
   VERSION_RETRY_MAX_MS,
@@ -78,6 +79,8 @@ const JOIN_RETRY_DELAY_MS = 1_000
 const MOVED_MIN_DELAY_MS = 1_000
 const MOVED_STEP_MS = 1_000
 const MOVED_MAX_DELAY_MS = 10_000
+/** Added to what the server says it needs before the owner can be swept. */
+const MOVED_SERVER_SLACK_MS = 15_000
 
 const TERMINAL_PHASES: readonly RoomPhase[] = ['cancelled', 'expired']
 const DISCONNECTED: LocalFailure = { ok: false, error: 'disconnected' }
@@ -120,6 +123,8 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   const recoveryRef = useRef<{
     epoch: number
     startedAt: number
+    /** When the wait ends: the usual time, or later when the server says the owner can only be swept later (capped). */
+    deadlineAt: number
     count: number
     retry?: ReturnType<typeof setTimeout>
     deadline?: ReturnType<typeof setTimeout>
@@ -158,7 +163,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       const known = minRetryRef.current?.epoch === recovery.epoch ? minRetryRef.current.at : 0
       minRetryRef.current = { epoch: recovery.epoch, at: Math.max(known, Date.now() + retryAfterSeconds * 1000) }
       const backoff = Math.min(MOVED_MIN_DELAY_MS + recovery.count++ * MOVED_STEP_MS, MOVED_MAX_DELAY_MS)
-      const untilDeadline = Math.max(0, recovery.startedAt + MOVED_RETRY_MAX_MS - Date.now())
+      const untilDeadline = Math.max(0, recovery.deadlineAt - Date.now())
       const delay = Math.min(Math.max(backoff, retryAfterSeconds * 1000), untilDeadline)
       recovery.retry = setTimeout(() => {
         recovery.retry = undefined
@@ -247,16 +252,25 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
         let recovery = recoveryRef.current
         if (recovery?.epoch !== epoch) {
           clearRecovery()
-          const started: NonNullable<typeof recovery> = { epoch, startedAt: Date.now(), count: 0 }
+          const at = Date.now()
+          const started: NonNullable<typeof recovery> = { epoch, startedAt: at, deadlineAt: at + MOVED_RETRY_MAX_MS, count: 0 }
           recovery = recoveryRef.current = started
           setRecovering(true)
+        }
+        // A dead owner cannot be swept before its time: wait for what the server says, plus a margin, but never past the cap.
+        const wanted = Date.now() + (result.retryAfterSeconds ?? 0) * 1000 + MOVED_SERVER_SLACK_MS
+        const deadlineAt = Math.min(recovery.startedAt + MOVED_RETRY_HARD_CAP_MS, Math.max(recovery.deadlineAt, wanted))
+        if (deadlineAt > recovery.deadlineAt || recovery.deadline === undefined) {
+          const current = recovery
+          current.deadlineAt = deadlineAt
+          clearTimeout(current.deadline)
           // The end of the wait does not depend on another answer ever arriving.
-          started.deadline = setTimeout(() => {
-            if (recoveryRef.current !== started) return
+          current.deadline = setTimeout(() => {
+            if (recoveryRef.current !== current) return
             clearRecovery()
             expiredEpochRef.current = epoch
             setError({ kind: 'join-failed', error: 'moved' })
-          }, MOVED_RETRY_MAX_MS)
+          }, Math.max(0, deadlineAt - Date.now()))
         }
         scheduleRetry(recovery, result.retryAfterSeconds)
         return { result, stale: false }
@@ -286,7 +300,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       // deadline, and after it the single attempt still honors the hint.
       const recovery = recoveryRef.current
       const minimum = minRetryRef.current?.epoch === epoch ? minRetryRef.current.at : 0
-      const limit = recovery?.epoch === epoch ? recovery.startedAt + MOVED_RETRY_MAX_MS : Infinity
+      const limit = recovery?.epoch === epoch ? recovery.deadlineAt : Infinity
       const wait = Math.min(minimum, limit) - Date.now()
       if (wait > 0) {
         clearTimeout(holdRef.current)

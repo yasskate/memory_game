@@ -58,6 +58,8 @@ export interface RealtimeHooks extends MatchHooks {
   afterLeaveSnapshot?: () => Promise<void>
   /** A join has entered its room's queue (after its rate limit, before any admission work). */
   joinQueued?: (code: string) => void
+  /** Shutdown is about to give the leases back. May stall it. */
+  beforeReleaseLease?: () => Promise<void>
   /** A heartbeat's renewal came back and is about to be applied. May pause it. */
   afterRenew?: () => Promise<void>
   /** A publication passed its database check and is about to be emitted. May pause it. */
@@ -316,15 +318,21 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
   }
   async function runDrain() {
     draining = true
+    const startedAt = clock()
+    /** Waits for `work` at most `ms` of the shutdown's one budget (the injected clock and scheduler); false if it ran out. */
+    const within = async (ms: number, work: Promise<unknown>) => {
+      let handle: unknown
+      const ran = await Promise.race([work.then(() => true), new Promise<false>(resolve => (handle = scheduler.setTimeout(() => resolve(false), Math.max(0, ms))))])
+      scheduler.clearTimeout(handle)
+      return ran
+    }
     // Rule 29: the matches in progress that this process owns are cancelled, and the players are told, before the
     // sockets close. Waiting rooms are not lost: their leases are given back below.
     if (versusEnabled) {
       match.setDraining()
-      // Bounded: if the database stays down the matches are left to the owner-lost sweep of another instance.
-      let bound: unknown
-      const gaveUp = new Promise<void>(resolve => (bound = scheduler.setTimeout(resolve, DRAIN_MAX_MS)))
-      await Promise.race([match.cancelAll('server-update'), gaveUp])
-      scheduler.clearTimeout(bound)
+      if (!(await within(DRAIN_MAX_MS, match.cancelAll('server-update')))) {
+        log('shutdown.bound-exhausted', { step: 'cancel' }) // the owner-lost sweep of another instance is the fallback
+      }
     }
     for (const socket of io.sockets.sockets.values()) {
       const held = socket.data.membership
@@ -334,7 +342,16 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
       // Transport close, so the client reconnects to the process that takes the rooms over.
       socket.conn.close()
     }
-    if (versusEnabled) await admission.releaseLease(instanceId)
+    if (versusEnabled) {
+      const release = (async () => {
+        await hooks?.beforeReleaseLease?.()
+        await admission.releaseLease(instanceId)
+      })()
+      // Same overall bound: whatever is left of it. A lease not given back expires by itself (ADR-0021).
+      if (!(await within(DRAIN_MAX_MS - (clock() - startedAt), release))) log('shutdown.bound-exhausted', { step: 'release-leases' })
+      void release.catch(() => undefined)
+    }
+    stoppers.forEach(stop => stop())
   }
 
   io.on('connection', socket => {
@@ -355,7 +372,13 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
       hooks?.joinQueued?.(code)
       return registry.enqueue(code, async () => {
         const asked = clock()
-        const result = await admission.admit({ userId: socket.data.userId, sessionId: socket.data.sessionId, code, instanceId })
+        let result = await admission.admit({ userId: socket.data.userId, sessionId: socket.data.sessionId, code, instanceId })
+        // The owner of this match in progress is already past the 2 minutes: cancel its matches now (the same locked
+        // sweep as the minute's) and ask again, so the player sees how the match ended instead of waiting for a tick.
+        if (!result.ok && result.error === 'not-owner' && result.ownerGone) {
+          await sweep()
+          result = await admission.admit({ userId: socket.data.userId, sessionId: socket.data.sessionId, code, instanceId })
+        }
         if (!result.ok) {
           // A live lease elsewhere: the client waits and asks again over a new connection.
           if (result.error === 'not-owner') return { ok: false, error: 'moved', retryAfterSeconds: result.retryAfterSeconds } as const

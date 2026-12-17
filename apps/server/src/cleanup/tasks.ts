@@ -1,5 +1,6 @@
 import type pg from 'pg'
 import { deleteInactiveGuests } from './deleteGuest'
+import { sweepOwnerLostIn } from './ownerSweep'
 
 // Daily cleanup (ADR-0017). Each step is one idempotent statement, so a failed run can simply be retried.
 // Inactive guests are deleted by deleteGuest.ts, before expired sessions are purged (a session is evidence of activity).
@@ -36,14 +37,21 @@ export const runCleanup = async (pool: pg.Pool): Promise<CleanupResult> => {
      where status = 'waiting' and expires_at <= now()`,
   )
 
-  const orphans = await pool.query(
-    `update matches set status = 'cancelled', cancel_reason = 'owner-lost', finished_at = now()
-     where status = 'playing'
-       and (owner_instance is null
-            or owner_instance in (select id from server_instances
-                                  where heartbeat_at < now() - $1::interval))`,
-    [OWNER_LOST_AFTER],
-  )
+  // The same locked sweep the instances run (ADR-0011): a live owner whose heartbeat just landed is never cancelled.
+  const orphans = await (async () => {
+    const client = await pool.connect()
+    try {
+      await client.query('begin')
+      const cancelled = await sweepOwnerLostIn(text => client.query(text))
+      await client.query('commit')
+      return cancelled
+    } catch (error) {
+      await client.query('rollback').catch(() => undefined)
+      throw error
+    } finally {
+      client.release()
+    }
+  })()
 
   const guests = await deleteInactiveGuests(pool, OWNER_LOST_AFTER)
 
@@ -70,7 +78,7 @@ export const runCleanup = async (pool: pg.Pool): Promise<CleanupResult> => {
 
   return {
     expiredChallenges: expired.rowCount ?? 0,
-    cancelledOrphans: orphans.rowCount ?? 0,
+    cancelledOrphans: orphans,
     deletedMatches: deletedMatches.rowCount ?? 0,
     deletedInstances: deletedInstances.rowCount ?? 0,
     expiredRateLimits: expiredRateLimits.rowCount ?? 0,

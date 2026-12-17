@@ -1,4 +1,5 @@
 import { CARD_FACE_IDS, PAIRS_BY_DIFFICULTY, createDeck, createMatchResponseSchema, joinAckSchema } from '@memory-game/game'
+import { runCleanup } from '../cleanup/tasks'
 import type { RealtimeHooks } from './realtime'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { connectTestDatabase } from '../integration/database'
@@ -346,5 +347,55 @@ describe('the periodic sweep while idle', () => {
     await step(1)
     expect(store.at(-1)).toBe(true)
     await until('swept', async () => (await matchRow(matchId)).status === 'cancelled')
+  })
+})
+
+describe('a player whose owner died', () => {
+  it('is told to wait until the owner can be swept, then the join sweeps and shows the owner-lost state', async () => {
+    const { server: a } = await boot()
+    const { server: b } = await boot()
+    const { guests, code, matchId } = await challenge(a, ['Ana', 'Beto'])
+    await age(a.instanceId, '90 seconds') // killed right after a beat: 30 s from being sweepable
+    const back = await connect(b, guests[1])
+    const moved = await back.socket.emitWithAck('room:join', { code })
+    expect(moved).toMatchObject({ ok: false, error: 'moved' })
+    expect((moved as { retryAfterSeconds: number }).retryAfterSeconds).toBeGreaterThanOrEqual(30)
+    expect((moved as { retryAfterSeconds: number }).retryAfterSeconds).toBeLessThanOrEqual(35)
+    await age(a.instanceId, '121 seconds') // the time has passed
+    expect(await back.socket.emitWithAck('room:join', { code })).toEqual({ ok: true, seat: 1 })
+    expect(await matchRow(matchId)).toMatchObject({ status: 'cancelled', cancel_reason: 'owner-lost' })
+    await until('the owner-lost state', () => view(back)?.phase === 'cancelled' && view(back).cancelReason === 'owner-lost')
+    // Someone who was not in the match gets no view of it.
+    const stranger = await connect(b, await guest(b, 'Cris'))
+    expect(await stranger.socket.emitWithAck('room:join', { code })).toEqual({ ok: false, error: 'cancelled' })
+  })
+})
+
+describe('the daily cleanup and the heartbeat', () => {
+  it('a heartbeat that commits before the cleanup updates keeps the match', async () => {
+    const { server: a } = await boot()
+    const { matchId } = await challenge(a, ['Ana', 'Beto'])
+    await age(a.instanceId)
+    const holder = await lockHolder(database, 'update server_instances set heartbeat_at = clock_timestamp() where id = $1', [a.instanceId])
+    try {
+      const cleaning = runCleanup(database.pool)
+      await holder.blockedByHolder()
+      await holder.commit()
+      expect((await cleaning).cancelledOrphans).toBe(0)
+    } finally {
+      await holder.release()
+    }
+    expect((await matchRow(matchId)).status).toBe('playing')
+  })
+})
+
+describe('shutdown bound', () => {
+  it('a lease release that never answers does not hold the shutdown past the bound', async () => {
+    const stalled = gate()
+    const { server, clock } = await boot({ hooks: { beforeReleaseLease: stalled.wait } })
+    await challenge(server, ['Ana', 'Beto'], false)
+    let done = false
+    void server.realtime.drain().then(() => void (done = true))
+    await until('drained within the bound', () => { clock.advance(1_000); return done })
   })
 })

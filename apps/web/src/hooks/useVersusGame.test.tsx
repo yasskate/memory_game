@@ -1,4 +1,4 @@
-import { FLIP_ACK_TIMEOUT_MS, MOVED_RETRY_MAX_MS, VERSION_RETRY_INTERVAL_MS, VERSION_RETRY_MAX_MS, type RoomView } from '@memory-game/game'
+import { FLIP_ACK_TIMEOUT_MS, MOVED_RETRY_HARD_CAP_MS, MOVED_RETRY_MAX_MS, VERSION_RETRY_INTERVAL_MS, VERSION_RETRY_MAX_MS, type RoomView } from '@memory-game/game'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createVersusSocket } from '../versus/socketClient'
@@ -412,6 +412,28 @@ describe('useVersusGame', () => {
     expect(socket.emitsOf('room:join')).toHaveLength(1)
     act(() => vi.advanceTimersByTime(2_000))
     expect(socket.emitsOf('room:join')).toHaveLength(2)
+  })
+
+  it('extends the deadline when the server says the owner can only be swept later, up to a hard cap', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result, 150)
+    act(() => vi.advanceTimersByTime(100_000)) // past the usual 90 s
+    expect(result.current.error).toBeNull()
+    expect(result.current.recovering).toBe(true)
+    act(() => vi.advanceTimersByTime(50_000)) // 150 s: the forced reconnection asks again
+    act(() => socket.open())
+    await act(async () => socket.emitsOf('room:join')[1].ack?.({ ok: true, seat: 0 }))
+    expect(result.current.recovering).toBe(false)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('never waits past the hard cap, whatever the server says', async () => {
+    const { socket, result } = connected()
+    await movedJoin(socket, result, 900)
+    act(() => vi.advanceTimersByTime(MOVED_RETRY_HARD_CAP_MS - 1_000))
+    expect(result.current.error).toBeNull()
+    act(() => vi.advanceTimersByTime(2_000))
+    expect(result.current.error).toEqual({ kind: 'join-failed', error: 'moved' })
   })
 
   it('keeps a terminal handshake refusal after the original deadline', async () => {
