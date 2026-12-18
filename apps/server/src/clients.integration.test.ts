@@ -49,8 +49,14 @@ const browser = (server: TestServer) => {
     // Like a browser, cookies go and come back only when the request asked for `credentials: 'include'`.
     const credentials = init.credentials === 'include'
     if (credentials && jar.size > 0) headers.cookie = cookie()
-    if (method !== 'GET') headers.origin = WEB
+    // The web and the API are different origins: the browser sends Origin on every request, reads included.
+    headers.origin = WEB
     const response = await server.app.inject({ method, url: url.pathname + url.search, headers, ...(init.body !== undefined && { payload: String(init.body) }) })
+    // The browser enforces CORS on the real response before the page sees the body or the cookie is kept.
+    const allowedOrigin = response.headers['access-control-allow-origin']
+    if (allowedOrigin !== WEB || (credentials && response.headers['access-control-allow-credentials'] !== 'true')) {
+      throw new TypeError('Failed to fetch (blocked by CORS)')
+    }
     for (const line of credentials ? [response.headers['set-cookie']].flat() : []) {
       if (!line) continue
       const [pair = ''] = String(line).split(';')
@@ -94,10 +100,16 @@ describe('the web clients against the real server', () => {
     expect((await matchesB.preview(spare.code)).status).toBe('cancelled')
 
     // Sockets: the web's own factory, with the cookie and origin a browser adds.
-    const open = (page: ReturnType<typeof browser>) => {
+    const optionsSeen: Record<string, unknown>[] = []
+    const open = (page: ReturnType<typeof browser>, transports?: ('websocket' | 'polling')[]) => {
       const socket = createVersusSocket({
         baseUrl: server.url,
-        io: (url, options) => socketIo(url, { ...options, transports: ['websocket'], reconnection: false, extraHeaders: { cookie: page.cookie(), origin: WEB } }) as never,
+        io: (url, options) => {
+          optionsSeen.push(options)
+          // A browser sends its cookies only when the socket asks for credentials; Node needs them put in by hand.
+          const cookie = options.withCredentials === true ? page.cookie() : ''
+          return socketIo(url, { ...options, reconnection: false, ...(transports && { transports }), extraHeaders: { ...(cookie && { cookie }), origin: WEB } }) as never
+        },
       })
       const states: unknown[] = []
       const finished: unknown[] = []
@@ -108,6 +120,8 @@ describe('the web clients against the real server', () => {
       return { socket, states, finished }
     }
     const [a, b] = [open(pageA), open(pageB)]
+    // What the web asks of the transport: credentials, websocket first with polling behind it, no automatic connect.
+    for (const options of optionsSeen) expect(options).toMatchObject({ withCredentials: true, transports: ['websocket', 'polling'], autoConnect: false })
     await until('both connected', () => a.socket.connected && b.socket.connected)
     const ask = <T,>(client: ReturnType<typeof open>, event: string, payload: unknown) =>
       new Promise<T>((resolve, reject) => client.socket.volatile.timeout(3000).emit(event, payload, (error, result) => (error ? reject(error) : resolve(result as T))))
@@ -166,5 +180,20 @@ describe('the web clients against the real server', () => {
     const pollingForeign = await fetch(`${server.url}/socket.io/?EIO=4&transport=polling`, { method: 'OPTIONS', headers: { origin: 'https://evil.test', 'access-control-request-method': 'GET' } })
     expect(pollingForeign.headers.get('access-control-allow-origin')).not.toBe('https://evil.test')
     expect((await database.pool.query('select status, forfeit_cause from matches where id = $1', [challenge.matchId])).rows[0]).toEqual({ status: 'finished', forfeit_cause: 'leave' })
+  })
+
+  it('the socket client also works over the polling fallback, with the same credentials', async () => {
+    const server = await startServer(database, {})
+    servers.push(server)
+    const page = browser(server)
+    await createHttpIdentityApi({ baseUrl: API, fetch: page.fetch }).createGuest('Poll')
+    const socket = createVersusSocket({
+      baseUrl: server.url,
+      io: (url, options) => socketIo(url, { ...options, transports: ['polling'], reconnection: false, extraHeaders: { cookie: options.withCredentials === true ? page.cookie() : '', origin: WEB } }) as never,
+    })
+    closers.push(() => socket.disconnect())
+    socket.connect()
+    await until('connected over polling', () => socket.connected)
+    expect(await new Promise(resolve => socket.volatile.timeout(3000).emit('room:join', { code: 'abcDEF1234' }, (error, result) => resolve(error ? 'timeout' : result)))).toEqual({ ok: false, error: 'not-found' })
   })
 })
