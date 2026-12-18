@@ -180,7 +180,8 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   } else if (room.phase === 'cancelled') alert = t.cancelled[room.cancelReason ?? 'server-update']
   else if (room.phase === 'expired') alert = t.expiredRoom
 
-  const showBoard = room !== null && (isActivePhase(room) || room.phase === 'finished')
+  // A finished room rebuilt by the server (after the retention, or on another process) has no board: only its result.
+  const showBoard = room !== null && (isActivePhase(room) || (room.phase === 'finished' && room.board.length > 0))
   const rematchMessage = rematchFailure ? describeFailure(strings.challenge.errors, rematchFailure).message : null
 
   return (

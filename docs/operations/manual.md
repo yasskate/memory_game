@@ -36,7 +36,7 @@ Las demás ramas generan previews de Vercel (solo modo solitario; no comparten s
     - Cada ejecución vence retos, cancela partidas huérfanas, **borra invitados inactivos** (sin actividad en 184 días más un periodo de renovación de sesión, es decir 185 días, ADR-0017; la actividad es `user.last_active_at`, no las sesiones ni las partidas, que se borran antes), purga sesiones y verificaciones vencidas, y borra partidas `expired`/`cancelled` de más de 5 días. Los invitados se borran por lotes de 100 (hasta 50 lotes por ejecución), cada uno en su transacción, con el orden de bloqueos documentado en `apps/server/src/cleanup/deleteGuest.ts`; revalida la inactividad bajo bloqueo, anonimiza sus asientos versus y no inventa resultados.
     - `user.last_active_at` lo actualizan la creación del invitado, la renovación de sesión, el cambio de apodo, el cierre de sesión y **toda escritura de partida** (crear, unirse, iniciar, terminar) mediante `touchUserActivity` (`apps/server/src/auth/activity.ts`), que además toma primero el bloqueo de la fila `user`. Una escritura nueva que represente actividad del usuario debe llamarlo en su transacción.
     - Si algún invitado falla, la ejecución termina con código 1 y **no** avisa a Healthchecks.io; el invitado se reintenta al día siguiente. Los logs solo llevan conteos (`deletedGuests`, `skippedGuests`, `failedGuests`) y errores saneados, nunca ids ni apodos.
-    - Pendiente (PR 6 de la fase 5): desconectar de inmediato los sockets de las sesiones revocadas; mientras tanto la revalidación periódica del servidor las cierra.
+    - Los sockets de las sesiones revocadas los cierra la revalidación del servidor cada 10 minutos (fase 5, PR 6b; ADR-0019), como una ausencia normal: el retraso aceptado es de hasta 10 minutos, y mientras tanto toda escritura de ese invitado en la base se rechaza.
   - `Postgres`: imagen `postgres-ssl:18`, región `us-east4-eqdc4a` (Virginia). Cada entorno tiene el suyo, con su volumen. Sin acceso público.
 - Verificado en Railway: en staging `sleepApplication` es `true`; los watch patterns, el pre-deploy `node dist/migrate.js`, el healthcheck `/health` y la región `us-east4-eqdc4a` coinciden con `railway.ts`. Producción: `server` y `cleanup` desplegaron `fcdc71d` y las migraciones se aplicaron. La programación del cron de `cleanup` sale de `railway.ts` (no se leyó aparte en la plataforma).
 - La fuente (rama, watch paths, "Wait for CI") está en `.railway/railway.ts`.
@@ -92,12 +92,12 @@ Ningún valor secreto vive en el repo. `.railway/railway.ts` los declara con `pr
 | Nombre | Dónde se define | Estado |
 |---|---|---|
 | `BETTER_AUTH_SECRET` | Dashboard de Railway, servicio `server`, **un valor aleatorio distinto por entorno** | **Pendiente.** Obligatorio desde el PR 2 de la fase 4: el servidor no arranca sin él (falla cerrado). Crearlo en ambos entornos antes de fusionar ese PR. La migración corre en pre-deploy, así que puede quedar aplicada aunque el despliegue falle por falta del secreto |
-| `HEALTHCHECK_URL` | Dashboard de Railway, servicio `cleanup`, por entorno | **Pendiente** (falta la cuenta de Healthchecks.io) |
-| `CLIENT_IP_HEADER` | Dashboard de Railway, servicio `server`, por entorno | **Pendiente. Bloqueo de activación** del multijugador público. `x-real-ip` o sin definir; declarada con `preserve()` en `railway.ts`. Ver "Cuotas y IP del cliente" |
-| `VERSUS_ENABLED` | `.railway/railway.ts`, servicio `server`, por entorno | `'false'` en ambos entornos (fase 5, PR 4). Solo el valor exacto `true` abre los retos 1 contra 1; cualquier otro valor o su ausencia los deja cerrados. Ver "Interruptor del multijugador" |
+| `HEALTHCHECK_URL` | Dashboard de Railway, servicio `cleanup`, solo en producción | Definida en `cleanup` de producción. Staging tiene su propio chequeo en Healthchecks.io o ninguno; **nunca la misma URL**, para que un fallo de staging no apague ni aparente la salud de producción |
+| `CLIENT_IP_HEADER` | Dashboard de Railway, servicio `server`, por entorno | **Pendiente. Bloqueo de activación** del multijugador (ver "Activación por entorno"). `x-real-ip` o sin definir; declarada con `preserve()` en `railway.ts`. Ver "Cuotas y IP del cliente" |
+| `VERSUS_ENABLED` | `.railway/railway.ts`, servicio `server`, por entorno | Declarada `'true'` en **staging** y `'false'` en producción (fase 5, PR 11); nada cambia en Railway hasta que el propietario apruebe el `railway config plan`. Solo el valor exacto `true` abre los retos 1 contra 1; cualquier otro valor o su ausencia los deja cerrados. Ver "Interruptor del multijugador" |
 | `PRODUCTION_DEPLOY_KEY` | Secreto del GitHub Environment `production-release` | Configurado |
 
-Las demás variables (`DATABASE_URL`, `BETTER_AUTH_URL`, `WEB_ORIGIN`, `HOST`, `LOG_LEVEL`) las declara `railway.ts`. `VITE_API_URL` de la web aún no está definida en Vercel; la web no la consume hasta la fase 4 (ver pendientes).
+Las demás variables (`DATABASE_URL`, `BETTER_AUTH_URL`, `WEB_ORIGIN`, `HOST`, `LOG_LEVEL`) las declara `railway.ts`. `VITE_API_URL` la define el propietario en Vercel, por entorno; en producción tiene efecto con el siguiente release (producción sigue en v0.1.0): hasta entonces la web de producción es solo solitario.
 
 ### Cuotas y IP del cliente
 
@@ -116,6 +116,26 @@ Las cuotas viven en Postgres (tabla `rate_limit_windows`, ventanas fijas con ups
 `VERSUS_ENABLED` (servicio `server`) decide si existen las rutas de retos: `POST /api/matches`, `GET /api/matches/:code`, `POST /api/matches/:code/cancel` y `POST /api/matches/:code/release`. Cerrado (el valor por defecto) responden el `404 { error: 'not-found' }` genérico, igual que una ruta inexistente; Socket.IO rechaza todo handshake con el error tipado `unavailable` (fase 5, PR 5). `GET /api/features` responde `{ versus: boolean }` sin sesión y con `Cache-Control: no-store`: la web lo consulta para activar o no la tarjeta «Reto 1 contra 1»; el solitario nunca depende de esa respuesta. Un cambio de valor requiere un reinicio del servicio (se lee al arrancar).
 
 Cuotas de los retos, en Postgres y serializadas por identidad (el bloqueo de la fila `user` que toma `touchUserActivity`): 3 retos abiertos, 1 partida activa o reserva de asiento, 10 retos creados por hora por identidad (`429 rate-limited`, `create-challenge`) y 30 consultas o entradas por minuto por IP (`room-join`). Los retos vencen a las 24 horas, al leerlos o al intentar entrar, sin esperar al `cleanup`. Abrir el interruptor en un entorno exige antes verificar `CLIENT_IP_HEADER` (sección anterior), porque el límite por IP depende de ella.
+
+### Activación por entorno (fase 5, PR 11)
+
+El multijugador se abre entorno por entorno, y siempre en este orden; nada de esto se hace desde un PR:
+
+1. **Plan aprobado.** `railway config plan --environment staging` muestra el cambio exacto (`VERSUS_ENABLED=true` en `server`; `railway.ts` ya lo declara para staging). El propietario lo aprueba y solo entonces se ejecuta `railway config apply`. Nunca se aplica sin esa aprobación del plan exacto.
+2. **Verificar `X-Real-IP`** en staging (ver "Cuotas y IP del cliente"): con el servicio desplegado, el borde debe sobrescribir un `X-Real-IP` enviado por el cliente.
+3. **Definir `CLIENT_IP_HEADER=x-real-ip`** en el servicio `server` de ese entorno (solo si el paso 2 lo permite; si no, sin definir y el cupo de invitados es compartido).
+4. **Abrir `VERSUS_ENABLED`**: el reinicio del servicio lo lee. Con el interruptor cerrado todo responde `404` (rutas) o `unavailable` (sockets) y la web muestra «Próximamente».
+5. **Probar** con la tabla "Verificación manual en staging" del plan de la fase 5 (partida entre dos navegadores limpios, despliegue durante una partida, WebSocket a través del proxy de Railway).
+
+Producción solo se abre con la autorización explícita del propietario, después de completar la tabla en staging, mediante un release (`VERSUS_ENABLED` pasa a `"true"` en `railway.ts`, se publica por el procedimiento de la sección 4). **Retroceso:** poner `VERSUS_ENABLED` en `"false"` y reiniciar cierra los retos y rechaza los sockets sin tocar datos; para volver a una versión anterior, la sección 5.
+
+### Operación del multijugador (fase 5)
+
+- **Cuotas y límites** (todos en Postgres salvo los de conexión): 20 invitados por hora por IP, 10 retos por hora por identidad, 3 retos abiertos y 1 partida activa o reserva por identidad, 30 entradas por minuto por IP, 10 volteos por segundo y 5 solicitudes de revancha por minuto por conexión. Un rechazo responde el error tipado con el límite que aplicó.
+- **Logs.** Solo ids de partida, de conexión y de jugador; nunca códigos de reto, URLs completas, cookies, tokens ni correos (ADR-0018). Los rechazos por límite se agregan por minuto (`rate-limit.rejected`). Eventos útiles: `match.started`, `match.persistence-failed` (alerta: el resultado no se pudo guardar y la partida se cancela), `shutdown.bound-exhausted` (el cierre agotó su límite de 10 s), `room-notifier.connection-lost`, `lease.renewal-failed`.
+- **Staging duerme** (ADR-0016): el latido, el barrido de dueños muertos y la revalidación de sesiones corren solo mientras el proceso tiene sockets, salas o partidas; un proceso ocioso no consulta la base. Al arrancar hace un único barrido. Los jugadores que vuelven tras una caída despiertan el proceso y el siguiente minuto barre.
+- **Despliegues.** Un deploy envía `SIGTERM` al proceso viejo: deja de admitir, **cancela solo sus partidas en curso** (`server-update`, se avisa a los dos jugadores) y entrega las salas en espera (que **no** se pierden, regla 29); el nuevo toma las concesiones. Si un proceso muere sin avisar, otra instancia cancela sus partidas con `owner-lost` a los 2 minutos sin latido.
+- **Rollback.** Volver a un release anterior (sección 5) cancela las partidas en curso igual que un deploy y deja las salas en espera. Las migraciones de la fase 5 son aditivas (`0002` a `0005`), así que un release anterior sigue funcionando con la base nueva.
 
 ### Sockets y propiedad de salas (fase 5, PR 5)
 
@@ -302,7 +322,7 @@ Staging duerme cuando no hay tráfico: si `/health` tarda, vuelve a pedirlo ante
 
 ## 8. Monitoreo y gasto
 
-- **Healthchecks.io** avisará si `cleanup` deja de correr (aviso diario, ADR-0018). Pendiente: crear la cuenta y definir `HEALTHCHECK_URL` en `cleanup`. Hasta entonces `cleanup` funciona sin aviso.
+- **Healthchecks.io** avisa si `cleanup` deja de correr (aviso diario, ADR-0018): `HEALTHCHECK_URL` está definida en `cleanup` de producción. Staging usa su propio chequeo o ninguno, nunca la misma URL.
 - **Gasto:** alerta por correo de **8 USD** al mes en el workspace de Railway, **sin límite duro** (ADR-0020). El workspace se comparte con otro proyecto, así que la alerta cubre ambos y nada se apaga solo. Para revisar el consumo: `railway usage` y `railway usage limit`. Si llega la alerta, el propietario decide qué apagar.
 - **Respaldos:** diferidos a la fase 8 (ADR-0017). Hasta entonces la base de producción no tiene respaldo propio y el plan Hobby no incluye respaldos de volumen: no hay datos de jugadores que proteger todavía.
 
@@ -310,10 +330,9 @@ Staging duerme cuando no hay tráfico: si `/health` tarda, vuelve a pedirlo ante
 
 - Ensayo de rollback: publicar `v0.1.1` y volver a `v0.1.0`, sin tags de prueba.
 - Probar el ruleset de tags como actor sin bypass (intentar mover y borrar un tag `v*`, y crear uno sin ser administrador). Hoy solo se verificó la configuración.
-- Healthchecks.io: cuenta, aviso diario y `HEALTHCHECK_URL` en `cleanup`.
 - `BETTER_AUTH_SECRET` distinto en cada entorno, antes de fusionar el PR 2 de la fase 4 (el servidor no arranca sin él; la migración, que corre en pre-deploy, puede aplicarse aunque el despliegue falle).
 - Respaldos y restauración (fase 8), incluido el registro de borrados fuera de la base.
-- Fase 4: definir `VITE_API_URL` en Vercel por entorno (Production y rama `main`); hoy no está definida y la web no la usa.
+- `VITE_API_URL`: la define el propietario en Vercel; en producción tiene efecto con el siguiente release (hoy v0.1.0).
 
 ## 10. Problemas conocidos
 

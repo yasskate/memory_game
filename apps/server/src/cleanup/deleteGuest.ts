@@ -13,9 +13,10 @@ import { sanitizeError } from '../logging'
 // Match admission, start and result writers therefore lock the user row before the match, never the reverse.
 // Inactivity is judged by user.last_active_at only; every writer bumps it with touchUserActivity (auth/activity.ts),
 // which also takes the user row lock first. Match writers (PRs 4-6) MUST call it in the same transaction.
-// TODO(phase 5, PR 6): disconnect the sockets of the revoked sessions. This job runs in its own process and
-// cannot reach them; the server's 10-minute session revalidation (ADR-0019) drops them, and PR 6 adds the
-// prompt path once the room owner exists. Until rooms exist there is no socket to close.
+// Revoked sockets: this job runs in its own process and cannot reach the sockets of the sessions it revokes. The
+// server drops them on its own 10-minute session revalidation (ADR-0019, phase 5 PR 6b), as a normal absence. The
+// accepted delay is therefore at most 10 minutes, and a socket whose guest was deleted cannot write anything meanwhile:
+// every match write checks the session and the user row first (see matches/repository.ts `authorize`).
 
 /**
  * A guest is deleted when `last_active_at` is older than the session life (184 days, so the agreed six months is

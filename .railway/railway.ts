@@ -71,9 +71,11 @@ export default defineRailway((ctx) => {
       // Optional (`x-real-ip`), set per environment only after the staging check in docs/operations/manual.md.
       // preserve() keeps whatever is set in Railway, so a config apply never removes it.
       CLIENT_IP_HEADER: preserve(),
-      // Closed by default (phase 5, adjustment 1): challenge routes answer 404. Staging opens in the final PR with an
-      // approved `railway config plan`; production only with the owner's explicit authorization, through a release.
-      VERSUS_ENABLED: "false",
+      // Phase 5, adjustment 1: closed means challenge routes answer 404 and every handshake is refused. Staging is
+      // declared open (the final PR); nothing changes in Railway until the owner approves `railway config plan` and the
+      // `CLIENT_IP_HEADER` check of docs/operations/manual.md is done. Production stays closed until the owner
+      // authorizes it explicitly, through a release.
+      VERSUS_ENABLED: isProduction ? "false" : "true",
       WEB_ORIGIN: isProduction ? "https://memo-clash.eyasser-batas.dev" : "https://staging.memo-clash.eyasser-batas.dev",
     },
   });
