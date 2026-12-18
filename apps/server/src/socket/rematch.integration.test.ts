@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { connectTestDatabase } from '../integration/database'
 import { cookieHeader, writeHeaders } from '../integration/identityApp'
-import { closed, connectClient, createManualClock, opened, recorder, seededRandom, startServer, until, type TestServer, type TestSocket } from '../integration/socketApp'
+import { closed, connectClient, createManualClock, lockHolder, opened, recorder, seededRandom, startServer, until, type TestServer, type TestSocket } from '../integration/socketApp'
 
 // The rematch (phase 5, PR 7; ADR-0011, section 7): an offer with an id and a 30 s life, crossed requests that accept,
 // one successor with both seats reserved, and the commands of the previous match that must not reach it.
@@ -209,5 +209,126 @@ describe('the rematch', () => {
     }
     const ok = await ctx.respond(1, offerId, true)
     expect(ok.ok && ok.next).toBeTruthy()
+  })
+
+  /** The rematch accepted, and the successor's code. */
+  const accepted = async (ctx: Finished) => {
+    await ctx.request(0)
+    const ack = await ctx.respond(1, await offerOf(ctx), true)
+    if (!ack.ok || !ack.next) throw new Error('no successor')
+    return ack.next
+  }
+  const http = (ctx: Finished, who: 0 | 1, code: string, action: 'cancel' | 'release') =>
+    ctx.server.app.inject({ method: 'POST', url: `/api/matches/${code}/${action}`, headers: writeHeaders(ctx.guests[who].cookie), payload: {} })
+
+  it('the successor belongs to the two players: a stranger is refused even when a seat is free', async () => {
+    const ctx = await finishedMatch()
+    const next = await accepted(ctx)
+    const stranger = await connect(ctx.server, await guest(ctx.server, 'Tercero'))
+    expect(await ctx.join(stranger, next.code).catch(() => null)).toEqual({ ok: false, error: 'full' })
+    await database.pool.query('delete from match_players where match_id = $1 and seat = 1', [next.matchId]) // a seat that is free
+    expect(await ctx.join(stranger, next.code).catch(() => null)).toEqual({ ok: false, error: 'full' })
+  })
+
+  it('a player releasing the successor over HTTP cancels it instead of freeing the seat', async () => {
+    const ctx = await finishedMatch()
+    const next = await accepted(ctx)
+    expect((await http(ctx, 1, next.code, 'release')).statusCode).toBe(200)
+    expect(await row(next.matchId)).toMatchObject({ status: 'cancelled', cancel_reason: 'creator-cancelled' })
+    expect((await database.pool.query('select count(*)::int as n from match_players where match_id = $1', [next.matchId])).rows[0].n).toBe(2)
+  })
+
+  it('the second player leaving the successor room before it starts cancels it for both', async () => {
+    const ctx = await finishedMatch()
+    const next = await accepted(ctx)
+    await ctx.join(ctx.clients[1], next.code)
+    expect(await ctx.clients[1].socket.emitWithAck('room:leave', { matchId: next.matchId })).toEqual({ ok: true })
+    expect(await row(next.matchId)).toMatchObject({ status: 'cancelled', cancel_reason: 'creator-cancelled' })
+    // The other player, coming to the successor, finds how it ended.
+    expect(await ctx.join(ctx.clients[0], next.code)).toMatchObject({ ok: true, seat: 0 })
+    await until('told', () => view(ctx.clients[0]).phase === 'cancelled')
+  })
+
+  it('the creator cancelling the successor over HTTP cancels it', async () => {
+    const ctx = await finishedMatch()
+    const next = await accepted(ctx)
+    expect((await http(ctx, 0, next.code, 'cancel')).statusCode).toBe(200)
+    expect((await row(next.matchId)).status).toBe('cancelled')
+  })
+
+  it('a waiting successor counts as the active match of both players, in either order', async () => {
+    const ctx = await finishedMatch()
+    const next = await accepted(ctx)
+    // Order 1: the successor exists, then each player tries to take another match.
+    const another = await guest(ctx.server, 'Cuarto')
+    const made = await ctx.server.app.inject({ method: 'POST', url: '/api/matches', headers: writeHeaders(another.cookie), payload: { difficulty: 'easy' } })
+    const elsewhere = createMatchResponseSchema.parse(made.json())
+    for (const who of [0, 1] as const) {
+      const create = await ctx.server.app.inject({ method: 'POST', url: '/api/matches', headers: writeHeaders(ctx.guests[who].cookie), payload: { difficulty: 'easy' } })
+      expect(create.statusCode).toBe(409)
+      expect(create.json()).toMatchObject({ error: 'quota-exceeded', limit: { kind: 'active-matches' } })
+      const joiner = await connect(ctx.server, ctx.guests[who])
+      expect(await ctx.join(joiner, elsewhere.code)).toMatchObject({ ok: false, error: 'quota-exceeded' })
+    }
+    expect((await row(next.matchId)).status).toBe('waiting')
+  })
+
+  it('an acceptance that is waiting on the database when a player leaves creates nothing', async () => {
+    const ctx = await finishedMatch()
+    await ctx.request(0)
+    const offerId = await offerOf(ctx)
+    const holder = await lockHolder(database, 'select 1 from matches where id = $1 for update', [ctx.matchId])
+    try {
+      const accepting = ctx.respond(1, offerId, true)
+      await holder.blockedByHolder()
+      const id = ctx.clients[0].socket.id!
+      ctx.clients[0].socket.close()
+      await until('the server saw the player leave', () => !ctx.server.realtime.io.sockets.sockets.has(id))
+      await holder.release()
+      expect(await accepting).toEqual({ ok: false, error: 'not-available' })
+    } finally {
+      await holder.release()
+    }
+    expect(await ctx.successors()).toHaveLength(0)
+    await until('the offer is cancelled', () => view(ctx.clients[1]).rematch.state === 'cancelled')
+  })
+
+  it('an offer past its 30 s cannot be accepted even if its timer has not run yet', async () => {
+    const ctx = await finishedMatch()
+    await ctx.request(0)
+    const offerId = await offerOf(ctx)
+    // The room's queue is busy with a join that waits on a lock; the acceptance queues behind it, the clock passes the
+    // deadline, and the expiry task queues behind the acceptance.
+    const stranger = await guest(ctx.server, 'Tercero')
+    const holder = await lockHolder(database, 'select 1 from session where user_id = $1 for update', [stranger.id])
+    try {
+      const blocker = await connect(ctx.server, stranger)
+      void ctx.join(blocker).catch(() => undefined)
+      await holder.blockedByHolder()
+      const accepting = ctx.respond(1, offerId, true)
+      // Packets of one socket are handled in order: once this stale command is answered, the acceptance is in the queue.
+      await ctx.clients[1].socket.emitWithAck('room:leave', { matchId: randomUUID() })
+      ctx.clock.advance(REMATCH_OFFER_TTL_MS)
+      await holder.release()
+      expect(await accepting).toEqual({ ok: false, error: 'stale-offer' })
+    } finally {
+      await holder.release()
+    }
+    expect(await ctx.successors()).toHaveLength(0)
+    await until('expired', () => view(ctx.clients[0]).rematch.state === 'expired')
+  })
+
+  it('a player who comes back through another process still sees the accepted rematch and can follow it', async () => {
+    const ctx = await finishedMatch()
+    const next = await accepted(ctx)
+    const other = await startServer(database, { autostart: true })
+    servers.push(other)
+    const back = await connect(other, ctx.guests[0])
+    expect(await ctx.join(back)).toMatchObject({ ok: true })
+    await until('the accepted state', () => view(back)?.rematch.state === 'accepted')
+    expect(view(back).rematch.next).toEqual(next)
+    // The successor is served by its owner.
+    const follower = await connect(ctx.server, ctx.guests[0])
+    expect(await ctx.join(follower, next.code)).toMatchObject({ ok: true, seat: 0 })
   })
 })

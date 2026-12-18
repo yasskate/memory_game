@@ -132,7 +132,7 @@ export const createRoomRegistry = (now: () => Date = () => new Date()) => {
       result: playing?.state.result ?? savedResult,
       summary: playing?.summary ?? (saved ? { durationMs: saved.durationMs, totalMoves: saved.totalMoves } : null),
       deadlines: playing ? playing.deadlines : snapshot.status === 'waiting' ? { waitingEndsAt: snapshot.expiresAt.toISOString() } : {},
-      rematch: playing?.rematch ?? { state: 'none' },
+      rematch: playing?.rematch ?? (snapshot.status === 'finished' && snapshot.successor ? { state: 'accepted', next: snapshot.successor } : { state: 'none' }),
       serverNow: now().toISOString(),
       version,
     })

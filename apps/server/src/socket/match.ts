@@ -491,11 +491,18 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     const bothHere = ([0, 1] as const).every(seat => registry.occupants(code).some(occupant => occupant.seat === seat && occupant.socket.connected))
     return game && finished(game) && !game.saving && game.summary && bothHere ? game : undefined
   }
+  /** The offer is past its deadline on the monotonic clock, whether or not its timer has run. */
+  const offerLapsed = (game: Game) => game.rematch.view.state === 'offered' && game.rematch.expiresAt !== undefined && clock() >= game.rematch.expiresAt
+  const expireOffer = async (code: string, game: Game) => {
+    clearTimer(game, 'rematch')
+    game.rematch = { view: { state: 'expired' } }
+    await settle(code, game)
+  }
   const toSeat = (code: string, seat: Seat) => registry.occupants(code).find(occupant => occupant.seat === seat)?.socket
 
   /** Creates the successor (once), tells both players, and answers with it. A repeat returns the same match. */
   const acceptRematch = async (code: string, game: Game): Promise<RematchAck> => {
-    const made = await admission.createRematch({ matchId: game.matchId, instanceId })
+    const made = await admission.createRematch({ matchId: game.matchId, instanceId, stillValid: () => rematchable(code) === game && game.rematch.view.state === 'offered' && !offerLapsed(game) })
     if (!made.ok) return made.error === 'gone' ? { ok: false, error: 'not-available' } : made
     clearTimer(game, 'rematch')
     game.rematch = { view: { state: 'accepted', next: { matchId: made.matchId, code: made.code } }, ...(game.rematch.offerId && { offerId: game.rematch.offerId }) }
@@ -509,6 +516,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
   const requestRematch = async (code: string, seat: Seat): Promise<RematchAck> => {
     const game = rematchable(code)
     if (!game) return { ok: false, error: 'not-available' }
+    if (offerLapsed(game)) await expireOffer(code, game) // a late timer must not let a lapsed offer be accepted
     const view = game.rematch.view
     if (view.state === 'accepted') return { ok: true, next: view.next }
     if (view.state === 'offered') return view.offeredBy === seat ? { ok: true, next: null } : acceptRematch(code, game) // crossed: it accepts itself
@@ -532,6 +540,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
   const respondRematch = async (code: string, seat: Seat, offerId: string, accept: boolean): Promise<RematchAck> => {
     const game = rematchable(code)
     if (!game) return { ok: false, error: 'not-available' }
+    if (offerLapsed(game)) await expireOffer(code, game)
     const view = game.rematch.view
     if (view.state === 'accepted') return game.rematch.offerId === offerId ? { ok: true, next: view.next } : { ok: false, error: 'stale-offer' }
     if (view.state !== 'offered' || view.offerId !== offerId) return { ok: false, error: 'stale-offer' }
