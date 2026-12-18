@@ -121,7 +121,7 @@ describe('the web clients against the real server', () => {
     }
     const [a, b] = [open(pageA), open(pageB)]
     // What the web asks of the transport: credentials, websocket first with polling behind it, no automatic connect.
-    for (const options of optionsSeen) expect(options).toMatchObject({ withCredentials: true, transports: ['websocket', 'polling'], autoConnect: false })
+    for (const options of optionsSeen) expect(options).toMatchObject({ withCredentials: true, transports: ['websocket', 'polling'], tryAllTransports: true, autoConnect: false })
     await until('both connected', () => a.socket.connected && b.socket.connected)
     const ask = <T,>(client: ReturnType<typeof open>, event: string, payload: unknown) =>
       new Promise<T>((resolve, reject) => client.socket.volatile.timeout(3000).emit(event, payload, (error, result) => (error ? reject(error) : resolve(result as T))))
@@ -182,18 +182,27 @@ describe('the web clients against the real server', () => {
     expect((await database.pool.query('select status, forfeit_cause from matches where id = $1', [challenge.matchId])).rows[0]).toEqual({ status: 'finished', forfeit_cause: 'leave' })
   })
 
-  it('the socket client also works over the polling fallback, with the same credentials', async () => {
+  it('the web socket client falls back to polling when the WebSocket cannot be used, with its own settings', async () => {
     const server = await startServer(database, {})
     servers.push(server)
+    // The proxy in front refuses the WebSocket: the server stops offering it, so the upgrade request is rejected.
+    ;(server.realtime.io.engine as unknown as { opts: { transports: string[] } }).opts.transports = ['polling']
     const page = browser(server)
     await createHttpIdentityApi({ baseUrl: API, fetch: page.fetch }).createGuest('Poll')
+    const seen: Record<string, unknown>[] = []
+    // The client's options are the web's own (websocket first, polling behind it, `tryAllTransports`): only the headers a browser adds are put in.
     const socket = createVersusSocket({
       baseUrl: server.url,
-      io: (url, options) => socketIo(url, { ...options, transports: ['polling'], reconnection: false, extraHeaders: { cookie: options.withCredentials === true ? page.cookie() : '', origin: WEB } }) as never,
+      io: (url, options) => {
+        seen.push(options)
+        return socketIo(url, { ...options, reconnection: false, extraHeaders: { cookie: options.withCredentials === true ? page.cookie() : '', origin: WEB } }) as never
+      },
     })
     closers.push(() => socket.disconnect())
     socket.connect()
-    await until('connected over polling', () => socket.connected)
+    await until('connected', () => socket.connected, 8000)
+    expect(seen[0]).toMatchObject({ transports: ['websocket', 'polling'], tryAllTransports: true, withCredentials: true })
+    expect((socket as unknown as { io: { engine: { transport: { name: string } } } }).io.engine.transport.name).toBe('polling')
     expect(await new Promise(resolve => socket.volatile.timeout(3000).emit('room:join', { code: 'abcDEF1234' }, (error, result) => resolve(error ? 'timeout' : result)))).toEqual({ ok: false, error: 'not-found' })
   })
 })
