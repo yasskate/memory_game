@@ -56,6 +56,50 @@ describe('rematch', () => {
     expect(screen.queryByRole('button', { name: 'Pedir revancha' })).not.toBeInTheDocument()
   })
 
+  it.each([
+    [{ state: 'rejected' }, 'La revancha fue rechazada.'],
+    [{ state: 'expired' }, 'La oferta de revancha venció.'],
+    [{ state: 'cancelled' }, 'La revancha se canceló porque alguien salió.'],
+  ] as const)('after the %j state the request can be made again, from the keyboard', async (rematch, message) => {
+    const user = userEvent.setup()
+    const { socket, push } = await mountRoom('es', finished(rematch))
+    expect(screen.getByText(message)).toBeInTheDocument()
+    await user.tab()
+    // The action is a real button that takes the focus and answers Enter.
+    const again = screen.getByRole('button', { name: 'Pedir la revancha otra vez' })
+    again.focus()
+    expect(again).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(socket.emitsOf('rematch:request')[0]?.payload).toEqual({ matchId: MATCH_ID })
+    // The server answers with a new offer: the panel switches to waiting for the rival.
+    await act(async () => socket.emitsOf('rematch:request')[0]?.ack?.({ ok: true, next: null }))
+    push({ ...finished({ state: 'offered', offeredBy: 0, offerId: OFFER_ID }, { rematchExpiresAt: new Date(Date.parse(SERVER_NOW) + 30_000).toISOString() }), version: 2 })
+    expect(await screen.findByText('Esperando la respuesta de tu rival…')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Pedir la revancha otra vez' })).not.toBeInTheDocument()
+  })
+
+  it('hides the request and says a new challenge is the way when the rematch is unavailable', async () => {
+    await mountRoom('es', finished({ state: 'unavailable' }))
+    expect(screen.queryByRole('button', { name: 'Pedir revancha' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Pedir la revancha otra vez' })).not.toBeInTheDocument()
+    expect(screen.getByText('La revancha ya no está disponible. Puedes crear un reto nuevo.')).toBeInTheDocument()
+  })
+
+  it('announces to screen readers that the rematch is unavailable, in the live region', async () => {
+    const { container } = await mountRoom('es', finished({ state: 'unavailable' }))
+    expect(container.querySelector('[aria-live="polite"]')).toHaveTextContent('La revancha ya no está disponible. Puedes crear un reto nuevo.')
+  })
+
+  it('says it in English too', async () => {
+    await mountRoom('en', finished({ state: 'unavailable' }))
+    expect(screen.getByText('The rematch is no longer available. You can create a new challenge.')).toBeInTheDocument()
+  })
+
+  it('offers the request again in English too', async () => {
+    await mountRoom('en', finished({ state: 'expired' }))
+    expect(screen.getByRole('button', { name: 'Ask for the rematch again' })).toBeInTheDocument()
+  })
+
   it('shows the rematch states in English', async () => {
     await mountRoom('en', finished({ state: 'rejected' }))
     expect(screen.getByText('The rematch was declined.')).toBeInTheDocument()

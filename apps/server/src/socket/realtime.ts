@@ -11,6 +11,7 @@ import {
   rematchRequestPayloadSchema,
   rematchRespondPayloadSchema,
   type ClientToServerEvents,
+  type RematchAck,
   type ServerToClientEvents,
 } from '@memory-game/game'
 import type { FastifyInstance } from 'fastify'
@@ -204,7 +205,9 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         if (!registry.vacate(expected.code, expected.seat, expected.generation, socket)) return
         // Only the same match, seat and generation is this membership.
         if (sameMembership(socket.data.membership, expected)) delete socket.data.membership
-        // A match in progress pauses and starts the grace period; anything else just tells the peer.
+        // An open rematch offer dies with the connection of either player; a match in progress pauses and starts the
+        // grace period; anything else just tells the peer.
+        if (await match.cancelRematch(expected.code)) return
         if (await match.onAbsent(expected.code, expected.seat)) return
         if (!registry.hasPeer(expected.code, expected.seat)) return releaseIfEmpty(expected.code)
         await publish(expected.code)
@@ -456,6 +459,14 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
           if (sameMembership(socket.data.membership, held)) delete socket.data.membership
           return { ok: true } as const
         }
+        // Leaving the waiting successor of a rematch ends it for both, whichever seat leaves.
+        if (snapshot?.isRematch && snapshot.status === 'waiting' && !(await admission.cancelWaitingRematch(held.matchId, instanceId))) {
+          // Still waiting and not cancelled by us: this process no longer holds the lease, so it cannot decide.
+          if ((await admission.snapshot(held.code))?.status === 'waiting') {
+            setImmediate(() => void registry.enqueue(held.code, async () => evict(held.code)))
+            return { ok: false, error: 'stale-match' } as const
+          }
+        }
         // A match in progress that this process does not hold (it never started it): nothing to forfeit here.
         if (snapshot?.status === 'playing') return { ok: false, error: 'invalid' } as const
         if (held.seat === 1) {
@@ -476,7 +487,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
         // The release above awaited: only delete the membership that is still this one.
         if (sameMembership(socket.data.membership, held)) delete socket.data.membership
         await releaseIfEmpty(held.code)
-        await publish(held.code)
+        if (!(await match.cancelRematch(held.code))) await publish(held.code)
         return { ok: true } as const
       })
     })
@@ -496,16 +507,23 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
       })
     })
 
-    command(socket, 'rematch:request', rematchRequestPayloadSchema, rematchAckSchema, { ok: false, error: 'invalid' }, async () => {
+    /** A rematch command: the socket's own seat in its own room, and the match it names must be that room's. */
+    const rematchCommand = (matchId: string, run: (code: string, seat: 0 | 1) => Promise<RematchAck>): Promise<RematchAck> => {
+      const held = socket.data.membership
+      if (!held || held.matchId !== matchId) return Promise.resolve({ ok: false, error: 'stale-match' })
+      return registry.enqueue(held.code, async () => (sameMembership(socket.data.membership, held) ? run(held.code, held.seat) : ({ ok: false, error: 'stale-match' } as const)))
+    }
+    command(socket, 'rematch:request', rematchRequestPayloadSchema, rematchAckSchema, { ok: false, error: 'invalid' }, async ({ matchId }) => {
       const verdict = rematches.consume()
       if (!verdict.allowed) {
         limits.rejections.record(REMATCH_REQUEST_LIMIT.name, connectionId)
         return rateLimited(REMATCH_REQUEST_LIMIT, verdict.retryAfterSeconds)
       }
-      // TODO(phase 5, PR 7): rematch offers.
-      return { ok: false, error: 'not-available' } as const
+      return rematchCommand(matchId, match.requestRematch)
     })
-    command(socket, 'rematch:respond', rematchRespondPayloadSchema, rematchAckSchema, { ok: false, error: 'invalid' }, async () => ({ ok: false, error: 'not-available' }) as const)
+    command(socket, 'rematch:respond', rematchRespondPayloadSchema, rematchAckSchema, { ok: false, error: 'invalid' }, ({ matchId, offerId, accept }) =>
+      rematchCommand(matchId, (code, seat) => match.respondRematch(code, seat, offerId, accept)),
+    )
 
     socket.on('disconnect', () => {
       log('socket.disconnected', { connectionId })

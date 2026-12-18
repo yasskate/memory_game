@@ -327,7 +327,7 @@ describe('rematch state', () => {
 
   it('serializeRoomView accepts complete states and strips data that does not belong', () => {
     expect(serializeRoomView(finished({ state: 'accepted', next })).rematch).toEqual({ state: 'accepted', next })
-    for (const state of ['none', 'rejected', 'expired', 'cancelled']) {
+    for (const state of ['none', 'rejected', 'expired', 'cancelled', 'unavailable']) {
       const out = serializeRoomView(finished({ state, offerId: OFFER_ID, next }, {})).rematch
       expect(out).toEqual({ state })
     }

@@ -110,7 +110,7 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
       const active = await count(
         tx,
         sql`select count(*) as n from match_players p join matches m on m.id = p.match_id
-            where p.user_id = ${userId} and (m.status = 'playing' or (m.status = 'waiting' and m.expires_at > ${at} and p.seat = 1))`,
+            where p.user_id = ${userId} and (m.status = 'playing' or (m.status = 'waiting' and m.expires_at > ${at} and (p.seat = 1 or m.rematch_of is not null)))`,
       )
       if (active >= LIMITS.activeMatches) {
         return { ok: false, error: 'quota-exceeded', limit: { kind: 'active-matches', max: LIMITS.activeMatches } } as const
@@ -216,6 +216,12 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
         .for('update')
       if (!seat) return { ok: false, error: 'not-found' } as const
       if (match.status !== 'waiting') return stateFailure(match.status)
+      const [kind] = await tx.select({ of: matches.rematchOf }).from(matches).where(eq(matches.id, match.id))
+      if (kind?.of) {
+        // A rematch successor belongs to its two players: giving up cancels it instead of opening the seat.
+        await tx.update(matches).set({ status: 'cancelled', cancelReason: 'creator-cancelled', finishedAt: sql`now()` }).where(eq(matches.id, match.id))
+        return { ok: true, matchId: match.id } as const
+      }
       await tx.delete(matchPlayers).where(and(eq(matchPlayers.matchId, match.id), eq(matchPlayers.seat, 1)))
       return { ok: true, matchId: match.id } as const
     })

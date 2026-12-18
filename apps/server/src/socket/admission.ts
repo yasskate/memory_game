@@ -1,9 +1,10 @@
-import { CANCEL_REASONS, LIMITS, OWNER_LOST_AFTER_MS, ROOM_LEASE_MS, type CancelReason, type Difficulty, type ForfeitCause, type VersusResult } from '@memory-game/game'
+import { CANCEL_REASONS, INVITE_TTL_MS, LIMITS, OWNER_LOST_AFTER_MS, ROOM_LEASE_MS, type CancelReason, type Difficulty, type ForfeitCause, type VersusResult } from '@memory-game/game'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { touchUserActivity } from '../auth/activity'
 import type { Database } from '../db/client'
 import { matchPlayers, matches, serverInstances, user } from '../db/schema'
 import { sweepOwnerLostIn } from '../cleanup/ownerSweep'
+import { generateInviteCode } from '../matches/code'
 import { authorize, clock, lockMatch, type Tx } from '../matches/repository'
 
 // Room admission and the start claim (phase 5, PR 5). Lock order (cleanup/deleteGuest.ts): the caller's
@@ -28,6 +29,10 @@ export interface RoomSnapshot {
   status: MatchStatus
   expiresAt: Date
   cancelReason: CancelReason | null
+  /** A rematch successor belongs to its two players: nobody else is ever seated, and giving up cancels it. */
+  isRematch: boolean
+  /** The successor of this match, once a rematch was accepted. */
+  successor: { matchId: string; code: string } | null
   /** Saved result of a finished match: what a view needs once the room forgot the game. */
   saved: { reason: 'completed' | 'forfeit'; forfeitCause: ForfeitCause | null; totalMoves: number; durationMs: number } | null
   players: { seat: 0 | 1; userId: string | null; nickname: string; isGuest: boolean; moves: number; pairs: number; outcome: 'win' | 'loss' | 'draw' | null }[]
@@ -59,7 +64,7 @@ const stateFailure = (status: MatchStatus): AdmitFailure => ({
 
 const loadSnapshot = async (executor: Pick<Db, 'select'>, where: ReturnType<typeof eq>): Promise<RoomSnapshot | undefined> => {
   const [match] = await executor
-    .select({ id: matches.id, code: matches.code, difficulty: matches.difficulty, status: matches.status, expiresAt: matches.expiresAt, cancelReason: matches.cancelReason, endReason: matches.endReason, forfeitCause: matches.forfeitCause, totalMoves: matches.totalMoves, durationMs: matches.durationMs })
+    .select({ id: matches.id, code: matches.code, difficulty: matches.difficulty, status: matches.status, expiresAt: matches.expiresAt, cancelReason: matches.cancelReason, endReason: matches.endReason, forfeitCause: matches.forfeitCause, totalMoves: matches.totalMoves, durationMs: matches.durationMs, rematchOf: matches.rematchOf })
     .from(matches)
     .where(and(where, eq(matches.mode, 'versus')))
   if (!match?.code || !match.expiresAt) return undefined
@@ -69,6 +74,7 @@ const loadSnapshot = async (executor: Pick<Db, 'select'>, where: ReturnType<type
     .leftJoin(user, eq(user.id, matchPlayers.userId))
     .where(eq(matchPlayers.matchId, match.id))
     .orderBy(asc(matchPlayers.seat))
+  const [next] = match.status === 'finished' ? await executor.select({ id: matches.id, code: matches.code }).from(matches).where(eq(matches.rematchOf, match.id)) : []
   return {
     matchId: match.id,
     code: match.code,
@@ -76,6 +82,8 @@ const loadSnapshot = async (executor: Pick<Db, 'select'>, where: ReturnType<type
     status: match.status,
     expiresAt: match.expiresAt,
     cancelReason: CANCEL_REASONS.find(reason => reason === match.cancelReason) ?? null,
+    isRematch: match.rematchOf !== null,
+    successor: next?.code ? { matchId: next.id, code: next.code } : null,
     saved:
       match.status === 'finished' && match.endReason
         ? { reason: match.endReason, forfeitCause: match.forfeitCause, totalMoves: match.totalMoves ?? 0, durationMs: match.durationMs ?? 0 }
@@ -97,7 +105,7 @@ const activeMatchesOf = async (tx: Tx, userId: string, except?: string) => {
   const { rows } = await tx.execute<{ n: string }>(
     sql`select count(*) as n from match_players p join matches m on m.id = p.match_id
         where p.user_id = ${userId} and (${except ?? null}::uuid is null or m.id <> ${except ?? null}::uuid)
-          and (m.status = 'playing' or (m.status = 'waiting' and m.expires_at > ${await clock(tx)} and p.seat = 1))`,
+          and (m.status = 'playing' or (m.status = 'waiting' and m.expires_at > ${await clock(tx)} and (p.seat = 1 or m.rematch_of is not null)))`,
   )
   return Number(rows[0]?.n ?? 0)
 }
@@ -123,6 +131,8 @@ const touchInstance = (tx: Tx, instanceId: string) =>
     sql`insert into server_instances (id, heartbeat_at) values (${instanceId}, clock_timestamp())
         on conflict (id) do update set heartbeat_at = clock_timestamp()`,
   )
+
+class StaleRematch extends Error {}
 
 export const createAdmissionRepository = ({ db }: { db: Db }) => {
   /** Read-only view of a match by code (leave and presence refreshes). */
@@ -179,7 +189,8 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       }
 
       if (mine) return { ok: true, seat: mine.seat, snapshot: current, leaseMs: await acquire() } as const
-      if (match.status !== 'waiting' || current.players.some(player => player.seat === 1)) return stateFailure(match.status)
+      // A rematch successor is exclusive to its two players, whether or not a seat is free.
+      if (match.status !== 'waiting' || current.isRematch || current.players.some(player => player.seat === 1)) return stateFailure(match.status)
 
       // The user row lock taken by `authorize` serializes this identity's own writes, so the count cannot race.
       if ((await activeMatchesOf(tx, userId)) >= LIMITS.activeMatches) return ACTIVE_QUOTA
@@ -309,6 +320,78 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     return row?.status === 'playing' && row.owner === instanceId
   }
 
+  /**
+   * The successor of a finished match (ADR-0011, section 7): same difficulty, the same two identities in the same
+   * seats, already reserved, owned by this process with a lease so it starts as any match once both are connected.
+   * Idempotent: `matches.rematch_of` is unique and the previous match's row lock serializes the creation, so a
+   * second call returns the first successor (`created: false`). Lock order: the two users (sorted), the instance,
+   * the previous match, then the new rows. Both identities must be free of another match in progress or reserved.
+   */
+  const createRematch = ({ matchId, instanceId, stillValid = () => true, afterCheck, generateCode = generateInviteCode }: { matchId: string; instanceId: string; /** Judged on the live room inside the transaction: before the insert and again as the last step before the commit. */ stillValid?: () => boolean; /** Test seam: runs after the first check. */ afterCheck?: () => Promise<void>; generateCode?: () => string }): Promise<
+    | { ok: true; matchId: string; code: string; created: boolean }
+    | { ok: false; error: 'gone' }
+    | { ok: false; error: 'quota-exceeded'; limit: { kind: 'active-matches'; max: number } }
+  > =>
+    db.transaction(async (tx: Tx) => {
+      const seated = await tx.select({ seat: matchPlayers.seat, userId: matchPlayers.userId }).from(matchPlayers).where(eq(matchPlayers.matchId, matchId))
+      const users = [0, 1].map(seat => seated.find(row => row.seat === seat)?.userId ?? null)
+      if (users.some(id => id === null)) return { ok: false, error: 'gone' } as const
+      for (const id of (users as string[]).slice().sort()) if (!(await touchUserActivity(tx, id))) return { ok: false, error: 'gone' } as const
+      await touchInstance(tx, instanceId)
+      const [previous] = await tx.select({ id: matches.id, status: matches.status, difficulty: matches.difficulty }).from(matches).where(eq(matches.id, matchId)).for('update')
+      if (!previous || previous.status !== 'finished') return { ok: false, error: 'gone' } as const
+      const [existing] = await tx.select({ id: matches.id, code: matches.code }).from(matches).where(eq(matches.rematchOf, matchId))
+      if (existing?.code) return { ok: true, matchId: existing.id, code: existing.code, created: false } as const
+      for (const id of users as string[]) {
+        if ((await activeMatchesOf(tx, id, matchId)) >= LIMITS.activeMatches) return ACTIVE_QUOTA
+      }
+      // The players may have gone, or the offer lapsed, while this waited for the locks: nothing is created then.
+      if (!stillValid()) return { ok: false, error: 'gone' } as const
+      await afterCheck?.()
+      const at = await clock(tx)
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const code = generateCode()
+        const [created] = await tx
+          .insert(matches)
+          .values({
+            mode: 'versus',
+            difficulty: previous.difficulty,
+            status: 'waiting',
+            code,
+            createdBy: users[0]!,
+            createdAt: at,
+            expiresAt: new Date(at.getTime() + INVITE_TTL_MS),
+            rematchOf: matchId,
+            ownerInstance: instanceId,
+            leaseExpiresAt: sql`clock_timestamp() + ${LEASE}`,
+          })
+          .onConflictDoNothing({ target: matches.code })
+          .returning({ id: matches.id })
+        if (!created) continue
+        await tx.insert(matchPlayers).values([
+          { matchId: created.id, seat: 0, userId: users[0]! },
+          { matchId: created.id, seat: 1, userId: users[1]! },
+        ])
+        // The last word before the commit: whoever left while the inserts ran takes the whole creation back.
+        if (!stillValid()) throw new StaleRematch()
+        return { ok: true, matchId: created.id, code, created: true } as const
+      }
+      throw new Error('invitation code collision')
+    }).catch(error => {
+      if (error instanceof StaleRematch) return { ok: false, error: 'gone' } as const
+      throw error
+    })
+
+  /** A player left the waiting successor of a rematch: it is cancelled, whichever seat they held. Fenced on a live lease. */
+  const cancelWaitingRematch = async (matchId: string, instanceId: string) => {
+    const { rows } = await db.execute(
+      sql`update matches set status = 'cancelled', cancel_reason = 'creator-cancelled', finished_at = clock_timestamp()
+          where id = ${matchId} and status = 'waiting' and rematch_of is not null
+            and owner_instance = ${instanceId} and lease_expires_at > clock_timestamp() returning id`,
+    )
+    return rows.length > 0
+  }
+
   /** The saved duration of a finished match, or null if it is not finished (used to reconcile after lost answers). */
   const committedResult = async (matchId: string) => {
     const [row] = await db.select({ status: matches.status, durationMs: matches.durationMs }).from(matches).where(eq(matches.id, matchId))
@@ -376,7 +459,10 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       if (!match) return { ok: true } as const
       const held = await leaseOf(tx, match.id)
       if (match.status === 'waiting' && (held.owner !== instanceId || held.leftMs <= 0)) return { ok: false, error: 'not-owner' } as const
-      if (match.status === 'waiting') {
+      if (match.status === 'waiting' && (await tx.select({ of: matches.rematchOf }).from(matches).where(eq(matches.id, match.id)))[0]?.of) {
+        // Giving up a rematch ends it for both: its seats are not offered to anybody else.
+        await tx.update(matches).set({ status: 'cancelled', cancelReason: 'creator-cancelled', finishedAt: sql`clock_timestamp()` }).where(eq(matches.id, match.id))
+      } else if (match.status === 'waiting') {
         await tx.delete(matchPlayers).where(and(eq(matchPlayers.matchId, match.id), eq(matchPlayers.userId, userId), eq(matchPlayers.seat, 1)))
       }
       return { ok: true } as const
@@ -390,7 +476,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     )
   }
 
-  return { snapshot, admit, claimStart, publishable, beat, renewLeases, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy, sweepOwnerLost, liveSessions }
+  return { snapshot, admit, claimStart, publishable, beat, renewLeases, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy, createRematch, cancelWaitingRematch, sweepOwnerLost, liveSessions }
 }
 
 export type AdmissionRepository = ReturnType<typeof createAdmissionRepository>

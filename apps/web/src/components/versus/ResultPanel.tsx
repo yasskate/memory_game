@@ -62,10 +62,19 @@ const ResultPanel = ({ room, t, headingRef, offerSeconds, busy, error, onRequest
           )}
         </>
       )}
+      {rematch.state === 'unavailable' && <p>{t.rematchUnavailable}</p>}
       {rematch.state === 'accepted' && <p>{t.rematchStarting}</p>}
-      {rematch.state === 'rejected' && <p>{t.rematchRejected}</p>}
-      {rematch.state === 'expired' && <p>{t.rematchExpired}</p>}
-      {rematch.state === 'cancelled' && <p>{t.rematchCancelled}</p>}
+      {(rematch.state === 'rejected' || rematch.state === 'expired' || rematch.state === 'cancelled') && (
+        <>
+          <p>{rematch.state === 'rejected' ? t.rematchRejected : rematch.state === 'expired' ? t.rematchExpired : t.rematchCancelled}</p>
+          {/* The server accepts a new offer after one ended (while both are here): the same action, asked again. */}
+          <div className='actions'>
+            <button type='button' className='primary' disabled={busy} onClick={onRequest}>
+              {t.rematchAskAgain}
+            </button>
+          </div>
+        </>
+      )}
     </section>
   )
 }

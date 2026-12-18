@@ -112,6 +112,10 @@ export interface VersusStrings {
   rematchRejected: string
   rematchExpired: string
   rematchCancelled: string
+  /** The action offered again once an offer ended without a rematch (expired, declined, cancelled). */
+  rematchAskAgain: string
+  /** A finished match the server no longer holds (another process, or too long ago): no request is possible. */
+  rematchUnavailable: string
   cancelled: Record<CancelReason, string>
   expiredRoom: string
 }
@@ -316,6 +320,8 @@ export const translations: Record<Language, TranslationStrings> = {
       rematchRejected: 'La revancha fue rechazada.',
       rematchExpired: 'La oferta de revancha venció.',
       rematchCancelled: 'La revancha se canceló porque alguien salió.',
+      rematchAskAgain: 'Pedir la revancha otra vez',
+      rematchUnavailable: 'La revancha ya no está disponible. Puedes crear un reto nuevo.',
       cancelled: {
         'server-update': 'El servidor se actualizó y la partida se canceló sin resultado.',
         'both-absent': 'La partida se canceló sin resultado: ninguno de los dos volvió a tiempo.',
@@ -503,6 +509,8 @@ export const translations: Record<Language, TranslationStrings> = {
       rematchRejected: 'The rematch was declined.',
       rematchExpired: 'The rematch offer expired.',
       rematchCancelled: 'The rematch was cancelled because someone left.',
+      rematchAskAgain: 'Ask for the rematch again',
+      rematchUnavailable: 'The rematch is no longer available. You can create a new challenge.',
       cancelled: {
         'server-update': 'The server was updated and the match was cancelled with no result.',
         'both-absent': 'The match was cancelled with no result: neither player came back in time.',

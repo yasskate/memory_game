@@ -251,6 +251,8 @@ export const rematchViewSchema = z.discriminatedUnion('state', [
   z.object({ state: z.literal('rejected') }),
   z.object({ state: z.literal('expired') }),
   z.object({ state: z.literal('cancelled') }),
+  /** A finished match whose room was rebuilt (another process, or after the retention): the offer cannot be made any more. */
+  z.object({ state: z.literal('unavailable') }),
 ])
 
 /**

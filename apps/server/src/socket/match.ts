@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto'
 import {
   DISCONNECT_GRACE_MS,
   FINISHED_ROOM_RETENTION_MS,
   INACTIVITY_FORFEIT_MS,
   INACTIVITY_WARNING_MS,
   MISMATCH_DELAY_MS,
+  REMATCH_OFFER_TTL_MS,
   PAIRS_BY_DIFFICULTY,
   createDeck,
   createVersusGame,
@@ -12,6 +14,8 @@ import {
   versusReducer,
   type FlipAck,
   type GameCard,
+  type RematchAck,
+  type RematchView,
   type ForfeitCause,
   type Seat,
   type VersusState,
@@ -35,7 +39,7 @@ export const realScheduler: Scheduler = {
   clearTimeout: handle => clearTimeout(handle as NodeJS.Timeout),
 }
 
-type Timer = 'mismatch' | 'grace' | 'warn' | 'forfeit' | 'retention'
+type Timer = 'mismatch' | 'grace' | 'warn' | 'forfeit' | 'retention' | 'rematch'
 
 interface Game {
   matchId: string
@@ -52,6 +56,10 @@ interface Game {
   /** The result is being saved: nothing is published or accepted until it is. */
   saving: boolean
   summary: { durationMs: number; totalMoves: number } | null
+  /** The rematch of a finished match: an offer with its id and expiry, then the successor. */
+  rematch: { view: RematchView; offerId?: string; expiresAt?: number }
+  /** The retention time passed while an offer was open: the game is dropped as soon as the offer ends. */
+  retentionDue: boolean
   timers: Partial<Record<Timer, unknown>>
 }
 
@@ -62,6 +70,8 @@ export interface MatchHooks {
   afterSweepLock?: () => Promise<void>
   /** The periodic sweep ran its minute; `active` says whether this process had anything to do. */
   onSweepTick?: (active: boolean) => void
+  /** After the first validity check of a rematch's creation, before it inserts. May pause it. */
+  afterRematchValidation?: () => Promise<void>
   /** Before the start claim reaches the database. May pause the start. */
   beforeClaim?: () => Promise<void>
   /** Before each attempt to publish a saved result. May throw to simulate a publication failure. */
@@ -237,7 +247,11 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     await publishState(code, game, hooks?.beforeAnnounce, () => {
       const payload = matchFinishedSchema.parse({ matchId: game.matchId, result: game.state.result, totalMoves: game.summary!.totalMoves, durationMs })
       for (const occupant of registry.occupants(code)) occupant.socket.emit('match:finished', payload)
-      after(code, game, 'retention', FINISHED_ROOM_RETENTION_MS, async () => void games.delete(code))
+      after(code, game, 'retention', FINISHED_ROOM_RETENTION_MS, async () => {
+        // An open offer keeps the game until it ends (and is published); then it goes.
+        if (game.rematch.view.state === 'offered') game.retentionDue = true
+        else await dropGame(code, game)
+      })
     })
   }
 
@@ -369,6 +383,8 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       forfeitCause: null,
       saving: false,
       summary: null,
+      rematch: { view: { state: 'none' } },
+      retentionDue: false,
       timers: {},
     }
     games.set(code, game)
@@ -457,19 +473,112 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     const at = (deadline: number) => new Date(wall() + (deadline - clock())).toISOString()
     const missing = absent(game)
     const firstAbsent = missing.length === 0 ? null : missing.reduce((a, b) => ((game.absentSince[a] ?? 0) <= (game.absentSince[b] ?? 0) ? a : b))
+    const offer = game.rematch.view.state === 'offered' && game.rematch.expiresAt !== undefined ? at(game.rematch.expiresAt) : undefined
     const phase = finished(game) ? 'finished' : paused(game) ? 'paused' : game.state.status === 'resolving' ? 'resolving' : 'playing'
     return {
       state: game.state,
       phase,
       deadlines:
         phase === 'finished'
-          ? {}
+          ? offer
+            ? { rematchExpiresAt: offer }
+            : {}
           : firstAbsent !== null
             ? { absentSeat: firstAbsent, graceEndsAt: at((game.absentSince[firstAbsent] ?? 0) + DISCONNECT_GRACE_MS) }
             : { inactivityWarningAt: at(game.idleSince + INACTIVITY_WARNING_MS), inactivityForfeitAt: at(game.idleSince + INACTIVITY_FORFEIT_MS) },
       summary: game.summary,
       forfeitCause: game.forfeitCause,
+      rematch: game.rematch.view,
     }
+  }
+
+  // --- the rematch (ADR-0011, section 7) --------------------------------------------------------
+
+  /** The finished match of the room whose result was announced, if the two players are both here to rematch. */
+  const rematchable = (code: string) => {
+    const game = games.get(code)
+    const bothHere = ([0, 1] as const).every(seat => registry.occupants(code).some(occupant => occupant.seat === seat && occupant.socket.connected))
+    return game && finished(game) && !game.saving && game.summary && bothHere ? game : undefined
+  }
+  /** The offer is past its deadline on the monotonic clock, whether or not its timer has run. */
+  const offerLapsed = (game: Game) => game.rematch.view.state === 'offered' && game.rematch.expiresAt !== undefined && clock() >= game.rematch.expiresAt
+  /** An offer ends (expired, refused, cancelled, accepted): the new state is published, then a game past its retention is dropped. */
+  /**
+   * The game of a finished match goes, and everybody still in the room is told what the rebuilt view says: the
+   * rematch is unavailable (or accepted, if a successor exists), never an invitation that can no longer work.
+   * Published through the retrying path, which keeps going although the game is already gone.
+   */
+  const dropGame = async (code: string, game: Game) => {
+    if (games.get(code) === game) games.delete(code)
+    await publishState(code, game, hooks?.beforeStatePublish, undefined, 0, () => true)
+  }
+  const endOffer = async (code: string, game: Game, next: Game['rematch'], dropWhenDue = true) => {
+    clearTimer(game, 'rematch')
+    game.rematch = next
+    // Dropped only once the end of the offer was really published (the retries included), and only if this very
+    // end is still the current state: a newer offer made meanwhile keeps the game.
+    await publishState(code, game, hooks?.beforeStatePublish, async () => {
+      if (dropWhenDue && game.retentionDue && game.rematch === next) await dropGame(code, game)
+    })
+  }
+  const expireOffer = (code: string, game: Game, dropWhenDue = true) => endOffer(code, game, { view: { state: 'expired' } }, dropWhenDue)
+  const toSeat = (code: string, seat: Seat) => registry.occupants(code).find(occupant => occupant.seat === seat)?.socket
+
+  /** Creates the successor (once), tells both players, and answers with it. A repeat returns the same match. */
+  const acceptRematch = async (code: string, game: Game): Promise<RematchAck> => {
+    const made = await admission.createRematch({ matchId: game.matchId, instanceId, stillValid: () => rematchable(code) === game && game.rematch.view.state === 'offered' && !offerLapsed(game), ...(hooks?.afterRematchValidation && { afterCheck: hooks.afterRematchValidation }) })
+    if (!made.ok) return made.error === 'gone' ? { ok: false, error: 'not-available' } : made
+    const occupants = registry.occupants(code)
+    await endOffer(code, game, { view: { state: 'accepted', next: { matchId: made.matchId, code: made.code } }, ...(game.rematch.offerId && { offerId: game.rematch.offerId }) })
+    if (made.created) {
+      for (const occupant of occupants) occupant.socket.emit('rematch:started', { matchId: game.matchId, nextMatchId: made.matchId, code: made.code })
+    }
+    return { ok: true, next: { matchId: made.matchId, code: made.code } }
+  }
+
+  const requestRematch = async (code: string, seat: Seat): Promise<RematchAck> => {
+    const game = rematchable(code)
+    if (!game) return { ok: false, error: 'not-available' }
+    // A late timer must not let a lapsed offer be accepted. The game is kept for the new offer this request makes.
+    if (offerLapsed(game)) await expireOffer(code, game, false)
+    const view = game.rematch.view
+    if (view.state === 'accepted') return { ok: true, next: view.next }
+    if (view.state === 'offered') return view.offeredBy === seat ? { ok: true, next: null } : acceptRematch(code, game) // crossed: it accepts itself
+    const offerId = randomUUID()
+    game.rematch = { view: { state: 'offered', offeredBy: seat, offerId }, offerId, expiresAt: clock() + REMATCH_OFFER_TTL_MS }
+    after(code, game, 'rematch', REMATCH_OFFER_TTL_MS, async () => {
+      if (game.rematch.offerId !== offerId || game.rematch.view.state !== 'offered') return
+      await expireOffer(code, game)
+    })
+    await settle(code, game)
+    toSeat(code, seat === 0 ? 1 : 0)?.emit('rematch:offered', {
+      matchId: game.matchId,
+      offerId,
+      offeredBy: seat,
+      expiresAt: new Date(wall() + REMATCH_OFFER_TTL_MS).toISOString(),
+    })
+    return { ok: true, next: null }
+  }
+
+  const respondRematch = async (code: string, seat: Seat, offerId: string, accept: boolean): Promise<RematchAck> => {
+    const game = rematchable(code)
+    if (!game) return { ok: false, error: 'not-available' }
+    if (offerLapsed(game)) await expireOffer(code, game)
+    const view = game.rematch.view
+    if (view.state === 'accepted') return game.rematch.offerId === offerId ? { ok: true, next: view.next } : { ok: false, error: 'stale-offer' }
+    if (view.state !== 'offered' || view.offerId !== offerId) return { ok: false, error: 'stale-offer' }
+    if (view.offeredBy === seat) return { ok: false, error: 'invalid' }
+    if (accept) return acceptRematch(code, game)
+    await endOffer(code, game, { view: { state: 'rejected' } })
+    return { ok: true, next: null }
+  }
+
+  /** A player left or lost the connection: an open offer is cancelled. True if there was one (and it was published). */
+  const cancelRematch = async (code: string): Promise<boolean> => {
+    const game = games.get(code)
+    if (!game || !finished(game) || game.rematch.view.state !== 'offered') return false
+    await endOffer(code, game, { view: { state: 'cancelled' } })
+    return true
   }
 
   /**
@@ -511,6 +620,9 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
   }
 
   return {
+    requestRematch,
+    respondRematch,
+    cancelRematch,
     cancelAll,
     reconcileOwned,
     setDraining: () => void (draining = true),
