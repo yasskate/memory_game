@@ -50,6 +50,8 @@ const connect = async (server: TestServer, who: Guest): Promise<Client> => {
   return { socket, rec: recorder(socket) }
 }
 const view = (client: Client) => client.rec.states().at(-1) as unknown as View
+/** The rematch states a client was sent, in order. */
+const history = (client: Client) => client.rec.states().map(state => (state as unknown as View).rematch.state)
 const row = async (matchId: string) => (await database.pool.query('select * from matches where id = $1', [matchId])).rows[0]
 
 /** A match played to the end, both players still connected to its room. */
@@ -401,8 +403,11 @@ describe('the rematch', () => {
     await ctx.request(0)
     await offerOf(ctx)
     ctx.clock.advance(REMATCH_OFFER_TTL_MS)
-    for (const client of ctx.clients) await until('expired', () => view(client).rematch.state === 'expired')
-    await until('dropped', () => !ctx.server.realtime.hasGame(ctx.code))
+    // Both are told it expired, then (the retention was due) that the rematch is unavailable.
+    for (const client of ctx.clients) await until('unavailable', () => view(client).rematch.state === 'unavailable')
+    for (const client of ctx.clients) expect(history(client)).toEqual(expect.arrayContaining(['offered', 'expired', 'unavailable']))
+    expect(history(ctx.clients[0]).indexOf('expired')).toBeLessThan(history(ctx.clients[0]).indexOf('unavailable'))
+    expect(ctx.server.realtime.hasGame(ctx.code)).toBe(false)
   })
 
   it('a process that lost the lease of the waiting successor cannot cancel it by a leave', async () => {
@@ -452,6 +457,47 @@ describe('the rematch', () => {
     await until('the publication failed', () => failed)
     expect(ctx.server.realtime.hasGame(ctx.code)).toBe(true)
     for (const client of ctx.clients) expect(view(client).rematch.state).toBe('offered') // nobody was told yet
-    await until('told and dropped', () => { ctx.clock.advance(1_000); return ctx.clients.every(client => view(client).rematch.state === 'expired') && !ctx.server.realtime.hasGame(ctx.code) })
+    await until('told and dropped', () => { ctx.clock.advance(1_000); return ctx.clients.every(client => view(client).rematch.state === 'unavailable') && !ctx.server.realtime.hasGame(ctx.code) })
+    for (const client of ctx.clients) expect(history(client)).toContain('expired') // the end of the offer was published first
+  })
+
+  it('a retry of the end of an offer never deletes a newer open offer', async () => {
+    let armed = false
+    let failed = false
+    const ctx = await finishedMatch({ beforeStatePublish: async () => { if (armed) { armed = false; failed = true; throw new Error('publish blip') } } })
+    ctx.clock.advance(290_000)
+    await ctx.request(0)
+    await offerOf(ctx)
+    ctx.clock.advance(11_000) // retention due
+    armed = true
+    ctx.clock.advance(20_000) // the offer expires; its publication fails
+    await until('the publication failed', () => failed)
+    // Before the retry, somebody makes a fresh offer: the old retry must not take the game away from it.
+    expect(await ctx.request(1)).toEqual({ ok: true, next: null })
+    const fresh = view(ctx.clients[0]).rematch
+    await until('the retry and the new offer settled', () => { ctx.clock.advance(1_000); return view(ctx.clients[0]).rematch.state === 'offered' })
+    expect(ctx.server.realtime.hasGame(ctx.code)).toBe(true)
+    const ack = await ctx.respond(0, view(ctx.clients[0]).rematch.offerId!, true)
+    expect(ack.ok && ack.next).toBeTruthy()
+    expect(fresh).toBeDefined()
+  })
+
+  it('when the room is forgotten after the retention, both players are told the rematch is unavailable', async () => {
+    const ctx = await finishedMatch()
+    ctx.clock.advance(5 * 60_000 + 1)
+    for (const client of ctx.clients) await until('unavailable', () => view(client).rematch.state === 'unavailable')
+    expect(ctx.server.realtime.hasGame(ctx.code)).toBe(false)
+    expect(await ctx.request(0)).toEqual({ ok: false, error: 'not-available' })
+  })
+
+  it('an offer that ended across the retention leaves unavailable, not an invitation to ask again', async () => {
+    const ctx = await finishedMatch()
+    ctx.clock.advance(290_000)
+    await ctx.request(0)
+    await offerOf(ctx)
+    ctx.clock.advance(11_000)
+    ctx.clock.advance(20_000)
+    for (const client of ctx.clients) await until('unavailable', () => view(client).rematch.state === 'unavailable')
+    expect(ctx.server.realtime.hasGame(ctx.code)).toBe(false)
   })
 })

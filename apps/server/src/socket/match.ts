@@ -250,7 +250,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       after(code, game, 'retention', FINISHED_ROOM_RETENTION_MS, async () => {
         // An open offer keeps the game until it ends (and is published); then it goes.
         if (game.rematch.view.state === 'offered') game.retentionDue = true
-        else games.delete(code)
+        else await dropGame(code, game)
       })
     })
   }
@@ -503,12 +503,22 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
   /** The offer is past its deadline on the monotonic clock, whether or not its timer has run. */
   const offerLapsed = (game: Game) => game.rematch.view.state === 'offered' && game.rematch.expiresAt !== undefined && clock() >= game.rematch.expiresAt
   /** An offer ends (expired, refused, cancelled, accepted): the new state is published, then a game past its retention is dropped. */
+  /**
+   * The game of a finished match goes, and everybody still in the room is told what the rebuilt view says: the
+   * rematch is unavailable (or accepted, if a successor exists), never an invitation that can no longer work.
+   * Published through the retrying path, which keeps going although the game is already gone.
+   */
+  const dropGame = async (code: string, game: Game) => {
+    if (games.get(code) === game) games.delete(code)
+    await publishState(code, game, hooks?.beforeStatePublish, undefined, 0, () => true)
+  }
   const endOffer = async (code: string, game: Game, next: Game['rematch'], dropWhenDue = true) => {
     clearTimer(game, 'rematch')
     game.rematch = next
-    // Dropped only once the end of the offer was really published (the retries included).
-    await publishState(code, game, hooks?.beforeStatePublish, () => {
-      if (dropWhenDue && game.retentionDue) games.delete(code)
+    // Dropped only once the end of the offer was really published (the retries included), and only if this very
+    // end is still the current state: a newer offer made meanwhile keeps the game.
+    await publishState(code, game, hooks?.beforeStatePublish, async () => {
+      if (dropWhenDue && game.retentionDue && game.rematch === next) await dropGame(code, game)
     })
   }
   const expireOffer = (code: string, game: Game, dropWhenDue = true) => endOffer(code, game, { view: { state: 'expired' } }, dropWhenDue)

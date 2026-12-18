@@ -457,6 +457,8 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       // Only for the match being watched; a player who left does not follow.
       if (!parsed.success || desiredRef.current.code === null || roomRef.current?.matchId !== parsed.data.matchId) return
       if (desiredRef.current.code === parsed.data.code) return
+      // Only while the player still wants the room that is ending: an explicit change of room since then stands.
+      if (desiredRef.current.code !== roomRef.current.code) return
       want(parsed.data.code)
       autoJoin()
     }

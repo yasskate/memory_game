@@ -461,6 +461,18 @@ describe('useVersusGame', () => {
     expect(socket.disconnectCalls).toBe(1)
   })
 
+  it('does not follow a late rematch:started when the player has already asked for another room', () => {
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', view({ phase: 'finished' })))
+    act(() => {
+      void result.current.join('zY9xW8vU7t') // an explicit change of room
+    })
+    expect(socket.emitsOf('room:join').map(e => e.payload)).toEqual([{ code: 'zY9xW8vU7t' }])
+    act(() => socket.serverEmit('rematch:started', { matchId: A, nextMatchId: B, code: 'qQ1wW2eE3r' }))
+    // The successor of the room that was left is not joined: the player's last wish stands.
+    expect(socket.emitsOf('room:join').map(e => e.payload)).toEqual([{ code: 'zY9xW8vU7t' }])
+  })
+
   it('treats a malformed ack as invalid', async () => {
     const { socket, result } = connected()
     let outcome: unknown
