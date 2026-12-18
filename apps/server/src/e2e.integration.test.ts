@@ -1,5 +1,5 @@
 import {
-  CARD_FACE_IDS, PAIRS_BY_DIFFICULTY, createDeck, createMatchResponseSchema, featuresResponseSchema, joinAckSchema, matchPreviewSchema, rematchAckSchema,
+  CARD_FACE_IDS, PAIRS_BY_DIFFICULTY, createDeck, createMatchResponseSchema, featuresResponseSchema, joinAckSchema, matchFinishedSchema, matchPreviewSchema, rematchAckSchema, roomViewSchema,
 } from '@memory-game/game'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { connectTestDatabase } from './integration/database'
@@ -53,11 +53,15 @@ describe('the versus flow, end to end', () => {
     expect(created.map(response => response.statusCode)).toEqual([201, 201])
     const [cookieA, cookieB] = created.map(cookieHeader) as [string, string]
     const idA = created[0]!.json().id as string
+    // Exactly the public identity: a token or an internal field would show up as an extra key.
+    for (const body of [created[0]!.json(), created[1]!.json()]) expect(Object.keys(body).sort()).toEqual(['id', 'isGuest', 'nickname'])
     expect(created[0]!.json()).toEqual({ id: idA, nickname: 'Cris', isGuest: true })
     const renamed = await http('PATCH', '/api/me', cookieA, { nickname: 'Cristina' })
     expect(renamed.json()).toEqual({ id: idA, nickname: 'Cristina', isGuest: true })
     const session = await http('GET', '/api/auth/get-session', cookieB)
-    expect(session.json()).toMatchObject({ nickname: 'Otro', isGuest: true })
+    expect(Object.keys(session.json()).sort()).toEqual(['id', 'isGuest', 'nickname'])
+    expect(session.json()).toEqual({ id: created[1]!.json().id, nickname: 'Otro', isGuest: true })
+    expect(Object.keys(renamed.json()).sort()).toEqual(['id', 'isGuest', 'nickname'])
     expect((await http('GET', '/api/auth/get-session')).json()).toBeNull()
 
     // A challenge, its link and the public preview, which reserves nothing.
@@ -107,6 +111,15 @@ describe('the versus flow, end to end', () => {
     for (const client of players) {
       expect(client.rec.named('match:finished')[0]!.payload).toMatchObject({ matchId: challenge.matchId, totalMoves: 8, durationMs: 7_000 })
     }
+    // Both players' final views, read with the web's own schema, say the same as the rows.
+    for (const client of players) {
+      const final = roomViewSchema.parse(view(client))
+      expect(final.result).toEqual({ kind: 'win', winner: deal.first, reason: 'completed' })
+      expect(final.summary).toEqual({ durationMs: match.duration_ms, totalMoves: match.total_moves })
+      expect(final.players.map(player => [player.moves, player.pairs])).toEqual(rows.map(row => [row.moves, row.pairs]))
+      const notice = matchFinishedSchema.parse(client.rec.named('match:finished')[0]!.payload)
+      expect(notice).toEqual({ matchId: challenge.matchId, result: final.result, totalMoves: match.total_moves, durationMs: match.duration_ms })
+    }
 
     // The rematch: one successor, with both seats, that starts as any match.
     const request = rematchAckSchema.parse(await a.socket.emitWithAck('rematch:request', { matchId: challenge.matchId }))
@@ -120,8 +133,11 @@ describe('the versus flow, end to end', () => {
     await until('the successor started', () => view(a).phase === 'playing' && view(a).board.length === 16 && view(a).board.every(card => card.state === 'down'))
     expect((await database.pool.query('select status, rematch_of from matches where id = $1', [accepted.next.matchId])).rows[0]).toEqual({ status: 'playing', rematch_of: challenge.matchId })
 
-    // In the whole run no payload showed a face that was not turned up.
+    // In the whole run no payload showed a face that was not turned up, and every payload is exactly what the web's
+    // schemas read: the parsed value equals what was sent, so nothing extra (a token, an id, a hidden face) got through.
     for (const client of players) {
+      for (const state of client.rec.states()) expect(roomViewSchema.parse(state)).toEqual(state)
+      for (const notice of client.rec.named('match:finished')) expect(matchFinishedSchema.parse(notice.payload)).toEqual(notice.payload)
       for (const state of client.rec.states() as unknown as View[]) {
         for (const card of state.board) if (card.state === 'down') expect(Object.keys(card)).toEqual(['state'])
       }
