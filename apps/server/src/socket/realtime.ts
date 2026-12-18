@@ -460,7 +460,13 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
           return { ok: true } as const
         }
         // Leaving the waiting successor of a rematch ends it for both, whichever seat leaves.
-        if (snapshot?.isRematch && snapshot.status === 'waiting') await admission.cancelWaitingRematch(held.matchId, instanceId)
+        if (snapshot?.isRematch && snapshot.status === 'waiting' && !(await admission.cancelWaitingRematch(held.matchId, instanceId))) {
+          // Still waiting and not cancelled by us: this process no longer holds the lease, so it cannot decide.
+          if ((await admission.snapshot(held.code))?.status === 'waiting') {
+            setImmediate(() => void registry.enqueue(held.code, async () => evict(held.code)))
+            return { ok: false, error: 'stale-match' } as const
+          }
+        }
         // A match in progress that this process does not hold (it never started it): nothing to forfeit here.
         if (snapshot?.status === 'playing') return { ok: false, error: 'invalid' } as const
         if (held.seat === 1) {

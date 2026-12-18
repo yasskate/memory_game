@@ -503,13 +503,15 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
   /** The offer is past its deadline on the monotonic clock, whether or not its timer has run. */
   const offerLapsed = (game: Game) => game.rematch.view.state === 'offered' && game.rematch.expiresAt !== undefined && clock() >= game.rematch.expiresAt
   /** An offer ends (expired, refused, cancelled, accepted): the new state is published, then a game past its retention is dropped. */
-  const endOffer = async (code: string, game: Game, next: Game['rematch']) => {
+  const endOffer = async (code: string, game: Game, next: Game['rematch'], dropWhenDue = true) => {
     clearTimer(game, 'rematch')
     game.rematch = next
-    await settle(code, game)
-    if (game.retentionDue) games.delete(code)
+    // Dropped only once the end of the offer was really published (the retries included).
+    await publishState(code, game, hooks?.beforeStatePublish, () => {
+      if (dropWhenDue && game.retentionDue) games.delete(code)
+    })
   }
-  const expireOffer = (code: string, game: Game) => endOffer(code, game, { view: { state: 'expired' } })
+  const expireOffer = (code: string, game: Game, dropWhenDue = true) => endOffer(code, game, { view: { state: 'expired' } }, dropWhenDue)
   const toSeat = (code: string, seat: Seat) => registry.occupants(code).find(occupant => occupant.seat === seat)?.socket
 
   /** Creates the successor (once), tells both players, and answers with it. A repeat returns the same match. */
@@ -527,7 +529,8 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
   const requestRematch = async (code: string, seat: Seat): Promise<RematchAck> => {
     const game = rematchable(code)
     if (!game) return { ok: false, error: 'not-available' }
-    if (offerLapsed(game)) await expireOffer(code, game) // a late timer must not let a lapsed offer be accepted
+    // A late timer must not let a lapsed offer be accepted. The game is kept for the new offer this request makes.
+    if (offerLapsed(game)) await expireOffer(code, game, false)
     const view = game.rematch.view
     if (view.state === 'accepted') return { ok: true, next: view.next }
     if (view.state === 'offered') return view.offeredBy === seat ? { ok: true, next: null } : acceptRematch(code, game) // crossed: it accepts itself

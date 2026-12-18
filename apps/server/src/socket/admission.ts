@@ -382,11 +382,12 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       throw error
     })
 
-  /** A player left the waiting successor of a rematch: it is cancelled, whichever seat they held. */
+  /** A player left the waiting successor of a rematch: it is cancelled, whichever seat they held. Fenced on a live lease. */
   const cancelWaitingRematch = async (matchId: string, instanceId: string) => {
     const { rows } = await db.execute(
       sql`update matches set status = 'cancelled', cancel_reason = 'creator-cancelled', finished_at = clock_timestamp()
-          where id = ${matchId} and status = 'waiting' and rematch_of is not null and owner_instance = ${instanceId} returning id`,
+          where id = ${matchId} and status = 'waiting' and rematch_of is not null
+            and owner_instance = ${instanceId} and lease_expires_at > clock_timestamp() returning id`,
     )
     return rows.length > 0
   }

@@ -85,6 +85,11 @@ describe('rematch', () => {
     expect(screen.getByText('La revancha ya no está disponible. Puedes crear un reto nuevo.')).toBeInTheDocument()
   })
 
+  it('announces to screen readers that the rematch is unavailable, in the live region', async () => {
+    const { container } = await mountRoom('es', finished({ state: 'unavailable' }))
+    expect(container.querySelector('[aria-live="polite"]')).toHaveTextContent('La revancha ya no está disponible. Puedes crear un reto nuevo.')
+  })
+
   it('says it in English too', async () => {
     await mountRoom('en', finished({ state: 'unavailable' }))
     expect(screen.getByText('The rematch is no longer available. You can create a new challenge.')).toBeInTheDocument()

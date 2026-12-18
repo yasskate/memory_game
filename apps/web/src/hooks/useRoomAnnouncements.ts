@@ -61,6 +61,7 @@ export function useRoomAnnouncements({ room, t, cardNames, countdown, reconnecti
       else if (rematch.state === 'rejected') say(t.rematchRejected)
       else if (rematch.state === 'expired') say(t.rematchExpired)
       else if (rematch.state === 'cancelled') say(t.rematchCancelled)
+      else if (rematch.state === 'unavailable') say(t.rematchUnavailable)
     }
     if (room.phase === 'cancelled' && before?.phase !== 'cancelled') say(t.cancelled[room.cancelReason ?? 'server-update'])
     if (room.phase === 'expired' && before?.phase !== 'expired') say(t.expiredRoom)

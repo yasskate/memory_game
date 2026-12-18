@@ -404,4 +404,54 @@ describe('the rematch', () => {
     for (const client of ctx.clients) await until('expired', () => view(client).rematch.state === 'expired')
     await until('dropped', () => !ctx.server.realtime.hasGame(ctx.code))
   })
+
+  it('a process that lost the lease of the waiting successor cannot cancel it by a leave', async () => {
+    const ctx = await finishedMatch()
+    const next = await accepted(ctx)
+    await ctx.join(ctx.clients[0], next.code)
+    await database.pool.query(`update matches set lease_expires_at = now() - interval '1 second' where id = $1`, [next.matchId])
+    expect(await ctx.clients[0].socket.emitWithAck('room:leave', { matchId: next.matchId })).toEqual({ ok: false, error: 'stale-match' })
+    expect((await row(next.matchId)).status).toBe('waiting')
+  })
+
+  it('a late request that finds a lapsed offer replaces it with a new one even when the retention is due', async () => {
+    const ctx = await finishedMatch()
+    ctx.clock.advance(290_000)
+    await ctx.request(0)
+    await offerOf(ctx)
+    ctx.clock.advance(11_000) // the retention is due while the first offer is open
+    const stranger = await guest(ctx.server, 'Tercero')
+    const holder = await lockHolder(database, 'select 1 from session where user_id = $1 for update', [stranger.id])
+    try {
+      void ctx.join(await connect(ctx.server, stranger)).catch(() => undefined) // keeps the room's queue busy
+      await holder.blockedByHolder()
+      const asking = ctx.request(1)
+      await ctx.clients[1].socket.emitWithAck('room:leave', { matchId: randomUUID() }) // the request is in the queue
+      ctx.clock.advance(20_000) // the first offer lapses; its timer queues behind the request
+      await holder.release()
+      expect(await asking).toEqual({ ok: true, next: null })
+    } finally {
+      await holder.release()
+    }
+    expect(ctx.server.realtime.hasGame(ctx.code)).toBe(true)
+    await until('a new offer', () => view(ctx.clients[0]).rematch.state === 'offered')
+    const ack = await ctx.respond(0, view(ctx.clients[0]).rematch.offerId!, true)
+    expect(ack.ok && ack.next).toBeTruthy()
+  })
+
+  it('the game is dropped only after the end of the offer was published, even if the first publication fails', async () => {
+    let armed = false
+    let failed = false
+    const ctx = await finishedMatch({ beforeStatePublish: async () => { if (armed) { armed = false; failed = true; throw new Error('publish blip') } } })
+    ctx.clock.advance(290_000)
+    await ctx.request(0)
+    await offerOf(ctx)
+    ctx.clock.advance(11_000) // retention due
+    armed = true
+    ctx.clock.advance(20_000) // the offer expires; its publication fails
+    await until('the publication failed', () => failed)
+    expect(ctx.server.realtime.hasGame(ctx.code)).toBe(true)
+    for (const client of ctx.clients) expect(view(client).rematch.state).toBe('offered') // nobody was told yet
+    await until('told and dropped', () => { ctx.clock.advance(1_000); return ctx.clients.every(client => view(client).rematch.state === 'expired') && !ctx.server.realtime.hasGame(ctx.code) })
+  })
 })
