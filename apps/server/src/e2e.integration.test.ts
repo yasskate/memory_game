@@ -42,8 +42,10 @@ describe('the versus flow, end to end', () => {
     const clock = createManualClock()
     const server = await startServer(database, { autostart: true, clock: clock.now, scheduler: clock.scheduler, random: seededRandom(SEED) })
     servers.push(server)
-    const http = (method: 'GET' | 'POST' | 'PATCH', url: string, cookie?: string, payload?: unknown) =>
-      server.app.inject({ method, url, headers: method === 'GET' ? { ...apiHeaders, ...(cookie && { cookie }) } : writeHeaders(cookie), ...(payload !== undefined && { payload }) })
+    const http = (method: 'GET' | 'POST' | 'PATCH', url: string, cookie?: string, payload?: object) => {
+      const headers: Record<string, string> = method === 'GET' ? { ...apiHeaders, ...(cookie && { cookie }) } : writeHeaders(cookie)
+      return server.app.inject({ method, url, headers, ...(payload !== undefined && { payload }) })
+    }
 
     // The web asks first, then identities: a guest per player, a nickname change, the session as the UI reads it.
     expect(featuresResponseSchema.parse((await http('GET', '/api/features')).json())).toEqual({ versus: true })
