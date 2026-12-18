@@ -132,6 +132,8 @@ const touchInstance = (tx: Tx, instanceId: string) =>
         on conflict (id) do update set heartbeat_at = clock_timestamp()`,
   )
 
+class StaleRematch extends Error {}
+
 export const createAdmissionRepository = ({ db }: { db: Db }) => {
   /** Read-only view of a match by code (leave and presence refreshes). */
   const snapshot = (code: string) => loadSnapshot(db, eq(matches.code, code))
@@ -325,7 +327,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
    * second call returns the first successor (`created: false`). Lock order: the two users (sorted), the instance,
    * the previous match, then the new rows. Both identities must be free of another match in progress or reserved.
    */
-  const createRematch = ({ matchId, instanceId, stillValid = () => true, generateCode = generateInviteCode }: { matchId: string; instanceId: string; /** Judged on the live room inside the transaction, right before the insert. */ stillValid?: () => boolean; generateCode?: () => string }): Promise<
+  const createRematch = ({ matchId, instanceId, stillValid = () => true, afterCheck, generateCode = generateInviteCode }: { matchId: string; instanceId: string; /** Judged on the live room inside the transaction: before the insert and again as the last step before the commit. */ stillValid?: () => boolean; /** Test seam: runs after the first check. */ afterCheck?: () => Promise<void>; generateCode?: () => string }): Promise<
     | { ok: true; matchId: string; code: string; created: boolean }
     | { ok: false; error: 'gone' }
     | { ok: false; error: 'quota-exceeded'; limit: { kind: 'active-matches'; max: number } }
@@ -345,6 +347,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
       }
       // The players may have gone, or the offer lapsed, while this waited for the locks: nothing is created then.
       if (!stillValid()) return { ok: false, error: 'gone' } as const
+      await afterCheck?.()
       const at = await clock(tx)
       for (let attempt = 0; attempt < 5; attempt++) {
         const code = generateCode()
@@ -369,10 +372,24 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
           { matchId: created.id, seat: 0, userId: users[0]! },
           { matchId: created.id, seat: 1, userId: users[1]! },
         ])
+        // The last word before the commit: whoever left while the inserts ran takes the whole creation back.
+        if (!stillValid()) throw new StaleRematch()
         return { ok: true, matchId: created.id, code, created: true } as const
       }
       throw new Error('invitation code collision')
+    }).catch(error => {
+      if (error instanceof StaleRematch) return { ok: false, error: 'gone' } as const
+      throw error
     })
+
+  /** A player left the waiting successor of a rematch: it is cancelled, whichever seat they held. */
+  const cancelWaitingRematch = async (matchId: string, instanceId: string) => {
+    const { rows } = await db.execute(
+      sql`update matches set status = 'cancelled', cancel_reason = 'creator-cancelled', finished_at = clock_timestamp()
+          where id = ${matchId} and status = 'waiting' and rematch_of is not null and owner_instance = ${instanceId} returning id`,
+    )
+    return rows.length > 0
+  }
 
   /** The saved duration of a finished match, or null if it is not finished (used to reconcile after lost answers). */
   const committedResult = async (matchId: string) => {
@@ -458,7 +475,7 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
     )
   }
 
-  return { snapshot, admit, claimStart, publishable, beat, renewLeases, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy, createRematch, sweepOwnerLost, liveSessions }
+  return { snapshot, admit, claimStart, publishable, beat, renewLeases, releaseSeat, releaseLease, finishMatch, cancelPlaying, committedResult, startedBy, createRematch, cancelWaitingRematch, sweepOwnerLost, liveSessions }
 }
 
 export type AdmissionRepository = ReturnType<typeof createAdmissionRepository>

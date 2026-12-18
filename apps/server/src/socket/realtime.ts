@@ -459,6 +459,8 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
           if (sameMembership(socket.data.membership, held)) delete socket.data.membership
           return { ok: true } as const
         }
+        // Leaving the waiting successor of a rematch ends it for both, whichever seat leaves.
+        if (snapshot?.isRematch && snapshot.status === 'waiting') await admission.cancelWaitingRematch(held.matchId, instanceId)
         // A match in progress that this process does not hold (it never started it): nothing to forfeit here.
         if (snapshot?.status === 'playing') return { ok: false, error: 'invalid' } as const
         if (held.seat === 1) {

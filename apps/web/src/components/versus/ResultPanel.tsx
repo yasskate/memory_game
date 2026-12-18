@@ -62,6 +62,7 @@ const ResultPanel = ({ room, t, headingRef, offerSeconds, busy, error, onRequest
           )}
         </>
       )}
+      {rematch.state === 'unavailable' && <p>{t.rematchUnavailable}</p>}
       {rematch.state === 'accepted' && <p>{t.rematchStarting}</p>}
       {(rematch.state === 'rejected' || rematch.state === 'expired' || rematch.state === 'cancelled') && (
         <>

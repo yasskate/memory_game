@@ -2,6 +2,7 @@ import {
   CARD_FACE_IDS, PAIRS_BY_DIFFICULTY, REMATCH_OFFER_TTL_MS, createDeck, createMatchResponseSchema, joinAckSchema, rematchAckSchema,
 } from '@memory-game/game'
 import { randomUUID } from 'node:crypto'
+import type { RealtimeHooks } from './realtime'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { connectTestDatabase } from '../integration/database'
 import { cookieHeader, writeHeaders } from '../integration/identityApp'
@@ -52,9 +53,9 @@ const view = (client: Client) => client.rec.states().at(-1) as unknown as View
 const row = async (matchId: string) => (await database.pool.query('select * from matches where id = $1', [matchId])).rows[0]
 
 /** A match played to the end, both players still connected to its room. */
-const finishedMatch = async () => {
+const finishedMatch = async (hooks?: RealtimeHooks) => {
   const clock = createManualClock()
-  const server = await startServer(database, { autostart: true, clock: clock.now, scheduler: clock.scheduler, random: seededRandom(SEED) })
+  const server = await startServer(database, { autostart: true, clock: clock.now, scheduler: clock.scheduler, random: seededRandom(SEED), ...(hooks && { hooks }) })
   servers.push(server)
   const guests = [await guest(server, 'Cris'), await guest(server, 'Otro')] as [Guest, Guest]
   const made = await server.app.inject({ method: 'POST', url: '/api/matches', headers: writeHeaders(guests[0].cookie), payload: { difficulty: 'easy' } })
@@ -74,7 +75,13 @@ const finishedMatch = async () => {
   const respond = async (seat: 0 | 1, offerId: string, accept: boolean, id = matchId) =>
     rematchAckSchema.parse(await clients[seat].socket.emitWithAck('rematch:respond', { matchId: id, offerId, accept }))
   const successors = async () => (await database.pool.query('select * from matches where rematch_of = $1', [matchId])).rows
-  return { clock, server, guests, code, matchId, clients, join, request, respond, successors }
+  const reconnect = async (seat: 0 | 1) => {
+    const client = await connect(server, guests[seat])
+    await join(client)
+    clients[seat] = client
+    return client
+  }
+  return { clock, server, guests, code, matchId, clients, join, request, respond, successors, reconnect }
 }
 type Finished = Awaited<ReturnType<typeof finishedMatch>>
 const offerOf = async (ctx: Finished, seat: 0 | 1 = 1) => {
@@ -330,5 +337,71 @@ describe('the rematch', () => {
     // The successor is served by its owner.
     const follower = await connect(ctx.server, ctx.guests[0])
     expect(await ctx.join(follower, next.code)).toMatchObject({ ok: true, seat: 0 })
+  })
+
+  it('either player leaving the waiting successor cancels it', async () => {
+    for (const leaver of [0, 1] as const) {
+      const ctx = await finishedMatch()
+      const next = await accepted(ctx)
+      await ctx.join(ctx.clients[leaver], next.code)
+      expect(await ctx.clients[leaver].socket.emitWithAck('room:leave', { matchId: next.matchId })).toEqual({ ok: true })
+      expect(await row(next.matchId)).toMatchObject({ status: 'cancelled', cancel_reason: 'creator-cancelled' })
+    }
+  })
+
+  it('an acceptance is judged once more as the last step before it commits', async () => {
+    let reached: () => void = () => undefined
+    let proceed: () => void = () => undefined
+    const atCheck = new Promise<void>(resolve => (reached = resolve))
+    const ctx = await finishedMatch({ afterRematchValidation: () => new Promise<void>(resolve => { reached(); proceed = resolve }) })
+    await ctx.request(0)
+    const offerId = await offerOf(ctx)
+    const accepting = ctx.respond(1, offerId, true)
+    await atCheck // the first check passed; the insert is next
+    const id = ctx.clients[0].socket.id!
+    ctx.clients[0].socket.close()
+    await until('the server saw the player leave', () => !ctx.server.realtime.io.sockets.sockets.has(id))
+    proceed()
+    expect(await accepting).toEqual({ ok: false, error: 'not-available' })
+    expect(await ctx.successors()).toHaveLength(0)
+  })
+
+  it('a finished match rebuilt without its game says the rematch is unavailable', async () => {
+    const ctx = await finishedMatch()
+    ctx.clients[0].socket.close()
+    ctx.clients[1].socket.close()
+    ctx.clock.advance(5 * 60_000 + 1)
+    await until('forgotten', () => !ctx.server.realtime.hasGame(ctx.code))
+    const back = await ctx.reconnect(1)
+    expect(view(back).rematch).toEqual({ state: 'unavailable' })
+    const other = await startServer(database, { autostart: true })
+    servers.push(other)
+    const elsewhere = await connect(other, ctx.guests[0])
+    await ctx.join(elsewhere)
+    await until('the finished view', () => view(elsewhere)?.phase === 'finished')
+    expect(view(elsewhere).rematch).toEqual({ state: 'unavailable' })
+  })
+
+  it('an offer made near the retention boundary is not erased before it ends', async () => {
+    const ctx = await finishedMatch()
+    ctx.clock.advance(290_000)
+    await ctx.request(0)
+    const offerId = await offerOf(ctx)
+    ctx.clock.advance(11_000) // the retention time passes while the offer is open
+    expect(ctx.server.realtime.hasGame(ctx.code)).toBe(true)
+    expect(view(ctx.clients[1]).rematch.state).toBe('offered')
+    const ack = await ctx.respond(1, offerId, true)
+    expect(ack.ok && ack.next).toBeTruthy()
+    await until('dropped once the offer ended', () => !ctx.server.realtime.hasGame(ctx.code))
+  })
+
+  it('an offer that ends by expiring is published before the game is dropped', async () => {
+    const ctx = await finishedMatch()
+    ctx.clock.advance(290_000)
+    await ctx.request(0)
+    await offerOf(ctx)
+    ctx.clock.advance(REMATCH_OFFER_TTL_MS)
+    for (const client of ctx.clients) await until('expired', () => view(client).rematch.state === 'expired')
+    await until('dropped', () => !ctx.server.realtime.hasGame(ctx.code))
   })
 })

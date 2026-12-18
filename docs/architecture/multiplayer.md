@@ -113,6 +113,8 @@ La compatibilidad entre versiones de web y servidor está en **ADR-0014**. Resum
 
 **Revancha (fase 5, PR 7).** `match.ts` guarda la oferta (id, vencimiento de 30 s, temporizador) en la partida terminada que sigue en memoria y `admission.createRematch` crea la sucesora de forma idempotente; la web no cambia: ya sigue `rematch.state = 'accepted'` y `rematch:started`.
 
+**La revancha y la regla 18 (lectura).** La oferta vive en la partida terminada que el proceso dueño conserva en memoria 5 minutos (se prolonga mientras una oferta siga abierta). Volver a una partida terminada por otro proceso, o después de la retención, equivale a "alguien salió": la regla 18 acaba con la posibilidad de revancha, así que la vista dice `rematch.state = 'unavailable'` (la web oculta el botón y sugiere crear un reto nuevo), salvo que ya exista la sucesora (entonces `accepted` con su código). No hay ofertas entre procesos.
+
 **Refinamientos aditivos de `RoomView` (ADR-0011, sección 8), fase 5 PR 1:**
 
 - `summary: { durationMs, totalMoves } | null`: duración y movimientos totales al terminar.

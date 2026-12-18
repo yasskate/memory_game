@@ -78,6 +78,18 @@ describe('rematch', () => {
     expect(screen.queryByRole('button', { name: 'Pedir la revancha otra vez' })).not.toBeInTheDocument()
   })
 
+  it('hides the request and says a new challenge is the way when the rematch is unavailable', async () => {
+    await mountRoom('es', finished({ state: 'unavailable' }))
+    expect(screen.queryByRole('button', { name: 'Pedir revancha' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Pedir la revancha otra vez' })).not.toBeInTheDocument()
+    expect(screen.getByText('La revancha ya no está disponible. Puedes crear un reto nuevo.')).toBeInTheDocument()
+  })
+
+  it('says it in English too', async () => {
+    await mountRoom('en', finished({ state: 'unavailable' }))
+    expect(screen.getByText('The rematch is no longer available. You can create a new challenge.')).toBeInTheDocument()
+  })
+
   it('offers the request again in English too', async () => {
     await mountRoom('en', finished({ state: 'expired' }))
     expect(screen.getByRole('button', { name: 'Ask for the rematch again' })).toBeInTheDocument()
