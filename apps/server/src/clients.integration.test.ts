@@ -13,6 +13,11 @@ import { createManualClock, seededRandom, startServer, until, type TestServer } 
 // The cross-boundary check of phase 5 (PR 11): the identity, matches and socket clients that the web ships, driven
 // through a cookie-aware fetch (what a browser does with `credentials: 'include'`) and a socket that sends the same
 // cookie and origin. If a path, a body, a header or a schema of either side drifts, this is where it shows.
+//
+// What this does NOT prove: the browser itself. The adapter honors `credentials` (it sends and keeps cookies only for
+// `include`) and the CORS preflight is checked below with the headers and methods the clients really sent, but real
+// browser behaviour (cookies across the web and API domains, CORS, WebSocket through Railway's proxy) is verified by
+// hand on staging, with the table "Verificación manual en staging" of the phase 5 plan.
 
 const database = connectTestDatabase()
 const servers: TestServer[] = []
@@ -33,15 +38,20 @@ afterEach(async () => {
 const browser = (server: TestServer) => {
   const jar = new Map<string, string>()
   const cookie = () => [...jar].map(([name, value]) => `${name}=${value}`).join('; ')
+  /** What the clients put on the wire, for the preflight test: method, path and header names. */
+  const sent: { method: string; path: string; headers: Record<string, string> }[] = []
   const fetch = async (input: string | URL | Request, init: RequestInit = {}) => {
     const url = new URL(String(input))
     const headers: Record<string, string> = {}
     new Headers(init.headers).forEach((value, name) => (headers[name] = value))
-    if (jar.size > 0) headers.cookie = cookie()
     const method = (init.method ?? 'GET') as 'GET' | 'POST' | 'PATCH'
+    sent.push({ method, path: url.pathname, headers: { ...headers } })
+    // Like a browser, cookies go and come back only when the request asked for `credentials: 'include'`.
+    const credentials = init.credentials === 'include'
+    if (credentials && jar.size > 0) headers.cookie = cookie()
     if (method !== 'GET') headers.origin = WEB
     const response = await server.app.inject({ method, url: url.pathname + url.search, headers, ...(init.body !== undefined && { payload: String(init.body) }) })
-    for (const line of [response.headers['set-cookie']].flat()) {
+    for (const line of credentials ? [response.headers['set-cookie']].flat() : []) {
       if (!line) continue
       const [pair = ''] = String(line).split(';')
       const [name = '', ...value] = pair.split('=')
@@ -49,7 +59,7 @@ const browser = (server: TestServer) => {
     }
     return new Response(response.body, { status: response.statusCode, headers: { 'content-type': String(response.headers['content-type'] ?? 'application/json') } })
   }
-  return { fetch: fetch as typeof globalThis.fetch, cookie }
+  return { fetch: fetch as typeof globalThis.fetch, cookie, sent }
 }
 
 describe('the web clients against the real server', () => {
@@ -118,6 +128,43 @@ describe('the web clients against the real server', () => {
     await until('finished', () => a.finished.length === 1 && b.finished.length === 1)
     for (const c of [a, b]) expect(matchFinishedSchema.parse(c.finished[0])).toEqual(c.finished[0])
     expect(guestB.nickname).toBe('Otro')
+
+    // The browser asks first: a preflight with exactly the methods and headers the clients above sent.
+    const SAFELISTED = new Set(['accept', 'accept-language', 'content-language'])
+    const wire = [...pageA.sent, ...pageB.sent]
+    expect(wire.length).toBeGreaterThan(8)
+    const combos = new Map<string, { method: string; path: string; names: string[] }>()
+    for (const request of wire) {
+      // `Content-Type: application/json` is not safelisted, so it is listed too; the forbidden ones (cookie, origin) never are.
+      const names = Object.keys(request.headers).filter(name => !SAFELISTED.has(name) && name !== 'cookie' && name !== 'origin').sort()
+      combos.set(`${request.method} ${names.join(',')}`, { method: request.method, path: request.path, names })
+    }
+    expect([...combos.values()].some(combo => combo.names.includes('x-protocol-version'))).toBe(true)
+    for (const combo of combos.values()) {
+      const preflight = (origin: string) =>
+        server.app.inject({
+          method: 'OPTIONS',
+          url: combo.path,
+          headers: { origin, 'access-control-request-method': combo.method, ...(combo.names.length > 0 && { 'access-control-request-headers': combo.names.join(', ') }) },
+        })
+      const allowed = await preflight(WEB)
+      expect([combo.method, allowed.statusCode]).toEqual([combo.method, 204])
+      expect(allowed.headers['access-control-allow-origin']).toBe(WEB)
+      expect(allowed.headers['access-control-allow-credentials']).toBe('true')
+      const methods = String(allowed.headers['access-control-allow-methods']).split(',').map(value => value.trim().toUpperCase())
+      expect(methods).toContain(combo.method)
+      const headersAllowed = String(allowed.headers['access-control-allow-headers']).split(',').map(value => value.trim().toLowerCase())
+      for (const name of combo.names) expect(headersAllowed).toContain(name)
+      const foreign = await preflight('https://evil.test')
+      expect(foreign.headers['access-control-allow-origin']).toBeUndefined()
+      expect(foreign.headers['access-control-allow-credentials']).toBeUndefined()
+    }
+    // The polling fallback of Socket.IO is answered by its own CORS settings.
+    const polling = await fetch(`${server.url}/socket.io/?EIO=4&transport=polling`, { method: 'OPTIONS', headers: { origin: WEB, 'access-control-request-method': 'GET' } })
+    expect(polling.headers.get('access-control-allow-origin')).toBe(WEB)
+    expect(polling.headers.get('access-control-allow-credentials')).toBe('true')
+    const pollingForeign = await fetch(`${server.url}/socket.io/?EIO=4&transport=polling`, { method: 'OPTIONS', headers: { origin: 'https://evil.test', 'access-control-request-method': 'GET' } })
+    expect(pollingForeign.headers.get('access-control-allow-origin')).not.toBe('https://evil.test')
     expect((await database.pool.query('select status, forfeit_cause from matches where id = $1', [challenge.matchId])).rows[0]).toEqual({ status: 'finished', forfeit_cause: 'leave' })
   })
 })
