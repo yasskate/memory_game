@@ -116,4 +116,11 @@ describe('the 1v1 board', () => {
   it('has every versus string in both languages', () => {
     expect(Object.keys(translations.es.versus).sort()).toEqual(Object.keys(translations.en.versus).sort())
   })
+
+  it('shows only the result when a finished room comes back without a board (rebuilt after retention or on another process)', async () => {
+    const { container } = await mountRoom('es', roomView({ phase: 'finished', board: [], result: { kind: 'win', winner: 0, reason: 'completed' }, summary: { durationMs: 60_000, totalMoves: 20 }, rematch: { state: 'unavailable' } }))
+    expect(screen.getByRole('heading', { level: 3 })).toBeInTheDocument()
+    expect(screen.queryByLabelText(translations.es.versus.boardLabel)).not.toBeInTheDocument()
+    expect(container.querySelector('.deck-wrapper')).toBeNull()
+  })
 })

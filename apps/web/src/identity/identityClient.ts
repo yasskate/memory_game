@@ -47,9 +47,10 @@ export const REQUEST_TIMEOUT_MS = 10_000
 
 const availabilitySchema = z.object({ available: z.boolean() })
 
-// TODO(phase 4, PR 4): align these paths and body shapes with the real server routes (Better Auth session
-// endpoint, guest creation, availability, PATCH /api/me). The session/creation responses are assumed to
-// already be the public identity `{ id, nickname, isGuest }`; the server must not expose tokens here.
+// Verified against the real server (phase 5, PR 11): `apps/server/src/clients.integration.test.ts` runs this very client
+// through a cookie-aware fetch, and `e2e.integration.test.ts` checks the bodies are exactly the public identity. Better Auth's
+// session endpoint answers the public identity `{ id, nickname, isGuest }` or `null`, guest creation and `PATCH /api/me`
+// answer the same identity, and availability answers `{ available }`. The server never exposes tokens here.
 const paths = {
   session: '/api/auth/get-session',
   createGuest: '/api/guests',
