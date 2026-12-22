@@ -270,16 +270,20 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
     game.saving = true
     for (const name of ['mismatch', 'grace', 'warn', 'forfeit'] as const) clearTimer(game, name)
     let committed: { durationMs: number } | null = null
+    let changed = false
     try {
       await hooks?.beforeCancel?.(attempt)
-      if (!(await admission.cancelPlaying(game.matchId, instanceId, reason))) committed = await admission.committedResult(game.matchId)
+      changed = await admission.cancelPlaying(game.matchId, instanceId, reason)
+      if (!changed) committed = await admission.committedResult(game.matchId)
     } catch (error) {
       log('error', 'match cancellation not saved', { err: sanitizeError(error), matchId: game.matchId, attempt })
       retryLater(() => registry.enqueue(code, async () => (isCurrent(code, game) ? cancelUntilSaved(code, game, reason, attempt + 1) : undefined)), Math.min(30_000, 1_000 * 2 ** attempt))
       return
     }
     if (committed && finished(game)) return announce(code, game, committed.durationMs)
-    log('info', 'match.cancelled', { matchId: game.matchId, reason })
+    // Only the one that changed the row says why: when the sweep (or anybody else) got there first, it already logged
+    // its own cause, and the view published below reads the real state and reason from the database.
+    if (changed) log('info', 'match.cancelled', { matchId: game.matchId, reason })
     games.delete(code)
     await publishState(code, game, hooks?.beforeStatePublish, undefined, 0, () => true)
   }

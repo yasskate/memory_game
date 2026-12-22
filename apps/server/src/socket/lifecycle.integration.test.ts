@@ -494,3 +494,25 @@ describe('the log of the matches the sweep and SIGTERM cancel', () => {
     expect(JSON.stringify(lines)).not.toContain(lost.code)
   })
 })
+
+describe('the cause logged for a cancellation', () => {
+  it('when the sweep cancelled the match first, the grace that ends later logs nothing of its own', async () => {
+    const lines: Record<string, unknown>[] = []
+    const logger = { logger: { level: 'info', stream: { write: (line: string) => void lines.push(JSON.parse(line)) } } } as never
+    const { server: a, clock } = await boot({ logger })
+    const { server: b } = await boot({ logger })
+    const { matchId, code, clients } = await challenge(a, ['Ana', 'Beto'])
+    clients[0].socket.close()
+    clients[1].socket.close()
+    await until('both absent registered', () => a.realtime.absentSeats(code).length === 2)
+    // The owner stops beating and another instance's sweep gets there before the 60 s grace of the owner ends.
+    await age(a.instanceId)
+    expect(await b.realtime.sweep()).toBe(1)
+    clock.advance(60_000)
+    await until('the owner forgot the match', () => a.realtime.absentSeats(code).length === 0)
+    const cancelled = lines.filter(line => line.msg === 'match.cancelled')
+    expect(cancelled).toEqual([expect.objectContaining({ matchId, reason: 'owner-lost' })])
+    expect(lines.filter(line => line.reason === 'both-absent')).toEqual([])
+    expect((await matchRow(matchId)).cancel_reason).toBe('owner-lost')
+  })
+})
