@@ -418,6 +418,22 @@ describe('the room entry', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('takes a seated player straight into a match in progress, with no "full" banner and no extra click', async () => {
+    const { socket } = setup({ session: ANA, path, preview: { difficulty: 'easy', creatorNickname: 'Zorro', status: 'full', seated: true, expiresAt: '2026-12-16T12:00:00.000Z' } })
+    expect(await screen.findByRole('heading', { name: 'Sala del reto' })).toBeInTheDocument()
+    expect(screen.queryByText(/ya tiene rival/)).not.toBeInTheDocument()
+    await joinWith(socket, { ok: true, seat: 1 })
+    act(() => socket.serverEmit('room:state', roomView('playing')))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('also takes the creator who reopens their own waiting link into the room', async () => {
+    const { socket } = setup({ session: ANA, path, preview: { difficulty: 'easy', creatorNickname: 'Ana', status: 'available', seated: true, expiresAt: '2026-12-16T12:00:00.000Z' } })
+    expect(await screen.findByRole('heading', { name: 'Sala del reto' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Aceptar reto' })).not.toBeInTheDocument()
+    await joinWith(socket, { ok: true, seat: 0 })
+  })
+
   it('does not offer "Volver a la sala" without an identity', async () => {
     setup({ session: null, path, preview: { difficulty: 'easy', creatorNickname: 'Zorro', status: 'full', expiresAt: '2026-12-16T12:00:00.000Z' } })
     expect(await screen.findByText(/ya tiene rival/)).toBeInTheDocument()

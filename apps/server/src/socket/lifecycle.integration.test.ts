@@ -31,7 +31,7 @@ interface Guest { id: string; cookie: string }
 type Client = { socket: TestSocket; rec: ReturnType<typeof recorder> }
 type View = { phase: string; cancelReason: string | null }
 
-const boot = async (options: { hooks?: RealtimeHooks; heartbeatMs?: number; leaseLockTimeoutMs?: number } = {}) => {
+const boot = async (options: { hooks?: RealtimeHooks; heartbeatMs?: number; leaseLockTimeoutMs?: number; logger?: never } = {}) => {
   const clock = createManualClock()
   const server = await startServer(database, { autostart: true, clock: clock.now, scheduler: clock.scheduler, random: seededRandom(3), ...options })
   servers.push(server)
@@ -329,8 +329,12 @@ describe('the periodic sweep while idle', () => {
     const store: boolean[] = []
     const { server: dead } = await boot()
     const { matchId } = await challenge(dead, ['Ana', 'Beto'])
+    // The owner dies only after the idle process has started: its single sweep at boot must not see a dead owner,
+    // or this test would race that sweep.
+    let booted = false
+    const { server, clock } = await boot({ hooks: { ...ticks(store), onBootSweep: () => void (booted = true) }, heartbeatMs: 20_000 })
+    await until('the boot sweep finished', () => booted)
     await age(dead.instanceId)
-    const { server, clock } = await boot({ hooks: ticks(store), heartbeatMs: 20_000 })
     const step = async (n: number) => {
       for (let i = 0; i < n; i++) {
         const before = store.length
@@ -471,5 +475,22 @@ describe('the sweep at boot', () => {
     await boot({ heartbeatMs: 20_000 }) // no sockets, no rooms: only the boot sweep can see it
     await until('cancelled at boot', async () => (await matchRow(matchId)).status === 'cancelled')
     expect(await matchRow(matchId)).toMatchObject({ cancel_reason: 'owner-lost' })
+  })
+})
+
+describe('the log of the matches the sweep and SIGTERM cancel', () => {
+  it('logs match.cancelled with owner-lost for each match the sweep cancels, and server-update on SIGTERM', async () => {
+    const lines: Record<string, unknown>[] = []
+    const logger = { logger: { level: 'info', stream: { write: (line: string) => void lines.push(JSON.parse(line)) } } } as never
+    const { server: a } = await boot({ logger })
+    const { server: b } = await boot({ logger })
+    const lost = await challenge(a, ['Ana', 'Beto'])
+    await age(a.instanceId)
+    expect(await b.realtime.sweep()).toBe(1)
+    const mine = await challenge(b, ['Cris', 'Dani'])
+    await b.realtime.drain()
+    const cancelled = lines.filter(line => line.msg === 'match.cancelled')
+    expect(cancelled).toEqual(expect.arrayContaining([expect.objectContaining({ matchId: lost.matchId, reason: 'owner-lost' }), expect.objectContaining({ matchId: mine.matchId, reason: 'server-update' })]))
+    expect(JSON.stringify(lines)).not.toContain(lost.code)
   })
 })

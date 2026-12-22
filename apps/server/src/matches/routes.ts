@@ -103,7 +103,16 @@ export const registerMatchRoutes = (app: FastifyInstance, { identity, webOrigin,
       const params = matchCodeParamsSchema.safeParse(request.params)
       if (!params.success) return invalid(reply, 'code')
       if (limits) await limits.limiter.enforce(ROOM_JOIN_LIMIT, limits.clientKey(request))
-      const result = await repository.preview(params.data.code)
+      // Public, but a caller with a session is told whether they are seated here: it is what lets the web take a player
+      // who reopens the link straight back to their room. No session, or a stale one, is simply no hint.
+      const viewer = await auth.api
+        .getIdentity({ headers: toWebHeaders(request.headers), returnHeaders: true })
+        .then(({ headers, response }) => {
+          copyHeaders(headers, reply)
+          return response.identity?.id
+        })
+        .catch(() => undefined)
+      const result = await repository.preview(params.data.code, viewer)
       if (!result.ok) return failure(reply, result)
       return reply.send(matchPreviewSchema.parse(result.preview))
     })

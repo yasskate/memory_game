@@ -68,6 +68,8 @@ export interface MatchHooks {
   noStart?: boolean
   /** The sweep of dead owners locked the dead instances and has not cancelled yet. May pause it. */
   afterSweepLock?: () => Promise<void>
+  /** The sweep at boot finished. */
+  onBootSweep?: () => void
   /** The periodic sweep ran its minute; `active` says whether this process had anything to do. */
   onSweepTick?: (active: boolean) => void
   /** After the first validity check of a rematch's creation, before it inserts. May pause it. */
@@ -244,6 +246,9 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
   const announce = async (code: string, game: Game, durationMs: number) => {
     game.saving = false
     game.summary = { durationMs, totalMoves: totalMoves(game.state) }
+    // Ids only (ADR-0018): never an invitation code, a URL or a cookie.
+    log('info', 'match.finished', { matchId: game.matchId, result: game.state.result?.kind })
+    if (game.forfeitCause) log('info', 'match.forfeit', { matchId: game.matchId, cause: game.forfeitCause })
     await publishState(code, game, hooks?.beforeAnnounce, () => {
       const payload = matchFinishedSchema.parse({ matchId: game.matchId, result: game.state.result, totalMoves: game.summary!.totalMoves, durationMs })
       for (const occupant of registry.occupants(code)) occupant.socket.emit('match:finished', payload)
@@ -274,6 +279,7 @@ export const createMatchRuntime = ({ admission, registry, instanceId, clock, wal
       return
     }
     if (committed && finished(game)) return announce(code, game, committed.durationMs)
+    log('info', 'match.cancelled', { matchId: game.matchId, reason })
     games.delete(code)
     await publishState(code, game, hooks?.beforeStatePublish, undefined, 0, () => true)
   }

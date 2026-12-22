@@ -44,7 +44,7 @@ export const runCleanup = async (pool: pg.Pool): Promise<CleanupResult> => {
       await client.query('begin')
       const cancelled = await sweepOwnerLostIn(text => client.query(text))
       await client.query('commit')
-      return cancelled
+      return cancelled.length
     } catch (error) {
       await client.query('rollback').catch(() => undefined)
       throw error
