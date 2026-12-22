@@ -31,7 +31,10 @@ export interface CleanupResult {
   purgedVerifications: number
 }
 
-export const runCleanup = async (pool: pg.Pool): Promise<CleanupResult> => {
+/** One JSON line per entry, like the entry point's own (ADR-0018: ids and counts, never codes or URLs). */
+const consoleLog = (entry: Record<string, unknown>) => console.log(JSON.stringify(entry))
+
+export const runCleanup = async (pool: pg.Pool, log: (entry: Record<string, unknown>) => void = consoleLog): Promise<CleanupResult> => {
   const expired = await pool.query(
     `update matches set status = 'expired'
      where status = 'waiting' and expires_at <= now()`,
@@ -44,6 +47,8 @@ export const runCleanup = async (pool: pg.Pool): Promise<CleanupResult> => {
       await client.query('begin')
       const cancelled = await sweepOwnerLostIn(text => client.query(text))
       await client.query('commit')
+      // After the commit, so only what really happened is logged.
+      for (const matchId of cancelled) log({ level: 'info', msg: 'match.cancelled', matchId, reason: 'owner-lost' })
       return cancelled.length
     } catch (error) {
       await client.query('rollback').catch(() => undefined)
