@@ -114,6 +114,29 @@ const startHolder = async () => {
 }
 const error = (response: { json: () => unknown }) => httpErrorSchema.parse(response.json())
 
+describe('the preview and who is seated', () => {
+  const previewAs = (app: App, code: string, who?: Guest | { cookie: string }) =>
+    app.inject({ method: 'GET', url: `/api/matches/${code}`, remoteAddress: '198.51.100.9', headers: { 'x-protocol-version': '1', ...(who && { cookie: who.cookie }) } })
+
+  it('tells a seated player so, and nobody else, in a response that is never cached', async () => {
+    const app = build()
+    const [creator, challenger, stranger] = [await guest(app, 'Cris'), await guest(app, 'Reta'), await guest(app, 'Ajeno')]
+    const code = await createdCode(app, creator)
+    await reserve(code, challenger)
+    for (const seated of [creator, challenger]) {
+      const response = await previewAs(app, code, seated)
+      expect(response.headers['cache-control']).toBe('no-store')
+      expect(response.json()).toMatchObject({ status: 'full', seated: true })
+      expect(matchPreviewSchema.parse(response.json()).seated).toBe(true)
+    }
+    // Not a participant, no session, or a session that does not exist: exactly the public preview, no hint at all.
+    for (const other of [stranger, undefined, { cookie: 'x-session=forged' }]) {
+      const body = (await previewAs(app, code, other)).json()
+      expect(Object.keys(body).sort()).toEqual(['creatorNickname', 'difficulty', 'expiresAt', 'status'])
+    }
+  })
+})
+
 describe('GET /api/features and the VERSUS_ENABLED switch', () => {
   it('reports the switch without a session and never caches it', async () => {
     for (const versusEnabled of [true, false]) {

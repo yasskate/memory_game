@@ -287,7 +287,8 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
     }
   }
   /** Cancels the matches whose owner died (ADR-0011). */
-  const sweep = () => admission.sweepOwnerLost(hooks?.afterSweepLock)
+  const sweep = () =>
+    admission.sweepOwnerLost(hooks?.afterSweepLock, matchIds => matchIds.forEach(matchId => log('match.cancelled', { matchId, reason: 'owner-lost' })))
   /**
    * The minute of the sweep: only while this process has sockets, rooms or matches. An idle process makes no query
    * at all, so staging can sleep (ADR-0016); the players of a dead owner reconnect to a process that is then active,
@@ -322,7 +323,7 @@ export const attachRealtime = async (app: FastifyInstance, { identity, limits, w
   }
   if (versusEnabled && heartbeatOn) {
     // One sweep at boot whatever the activity (a single query does not keep staging awake), then the idle-aware minutes.
-    void sweep().catch(failed('owner-lost sweep failed'))
+    void sweep().then(() => hooks?.onBootSweep?.(), failed('owner-lost sweep failed'))
     every(heartbeatMs, 'heartbeat failed', heartbeat)
     every(SWEEP_MS, 'owner-lost sweep failed', sweepTick)
     every(SESSION_REVALIDATION_MS, 'session revalidation failed', revalidateSessions)

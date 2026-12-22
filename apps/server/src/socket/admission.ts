@@ -412,8 +412,11 @@ export const createAdmissionRepository = ({ db }: { db: Db }) => {
    * cancelling them. One statement that re-checks `status = 'playing'` on the locked row, so two instances sweeping
    * at once cancel each match exactly once. Returns how many it cancelled.
    */
-  const sweepOwnerLost = (afterLock?: () => Promise<void>) =>
-    db.transaction((tx: Tx) => sweepOwnerLostIn(text => tx.execute(sql.raw(text)), afterLock))
+  const sweepOwnerLost = async (afterLock?: () => Promise<void>, onCancelled?: (matchIds: string[]) => void) => {
+    const cancelled = await db.transaction((tx: Tx) => sweepOwnerLostIn(text => tx.execute(sql.raw(text)), afterLock))
+    if (cancelled.length > 0) onCancelled?.(cancelled)
+    return cancelled.length
+  }
 
   /** Which of these sessions still exist and have not expired (the database clock decides). */
   const liveSessions = async (ids: string[]) => {

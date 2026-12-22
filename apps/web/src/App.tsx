@@ -218,7 +218,9 @@ function App({ services: injected }: AppProps) {
 
       {route.name === 'challenge' && (
         <ScreenContainer as='div'>
+          {/* Keyed by the link: a seat hint (and the room it opened) never survives a move to another code. */}
           <ChallengePreview
+            key={route.code}
             strings={strings}
             language={language}
             code={route.code}

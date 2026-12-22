@@ -147,7 +147,7 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
     })
 
   /** Public preview: reads only, reserves nothing, exposes no ids. */
-  const preview = async (code: string): Promise<{ ok: true; preview: MatchPreview } | MatchFailure> => {
+  const preview = async (code: string, viewerId?: string): Promise<{ ok: true; preview: MatchPreview } | MatchFailure> => {
     // One statement can mark it expired; the status shown below does not depend on it having run.
     await db.execute(sql`update matches set status = 'expired' where code = ${code} and status = 'waiting' and expires_at <= now()`)
     const { rows } = await db.execute<{
@@ -156,10 +156,12 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
       expires_at: Date | string
       overdue: boolean
       has_challenger: boolean
+      seated: boolean
       nickname: string | null
     }>(sql`
       select m.difficulty, m.status, m.expires_at, (m.expires_at <= now()) as overdue, u.nickname,
-             exists (select 1 from match_players p where p.match_id = m.id and p.seat = 1) as has_challenger
+             exists (select 1 from match_players p where p.match_id = m.id and p.seat = 1) as has_challenger,
+             ${viewerId === undefined ? sql`false` : sql`exists (select 1 from match_players p where p.match_id = m.id and p.user_id = ${viewerId})`} as seated
       from matches m left join "user" u on u.id = m.created_by
       where m.code = ${code} and m.mode = 'versus'`)
     const row = rows[0]
@@ -179,6 +181,8 @@ export const createMatchRepository = ({ db, webOrigin, limiter, generateCode = g
         creatorNickname: row.nickname ?? '',
         status,
         expiresAt: new Date(row.expires_at).toISOString(),
+        // Only for a viewer who is seated in this match; everybody else gets exactly the public preview.
+        ...(row.seated && { seated: true as const }),
       },
     }
   }

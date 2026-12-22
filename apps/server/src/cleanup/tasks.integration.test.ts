@@ -55,6 +55,24 @@ describe('runCleanup', () => {
     expect(await statusOf(healthy)).toEqual({ status: 'playing', cancel_reason: null })
   })
 
+  it('logs one match.cancelled with its reason for each owner-lost cancellation, after it committed, with ids only', async () => {
+    const dead = randomUUID()
+    await pool.query(`insert into server_instances (id, heartbeat_at) values ($1, now() - interval '10 minutes')`, [dead])
+    const first = await insertMatch({ status: 'playing', owner_instance: dead })
+    const second = await insertMatch({ status: 'playing', owner_instance: dead })
+    const entries: Record<string, unknown>[] = []
+
+    await runCleanup(pool, entry => entries.push(entry))
+
+    const cancelled = entries.filter(entry => entry.msg === 'match.cancelled')
+    expect(cancelled.map(entry => entry.matchId).sort()).toEqual([first, second].sort())
+    for (const entry of cancelled) expect(entry).toEqual({ level: 'info', msg: 'match.cancelled', matchId: expect.any(String), reason: 'owner-lost' })
+    // Cancellations that did not happen are not logged.
+    entries.length = 0
+    await runCleanup(pool, entry => entries.push(entry))
+    expect(entries.filter(entry => entry.msg === 'match.cancelled')).toEqual([])
+  })
+
   it('removes expired and cancelled matches older than 5 days, keeping finished ones', async () => {
     const old = new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)
     const oldExpired = await insertMatch({ status: 'expired', created_at: old })

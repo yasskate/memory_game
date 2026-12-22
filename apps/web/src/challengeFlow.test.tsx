@@ -418,6 +418,44 @@ describe('the room entry', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('takes a seated player straight into a match in progress, with no "full" banner and no extra click', async () => {
+    const { socket } = setup({ session: ANA, path, preview: { difficulty: 'easy', creatorNickname: 'Zorro', status: 'full', seated: true, expiresAt: '2026-12-16T12:00:00.000Z' } })
+    expect(await screen.findByRole('heading', { name: 'Sala del reto' })).toBeInTheDocument()
+    expect(screen.queryByText(/ya tiene rival/)).not.toBeInTheDocument()
+    await joinWith(socket, { ok: true, seat: 1 })
+    act(() => socket.serverEmit('room:state', roomView('playing')))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('also takes the creator who reopens their own waiting link into the room', async () => {
+    const { socket } = setup({ session: ANA, path, preview: { difficulty: 'easy', creatorNickname: 'Ana', status: 'available', seated: true, expiresAt: '2026-12-16T12:00:00.000Z' } })
+    expect(await screen.findByRole('heading', { name: 'Sala del reto' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Aceptar reto' })).not.toBeInTheDocument()
+    await joinWith(socket, { ok: true, seat: 0 })
+  })
+
+  it('does not carry a seat hint from one link to another when the page navigates between them', async () => {
+    const OTHER = 'zY9xW8vU7t'
+    const seatedHere = { difficulty: 'easy', creatorNickname: 'Zorro', status: 'full', seated: true, expiresAt: '2026-12-16T12:00:00.000Z' } as const
+    const open = { difficulty: 'hard', creatorNickname: 'Lince', status: 'available', expiresAt: '2026-12-16T12:00:00.000Z' } as const
+    const { socket, matchesApi } = setup({
+      session: ANA,
+      path,
+      matches: { preview: vi.fn(async (code: string) => (code === CODE ? seatedHere : open)) },
+    })
+    expect(await screen.findByRole('heading', { name: 'Sala del reto' })).toBeInTheDocument()
+    await joinWith(socket, { ok: true, seat: 1 })
+    // The player follows another link (history navigation) while the screen stays mounted.
+    act(() => {
+      window.history.pushState(null, '', `/r/${OTHER}`)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(await screen.findByRole('button', { name: 'Aceptar reto' })).toBeInTheDocument()
+    expect(matchesApi.preview).toHaveBeenCalledWith(OTHER, expect.anything())
+    // Nothing asked to join the other room, and the first room's seat is not carried over.
+    expect(socket.emitsOf('room:join').map(entry => (entry.payload as { code: string }).code)).toEqual([CODE])
+  })
+
   it('does not offer "Volver a la sala" without an identity', async () => {
     setup({ session: null, path, preview: { difficulty: 'easy', creatorNickname: 'Zorro', status: 'full', expiresAt: '2026-12-16T12:00:00.000Z' } })
     expect(await screen.findByText(/ya tiene rival/)).toBeInTheDocument()

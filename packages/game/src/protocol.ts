@@ -83,6 +83,8 @@ export const matchPreviewSchema = z.object({
   creatorNickname: z.string(),
   status: z.enum(CHALLENGE_PREVIEW_STATUSES),
   expiresAt: isoDateSchema,
+  /** Present (`true`) only when the caller's session belongs to a player seated in this match; absent for everybody else. */
+  seated: z.literal(true).optional(),
 })
 
 export const cancelMatchResponseSchema = z.object({ status: z.literal('cancelled') })

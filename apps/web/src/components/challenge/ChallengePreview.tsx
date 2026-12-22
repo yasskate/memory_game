@@ -48,9 +48,13 @@ const ChallengePreview = ({ strings, language, code, matches, socket, identity, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [matches, code, attempt])
 
-  if (accepting) {
+  // A player the server says is seated here (creator, reserved guest, another device) never sees the preview: they go
+  // straight back to their room, whatever its state (waiting, in progress, over). Without the hint the preview stays.
+  const seated = load.name === 'ready' && load.preview.seated === true
+
+  if (accepting || seated) {
     return (
-      <IdentityGate strings={strings} language={language} identity={identity} checkAvailability={checkAvailability} onBack={() => setAccepting(false)} backLabel={strings.challenge.backToChallenge}>
+      <IdentityGate strings={strings} language={language} identity={identity} checkAvailability={checkAvailability} onBack={seated ? onHome : () => setAccepting(false)} backLabel={seated ? strings.home.goHome : strings.challenge.backToChallenge}>
         {() => (
           <VersusRoom
             strings={strings}

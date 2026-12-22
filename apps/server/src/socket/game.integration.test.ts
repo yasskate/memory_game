@@ -56,9 +56,9 @@ const connect = async (server: TestServer, who: Guest): Promise<Client> => {
 const view = (client: Client) => client.rec.states().at(-1) as unknown as View
 const matchRow = async (matchId: string) => (await database.pool.query('select * from matches where id = $1', [matchId])).rows[0]
 
-const setup = async (options: { hooks?: RealtimeHooks; startGame?: boolean } = {}) => {
+const setup = async (options: { hooks?: RealtimeHooks; startGame?: boolean; logger?: Parameters<typeof startServer>[1] extends infer O ? (O extends { logger?: infer L } ? L : never) : never } = {}) => {
   const clock = createManualClock()
-  const server = await startServer(database, { autostart: true, clock: clock.now, scheduler: clock.scheduler, random: seededRandom(SEED), ...(options.hooks && { hooks: options.hooks }) })
+  const server = await startServer(database, { autostart: true, clock: clock.now, scheduler: clock.scheduler, random: seededRandom(SEED), ...(options.hooks && { hooks: options.hooks }), ...(options.logger && { logger: options.logger }) })
   servers.push(server)
   const guests = [await guest(server, 'Cris'), await guest(server, 'Otro')]
   const response = await server.app.inject({ method: 'POST', url: '/api/matches', headers: writeHeaders(guests[0]!.cookie), payload: { difficulty: 'easy' } })
@@ -598,5 +598,47 @@ describe('the result', () => {
     await until('cancelled and told', () => { ctx.clock.advance(5_000); return ctx.clients.every(client => view(client).cancelReason === 'persistence-failure') })
     await finalFlip
     expect((await matchRow(ctx.matchId)).status).toBe('cancelled')
+  })
+
+  describe('the log of how a match ends', () => {
+    const capture = () => {
+      const lines: Record<string, unknown>[] = []
+      const logger = { logger: { level: 'info', stream: { write: (line: string) => void lines.push(JSON.parse(line)) } } }
+      return { lines, logger: logger as never, named: (msg: string) => lines.filter(line => line.msg === msg) }
+    }
+
+    it('logs match.finished for a result and match.forfeit with its cause, with ids only', async () => {
+      const log = capture()
+      const ctx = await setup({ logger: log.logger })
+      const leaver = idle(ctx)
+      expect(await ctx.clients[leaver].socket.emitWithAck('room:leave', { matchId: ctx.matchId })).toEqual({ ok: true })
+      expect(log.named('match.finished')).toEqual([expect.objectContaining({ matchId: ctx.matchId, level: 30 })])
+      expect(log.named('match.forfeit')).toEqual([expect.objectContaining({ matchId: ctx.matchId, cause: 'leave' })])
+      // Never the invitation code, a cookie or a URL (ADR-0018).
+      const text = JSON.stringify(log.lines)
+      expect(text).not.toContain(ctx.code)
+      for (const guest of ctx.guests) expect(text).not.toContain(guest.cookie.split('=')[1]!.slice(0, 20))
+    })
+
+    it('logs a match played to the end without a forfeit', async () => {
+      const log = capture()
+      const ctx = await setup({ logger: log.logger })
+      for (const pair of ctx.deal.pairs) await ctx.takePair(ctx.deal.first, pair)
+      await until('finished', () => ctx.clients.every(c => view(c).phase === 'finished'))
+      expect(log.named('match.finished')).toHaveLength(1)
+      expect(log.named('match.forfeit')).toEqual([])
+    })
+
+    it('logs match.cancelled with its reason when both players are gone', async () => {
+      const log = capture()
+      const ctx = await setup({ logger: log.logger })
+      ctx.clients[0].socket.close()
+      ctx.clients[1].socket.close()
+      await until('both absent registered', () => ctx.server.realtime.absentSeats(ctx.code).length === 2)
+      ctx.clock.advance(60_000)
+      await until('cancelled', () => log.named('match.cancelled').length === 1)
+      expect(log.named('match.cancelled')[0]).toMatchObject({ matchId: ctx.matchId, reason: 'both-absent' })
+      expect(JSON.stringify(log.lines)).not.toContain(ctx.code)
+    })
   })
 })
