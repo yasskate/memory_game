@@ -220,6 +220,38 @@ describe('App', () => {
     }
   })
 
+  it('dismisses the win dialog on Escape when the close event arrives later, and reopens it after the next win', async () => {
+    const queued: Array<() => void> = []
+    const closeSpy = vi.spyOn(HTMLDialogElement.prototype, 'close').mockImplementation(function (this: HTMLDialogElement) {
+      if (!this.hasAttribute('open')) return
+      this.removeAttribute('open')
+      // Browsers deliver the `close` event as a later task.
+      queued.push(() => this.dispatchEvent(new Event('close')))
+    })
+    try {
+      const user = userEvent.setup()
+      renderSolo()
+      await user.click(screen.getByRole('button', { name: 'Fácil' }))
+      await winGame(user)
+
+      const dialog = screen.getByRole('dialog', { name: '¡Ganaste!' }) as HTMLDialogElement
+      const cancel = new Event('cancel', { cancelable: true })
+      dialog.dispatchEvent(cancel)
+      expect(cancel.defaultPrevented).toBe(false)
+      dialog.close()
+      act(() => queued.splice(0).forEach(deliver => deliver()))
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(screen.getAllByRole('button', { name: /^Carta descubierta: \S/ })).toHaveLength(16)
+
+      await user.click(screen.getByRole('button', { name: 'Nueva partida' }))
+      await winGame(user)
+      expect(screen.getByRole('dialog', { name: '¡Ganaste!' })).toBeInTheDocument()
+    } finally {
+      closeSpy.mockRestore()
+    }
+  })
+
   it('lets the player view the board, then shows the dialog again after the next win', async () => {
     const user = userEvent.setup()
     renderSolo()
