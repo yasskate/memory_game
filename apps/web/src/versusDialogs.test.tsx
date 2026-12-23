@@ -2,7 +2,7 @@ import type { RoomView } from '@memory-game/game'
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { liveRegion, mountRoom, roomView, SERVER_NOW } from './test/versusRoom'
+import { liveRegion, mountRoom, NEXT_ID, roomView, SERVER_NOW } from './test/versusRoom'
 
 const at = (seconds: number) => new Date(Date.parse(SERVER_NOW) + seconds * 1000).toISOString()
 const players = (rivalConnected: boolean): RoomView['players'] => [
@@ -181,5 +181,76 @@ describe('own reconnection', () => {
     const { socket } = await mountRoom('es', roomView({ phase: 'waiting' }))
     act(() => socket.drop())
     expect(screen.getByRole('status')).toHaveTextContent('Reconectando…')
+  })
+})
+
+describe('live announcements while a dialog is open', () => {
+  const roomLevelRegions = (container: HTMLElement) =>
+    [...container.querySelectorAll('[aria-live="polite"]')].filter(region => !region.closest('dialog'))
+
+  it('speaks inside the open dialog, not in the inert room-level region, and keeps the 60 second mark once', async () => {
+    fakeClock()
+    const { container, push } = await mountRoom('es', roomView())
+    push(paused())
+    const dialog = screen.getByRole('dialog')
+    const inside = dialog.querySelector('[aria-live="polite"]')!
+    expect(inside).toHaveTextContent('Quedan 60 segundos.')
+    expect(roomLevelRegions(container).map(region => region.textContent)).toEqual([''])
+    act(() => vi.advanceTimersByTime(30_000))
+    expect(inside).toHaveTextContent('Quedan 30 segundos.')
+    expect(inside.textContent).not.toContain('Quedan 60')
+  })
+
+  it('goes back to the room-level region once the dialog closes', async () => {
+    fakeClock()
+    const { container, push } = await mountRoom('es', roomView())
+    push(paused())
+    push(roomView({ version: 3, turn: 1 }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(roomLevelRegions(container)[0]).toHaveTextContent('Turno de Zorro')
+  })
+})
+
+describe('the header leave confirmation does not outlive its moment', () => {
+  it('does not come back after a pause that replaced it, and the board gets the focus on resume', async () => {
+    const user = userEvent.setup()
+    const { push } = await mountRoom('es', roomView())
+    await user.click(screen.getByRole('button', { name: 'Salir de la sala' }))
+    expect(screen.getByRole('dialog', { name: '¿Abandonar la partida?' })).toBeInTheDocument()
+    push(paused())
+    expect(screen.getByRole('dialog', { name: 'Partida en pausa' })).toBeInTheDocument()
+    push(roomView({ version: 3 }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Tablero 1 contra 1' })).toHaveFocus()
+  })
+
+  it('does not come back for the next match after the match ended', async () => {
+    const user = userEvent.setup()
+    const { push } = await mountRoom('es', roomView())
+    await user.click(screen.getByRole('button', { name: 'Salir de la sala' }))
+    push(roomView({ version: 2, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1000, totalMoves: 2 } }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    push(roomView({ matchId: NEXT_ID, version: 1 }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('stays open while the turn passes inside the same active phase', async () => {
+    const user = userEvent.setup()
+    const { push } = await mountRoom('es', roomView())
+    await user.click(screen.getByRole('button', { name: 'Salir de la sala' }))
+    push(roomView({ version: 2, phase: 'resolving' }))
+    expect(screen.getByRole('dialog', { name: '¿Abandonar la partida?' })).toBeInTheDocument()
+  })
+})
+
+describe('the return notice', () => {
+  it('is dropped when the match changes before it expires', async () => {
+    fakeClock()
+    const { push } = await mountRoom('es', roomView())
+    push(paused())
+    push(roomView({ version: 3 }))
+    expect(screen.getByText('¡Zorro volvió!')).toBeInTheDocument()
+    push(roomView({ matchId: NEXT_ID, version: 1 }))
+    expect(screen.queryByText('¡Zorro volvió!')).not.toBeInTheDocument()
   })
 })

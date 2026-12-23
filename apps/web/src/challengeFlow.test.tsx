@@ -427,6 +427,20 @@ describe('the room entry', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('does not emit room:leave when the player navigates away from an active match', async () => {
+    const { socket } = setup({ session: ANA, path, preview: { difficulty: 'easy', creatorNickname: 'Zorro', status: 'full', seated: true, expiresAt: '2026-12-16T12:00:00.000Z' } })
+    expect(await screen.findByRole('heading', { name: 'Sala del reto' })).toBeInTheDocument()
+    await joinWith(socket, { ok: true, seat: 1 })
+    act(() => socket.serverEmit('room:state', roomView('playing')))
+    expect(screen.getByRole('region', { name: 'Tablero 1 contra 1' })).toBeInTheDocument()
+    act(() => {
+      window.history.pushState(null, '', '/')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(await screen.findByRole('heading', { name: '¿Cómo quieres jugar?' })).toBeInTheDocument()
+    expect(socket.emitsOf('room:leave')).toHaveLength(0)
+  })
+
   it('also takes the creator who reopens their own waiting link into the room', async () => {
     const { socket } = setup({ session: ANA, path, preview: { difficulty: 'easy', creatorNickname: 'Ana', status: 'available', seated: true, expiresAt: '2026-12-16T12:00:00.000Z' } })
     expect(await screen.findByRole('heading', { name: 'Sala del reto' })).toBeInTheDocument()

@@ -6,11 +6,12 @@ import GameDialog from '../gameDialog/GameDialog'
 interface LeaveMatchDialogProps {
   t: VersusStrings
   onKeepPlaying: () => void
-  onLeave: () => void
+  onLeave: () => void  /** What the room would announce now; spoken inside the dialog, which makes the rest of the page inert. */
+  liveMessage?: string
 }
 
 /** Confirmation of the header's "leave the room" while the match is active: leaving gives the win to the rival. */
-const LeaveMatchDialog = ({ t, onKeepPlaying, onLeave }: LeaveMatchDialogProps) => {
+const LeaveMatchDialog = ({ t, onKeepPlaying, onLeave, liveMessage }: LeaveMatchDialogProps) => {
   const keepRef = useRef<HTMLButtonElement>(null)
   return (
     <GameDialog
@@ -20,6 +21,7 @@ const LeaveMatchDialog = ({ t, onKeepPlaying, onLeave }: LeaveMatchDialogProps) 
       initialFocusRef={keepRef}
       onCancel={() => true}
       onClose={onKeepPlaying}
+      liveMessage={liveMessage}
     >
       <RoomDialogContent>
         <h2 id='leave-title'>{t.leaveMatchTitle}</h2>

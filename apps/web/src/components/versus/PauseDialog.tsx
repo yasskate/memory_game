@@ -17,14 +17,15 @@ interface PauseDialogProps {
   /** Seconds left of the grace period, from the server deadline. */
   seconds: number
   /** The confirmed leave: it forfeits the match. */
-  onLeave: () => void
+  onLeave: () => void  /** What the room would announce now; spoken inside the dialog, which makes the rest of the page inert. */
+  liveMessage?: string
 }
 
 /**
  * Modal shown while the match is paused. It cannot be dismissed (Escape does nothing) and closes by itself when
  * the rival returns. Leaving on purpose gives the win to the rival, so its only action asks for confirmation here.
  */
-const PauseDialog = ({ t, absent, seconds, onLeave }: PauseDialogProps) => {
+const PauseDialog = ({ t, absent, seconds, onLeave, liveMessage }: PauseDialogProps) => {
   const titleRef = useRef<HTMLHeadingElement>(null)
   const keepRef = useRef<HTMLButtonElement>(null)
   const [confirming, setConfirming] = useState(false)
@@ -37,7 +38,7 @@ const PauseDialog = ({ t, absent, seconds, onLeave }: PauseDialogProps) => {
   const circumference = 2 * Math.PI * RADIUS
 
   return (
-    <GameDialog open titleId='pause-title' descriptionId='pause-description' initialFocusRef={titleRef} onCancel={() => false} onClose={() => {}}>
+    <GameDialog open titleId='pause-title' descriptionId='pause-description' initialFocusRef={titleRef} onCancel={() => false} onClose={() => {}} liveMessage={liveMessage}>
       <RoomDialogContent>
         <svg className='dialog-icon' viewBox='0 0 48 48' fill='none' aria-hidden='true' focusable='false'>
           <rect x='12' y='10' width='8' height='28' rx='4' fill={colors.textMuted} />

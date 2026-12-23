@@ -28,6 +28,17 @@ export const GameDialogContainer = styled.dialog`
     }
   }
 
+  /* Read by screen readers through the live region; never shown. */
+  .dialog-live {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     &[open] {
       animation: none;

@@ -22,7 +22,7 @@ export function useRoomPresentation(room: RoomView | null, boardRef: RefObject<H
   useEffect(() => {
     const before = previous.current
     previous.current = room ? { matchId: room.matchId, phase: room.phase, absent: room.phase === 'paused' ? absentNickname(room) : '' } : null
-    if (!room || room.phase === 'paused') {
+    if (!room || room.phase === 'paused' || (before !== null && before.matchId !== room.matchId)) {
       setReturned(null)
       return
     }

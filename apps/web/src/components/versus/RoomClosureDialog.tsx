@@ -8,14 +8,15 @@ interface RoomClosureDialogProps {
   t: VersusStrings
   title: string
   reason: string
-  onHome: () => void
+  onHome: () => void  /** What the room would announce now; spoken inside the dialog, which makes the rest of the page inert. */
+  liveMessage?: string
 }
 
 /** A room the server cancelled or that expired: the reason and the way out. Not dismissible: there is nothing to go back to. */
-const RoomClosureDialog = ({ t, title, reason, onHome }: RoomClosureDialogProps) => {
+const RoomClosureDialog = ({ t, title, reason, onHome, liveMessage }: RoomClosureDialogProps) => {
   const homeRef = useRef<HTMLButtonElement>(null)
   return (
-    <GameDialog open titleId='closure-title' descriptionId='closure-description' initialFocusRef={homeRef} onCancel={() => false} onClose={() => {}}>
+    <GameDialog open titleId='closure-title' descriptionId='closure-description' initialFocusRef={homeRef} onCancel={() => false} onClose={() => {}} liveMessage={liveMessage}>
       <RoomDialogContent>
         <svg className='dialog-icon' viewBox='0 0 48 48' fill='none' aria-hidden='true' focusable='false'>
           <circle cx='24' cy='24' r='20' stroke={colors.textMuted} strokeWidth='3' />

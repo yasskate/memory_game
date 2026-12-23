@@ -121,6 +121,16 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
     onLeave()
   }
 
+  const leaveConfirmOpen = room !== null && activeDialog === null && confirmingLeave && isActivePhase(room)
+  const dialogOpen = activeDialog !== null || leaveConfirmOpen
+  // The header confirmation belongs to the moment it was asked in: a pause or closure replaces it, and the
+  // end of the match or a new match drops it.
+  const confirmationStale = activeDialog !== null || !(room !== null && isActivePhase(room))
+  const matchId = room?.matchId
+  useEffect(() => {
+    if (confirmationStale) setConfirmingLeave(false)
+  }, [confirmationStale, matchId])
+
   // Leaving an active match forfeits it, so the header asks first; elsewhere it leaves at once.
   const requestLeave = () => {
     if (room && isActivePhase(room)) setConfirmingLeave(true)
@@ -291,6 +301,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
           absent={nicknameOf(room, room.deadlines.absentSeat ?? room.players.find(p => !p.connected)?.seat ?? room.turn)}
           seconds={seconds ?? 0}
           onLeave={leaveRoom}
+          liveMessage={message}
         />
       )}
       {room && activeDialog === 'closure' && (
@@ -299,14 +310,15 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
           title={room.phase === 'expired' ? t.closureExpiredTitle : t.closureCancelledTitle}
           reason={room.phase === 'expired' ? t.expiredRoom : t.cancelled[room.cancelReason ?? 'server-update']}
           onHome={leaveRoom}
+          liveMessage={message}
         />
       )}
-      {room && activeDialog === null && confirmingLeave && isActivePhase(room) && (
-        <LeaveMatchDialog t={t} onKeepPlaying={() => setConfirmingLeave(false)} onLeave={leaveRoom} />
+      {room && leaveConfirmOpen && (
+        <LeaveMatchDialog t={t} onKeepPlaying={() => setConfirmingLeave(false)} onLeave={leaveRoom} liveMessage={message} />
       )}
       {returned !== null && <Toast role='status'>{t.backOnline(returned)}</Toast>}
       <div className='sr-only' aria-live='polite'>
-        {message}
+        {dialogOpen ? '' : message}
       </div>
     </RoomLayout>
   )
