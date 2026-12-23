@@ -40,7 +40,8 @@ describe('rematch', () => {
     vi.setSystemTime(Date.parse(SERVER_NOW))
     const { container } = await mountRoom('en', finished({ state: 'offered', offeredBy: 1, offerId: OFFER_ID }, expires))
     expect(container.querySelector('[data-countdown]')).toHaveTextContent('30')
-    expect(container.querySelector('[aria-live]')).toHaveTextContent('30 seconds')
+    // Opening the dialog says the state by its description; the first mark spoken is the 10 second one.
+    expect(container.querySelector('[aria-live]')).not.toHaveTextContent('30 seconds')
     act(() => vi.advanceTimersByTime(21_000))
     expect(container.querySelector('[aria-live]')).toHaveTextContent('10 seconds')
   })
@@ -85,9 +86,9 @@ describe('rematch', () => {
     expect(screen.getAllByText('La revancha ya no está disponible. Puedes crear un reto nuevo.')[0]).toBeInTheDocument()
   })
 
-  it('announces to screen readers that the rematch is unavailable, in the live region', async () => {
-    const { container } = await mountRoom('es', finished({ state: 'unavailable' }))
-    expect(container.querySelector('[aria-live="polite"]')).toHaveTextContent('La revancha ya no está disponible. Puedes crear un reto nuevo.')
+  it('conveys that the rematch is unavailable through the dialog description', async () => {
+    await mountRoom('es', finished({ state: 'unavailable' }))
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(/La revancha ya no está disponible\. Puedes crear un reto nuevo\./)
   })
 
   it('says it in English too', async () => {

@@ -242,6 +242,12 @@ describe('review fixes', () => {
     expect(regions.map(region => region.textContent)).toEqual(['', ''])
   })
 
+  it('entering a room with an incoming offer: the description has it and the live regions stay quiet', async () => {
+    const { container } = await mountRoom('es', offer(1, OFFER_ID, 1))
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(/Zorro quiere la revancha\./)
+    expect([...container.querySelectorAll('[aria-live="polite"]')].map(region => region.textContent)).toEqual(['', ''])
+  })
+
   it('an offer that arrives while the dialog is open is spoken once, inside it', async () => {
     const { container, push } = await mountRoom('es', finished({ version: 1 }))
     push(offer(1, OFFER_ID, 2))
