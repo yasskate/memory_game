@@ -226,4 +226,53 @@ describe('review fixes', () => {
     })
     expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pedir otra vez' })).toBeEnabled()
   })
+
+  describe('a late ok ack of my request does not restore ownership', () => {
+    const request = async () => {
+      fakeClock()
+      const view = await mountRoom('es', finished({ version: 1 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Pedir revancha' }))
+      const ack = () => act(async () => view.socket.emitsOf('rematch:request')[0]!.ack!({ ok: true, next: null }))
+      const emit = (room: RoomView) => act(() => view.socket.serverEmit('room:state', room))
+      return { ack, emit }
+    }
+    const askAgain = () => within(screen.getByRole('dialog')).getByRole('button', { name: 'Pedir otra vez' })
+
+    it('after my offer was rejected', async () => {
+      const { ack, emit } = await request()
+      emit(offer(0, 2))
+      emit(finished({ version: 3, rematch: { state: 'rejected' } }))
+      act(() => vi.advanceTimersByTime(31_000))
+      emit(offer(1, 4))
+      await ack()
+      emit(finished({ version: 5, rematch: { state: 'rejected' } }))
+      expect(askAgain()).toBeEnabled()
+    })
+
+    it('after my offer expired', async () => {
+      const { ack, emit } = await request()
+      emit(offer(0, 2))
+      emit(finished({ version: 3, rematch: { state: 'expired' } }))
+      emit(offer(1, 4))
+      await ack()
+      emit(finished({ version: 5, rematch: { state: 'rejected' } }))
+      expect(askAgain()).toBeEnabled()
+    })
+
+    it('after an incoming offer', async () => {
+      const { ack, emit } = await request()
+      emit(offer(1, 2))
+      await ack()
+      emit(finished({ version: 3, rematch: { state: 'rejected' } }))
+      expect(askAgain()).toBeEnabled()
+    })
+
+    it('after a match change', async () => {
+      const { ack, emit } = await request()
+      emit(finished({ matchId: NEXT_ID, version: 1 }))
+      await ack()
+      emit(finished({ matchId: NEXT_ID, version: 2, rematch: { state: 'rejected' } }))
+      expect(askAgain()).toBeEnabled()
+    })
+  })
 })

@@ -534,12 +534,15 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     return send('room:leave', { matchId: current.matchId }, leaveAckSchema, COMMAND_ACK_TIMEOUT_MS)
   }
   const requestRematch = () =>
-    withRoom(matchId =>
-      send('rematch:request', { matchId }, rematchAckSchema, COMMAND_ACK_TIMEOUT_MS).then(result => {
-        if (result.ok) offerOutRef.current = matchId
+    withRoom(matchId => {
+      const sentAt = roomRef.current?.version
+      return send('rematch:request', { matchId }, rematchAckSchema, COMMAND_ACK_TIMEOUT_MS).then(result => {
+        // A newer state of the match already carries the truth (the server broadcasts the offer): a late ack must not override it.
+        const latest = roomRef.current
+        if (result.ok && latest?.matchId === matchId && latest.version === sentAt) offerOutRef.current = matchId
         return result
-      }),
-    )
+      })
+    })
   const respondRematch = (offerId: string, accept: boolean) =>
     withRoom(matchId => send('rematch:respond', { matchId, offerId, accept }, rematchAckSchema, COMMAND_ACK_TIMEOUT_MS))
 
