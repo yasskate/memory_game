@@ -135,11 +135,17 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   // Each announcement is spoken by the region that was active when it was made, and only there: the same
   // text is never handed to a dialog that opens later or back to the room when the dialog closes.
   const target = activeDialog ?? (leaveConfirmOpen ? 'leave' : 'room')
+  const lastTarget = useRef(target)
+  const lastBar = useRef(false)
   const made = useRef({ seq: announcement.seq, target, retired: false })
-  if (made.current.seq !== announcement.seq) made.current = { seq: announcement.seq, target, retired: false }
+  // An offer that reopens a closed result is already in the dialog description: not said again.
+  const reopened = target === 'result' && lastTarget.current !== 'result' && lastBar.current
+  if (made.current.seq !== announcement.seq) made.current = { seq: announcement.seq, target, retired: reopened }
   // Once the active region changes, what was said before is history.
   else if (made.current.target !== target) made.current.retired = true
   const message = made.current.target === target && !made.current.retired ? announcement.text : ''
+  lastTarget.current = target
+  lastBar.current = resultBar
   const roomMessage = target === 'room' ? message : ''
 
   // Leaving an active match forfeits it, so the header asks first; elsewhere it leaves at once.

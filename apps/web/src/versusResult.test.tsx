@@ -232,14 +232,21 @@ describe('states the next PR redesigns keep today behavior', () => {
 })
 
 describe('review fixes', () => {
-  it('a reopened offer is in the dialog description and spoken once, inside the dialog, after it mounted', async () => {
+  it('a reopened offer is conveyed by the dialog description and not sent to its live region', async () => {
     const { container, push } = await mountRoom('es', finished({ version: 1 }))
     escape()
     push(offer(1, OFFER_ID, 2))
     const dialog = screen.getByRole('dialog')
     expect(dialog).toHaveAccessibleDescription(/Zorro quiere la revancha\./)
     const regions = [...container.querySelectorAll('[aria-live="polite"]')]
-    expect(regions.filter(region => region.textContent?.includes('Zorro quiere la revancha.'))).toEqual([dialog.querySelector('[aria-live]')])
+    expect(regions.map(region => region.textContent)).toEqual(['', ''])
+  })
+
+  it('an offer that arrives while the dialog is open is spoken once, inside it', async () => {
+    const { container, push } = await mountRoom('es', finished({ version: 1 }))
+    push(offer(1, OFFER_ID, 2))
+    const regions = [...container.querySelectorAll('[aria-live="polite"]')]
+    expect(regions.filter(region => region.textContent?.includes('Zorro quiere la revancha.'))).toEqual([screen.getByRole('dialog').querySelector('[aria-live]')])
   })
 
   it('the bar shows the rematch state after requesting with the dialog closed', async () => {
