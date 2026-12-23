@@ -1,13 +1,15 @@
 import { REMATCH_OFFER_TTL_MS, type Difficulty } from '@memory-game/game'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useRoomTitle } from '../../hooks/useRoomTitle'
+import { useRoomFeedback } from '../../hooks/useRoomFeedback'
+import type { FeedbackPlayer } from '../../utils/feedback'
 import { useRematchWait } from '../../hooks/useRematchWait'
 import { useRoomAnnouncements } from '../../hooks/useRoomAnnouncements'
 import { useScreenFocus } from '../../hooks/useScreenFocus'
 import { useServerNow } from '../../hooks/useServerNow'
 import { useVersusGame } from '../../hooks/useVersusGame'
 import type { TranslationStrings } from '../../i18n/translations'
-import { Toast } from '../../styles/roomDialogs'
+import { RoomTitleRow, Toast } from '../../styles/roomDialogs'
 import { RoomLayout } from '../../styles/versus'
 import { describeFailure, fromVersusFailure, toFailure, type Failure } from '../../versus/failureMessage'
 import type { VersusSocket } from '../../versus/socketClient'
@@ -41,6 +43,8 @@ interface VersusRoomProps {
   onCreateOwnChallenge?: () => void
   /** Goes to the create screen with the difficulty of the finished match. Without it the result offers no new challenge. */
   onCreateChallenge?: (difficulty: Difficulty) => void
+  /** Sound and vibration; the browser's by default, a fake in tests. */
+  feedbackPlayer?: FeedbackPlayer
 }
 
 /**
@@ -48,7 +52,7 @@ interface VersusRoomProps {
  * scoreboard, pause, result and rematch). Failures are kept as data and translated at render, so a language
  * switch updates them. Time comes from absolute server deadlines and `clockSkewMs`.
  */
-const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseReservation, onCreateOwnChallenge, onCreateChallenge }: VersusRoomProps) => {
+const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseReservation, onCreateOwnChallenge, onCreateChallenge, feedbackPlayer }: VersusRoomProps) => {
   const t = strings.versus
   const versus = useVersusGame({ socket })
   const [joinFailure, setJoinFailure] = useState<Failure | null>(null)
@@ -238,6 +242,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   const starter = useRematchIntro(room)
   const introText = room && starter ? (starter.seat === room.you ? t.rematchIntroYou : t.rematchIntro(starter.nickname)) : null
   useRoomTitle(room, strings)
+  const { soundOn, toggleSound } = useRoomFeedback({ room, connection, player: feedbackPlayer })
 
   // A finished room rebuilt by the server (after the retention, or on another process) has no board: only its result.
   const showBoard = room !== null && (isActivePhase(room) || (room.phase === 'finished' && room.board.length > 0))
@@ -250,9 +255,20 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   return (
     <RoomLayout>
       <section className='panel' aria-labelledby='room-heading'>
-        <h2 id='room-heading' ref={headingRef} tabIndex={-1}>
-          {strings.challenge.roomTitle}
-        </h2>
+        <RoomTitleRow>
+          <h2 id='room-heading' ref={headingRef} tabIndex={-1}>
+            {strings.challenge.roomTitle}
+          </h2>
+          <button type='button' className='sound-toggle' aria-pressed={soundOn} aria-label={t.sound} aria-describedby='sound-state' onClick={toggleSound}>
+            <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true' focusable='false'>
+              <path d='M4 9v6h4l5 4V5L8 9H4z' />
+              {soundOn ? <path d='M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12' /> : <path d='M17 9l5 6M22 9l-5 6' />}
+            </svg>
+          </button>
+          <span id='sound-state' className='sr-only'>
+            {soundOn ? t.soundOn : t.soundOff}
+          </span>
+        </RoomTitleRow>
         {failure && (
           <p role='alert' className='banner' data-tone='danger'>
             {failure.message}

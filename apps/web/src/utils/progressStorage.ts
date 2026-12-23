@@ -60,3 +60,22 @@ export const saveProgress = (progress: StoredProgress, storage: Storage | null =
     // Progress is a convenience; the game keeps working when it cannot be saved.
   }
 }
+
+export const SOUND_STORAGE_KEY = 'memory-game:sound'
+
+/** The 1 vs 1 room's sound and vibration setting: on unless the player turned it off. Nothing about the room is stored. */
+export const loadSoundEnabled = (storage: Storage | null = getStorage()): boolean => {
+  try {
+    return storage?.getItem(SOUND_STORAGE_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
+export const saveSoundEnabled = (enabled: boolean, storage: Storage | null = getStorage()) => {
+  try {
+    storage?.setItem(SOUND_STORAGE_KEY, enabled ? 'on' : 'off')
+  } catch {
+    // The setting is a convenience; it just does not persist.
+  }
+}

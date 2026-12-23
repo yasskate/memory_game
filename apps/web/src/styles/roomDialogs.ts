@@ -222,6 +222,27 @@ export const ResultBarContainer = styled.div`
   }
 `
 
+/** The room title with the sound button beside it. */
+export const RoomTitleRow = styled.div`
+  display: flex;
+  gap: ${spacing[3]};
+  align-items: center;
+  justify-content: space-between;
+
+  .sound-toggle {
+    ${secondaryButton}
+    flex: none;
+    width: ${touchTarget};
+    min-width: ${touchTarget};
+    padding: 0;
+
+    svg {
+      width: 1.25rem;
+      height: 1.25rem;
+    }
+  }
+`
+
 /** Wraps the board so the reconnection veil can cover exactly it. */
 export const BoardArea = styled.div`
   position: relative;

@@ -145,3 +145,34 @@ describe('focus and keyboard', () => {
     expect(within(mine.container.querySelector<HTMLElement>('[data-inactivity]')!).getByText(/Llevas un rato sin jugar/)).toBeInTheDocument()
   })
 })
+
+describe('announcement audit: each change is spoken once, by the dialog or by the live region, never both', () => {
+  const liveTexts = (container: HTMLElement) => [...container.querySelectorAll('[aria-live="polite"]')].map(region => region.textContent ?? '').join(' | ')
+  const finishedWith = (version: number, rematch: RoomView['rematch'], deadlines = {}) =>
+    roomView({ version, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1000, totalMoves: 2 }, rematch, deadlines })
+
+  it('a pause is in the dialog, not in the live regions', async () => {
+    const { container, push } = await mountRoom('es', roomView({ turn: 1 }))
+    push(roomView({ version: 2, turn: 1, phase: 'paused', deadlines: { absentSeat: 1, graceEndsAt: at(120) }, players: [
+      { seat: 0, nickname: 'Ana', isGuest: true, moves: 0, pairs: 0, connected: true },
+      { seat: 1, nickname: 'Zorro', isGuest: true, moves: 0, pairs: 0, connected: false },
+    ] }))
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(/Zorro se desconectó/)
+    expect(liveTexts(container)).not.toContain('se desconectó')
+  })
+
+  it('the result is in the dialog name, and a later offer is spoken once, only inside the dialog', async () => {
+    const { container, push } = await mountRoom('es', finishedWith(1, { state: 'none' }))
+    expect(screen.getByRole('dialog', { name: 'Empate' })).toBeInTheDocument()
+    expect(liveTexts(container)).not.toContain('Empate')
+    push(finishedWith(2, { state: 'offered', offeredBy: 1, offerId: '9c2d4f0e-3c1c-4d52-8d5f-0c8e9b1a2b3e' }, { rematchExpiresAt: at(30) }))
+    expect(liveTexts(container).match(/Zorro quiere la revancha/g)).toHaveLength(1)
+  })
+
+  it('flips and turns are still spoken, and a face-down card never reveals its face', async () => {
+    const { container, push } = await mountRoom('es', roomView({ turn: 1 }))
+    push(roomView({ version: 2, turn: 1, board: withCards({ 5: { state: 'up', pairId: 7 } }) }))
+    expect(liveTexts(container)).toContain('Zorro volteó la carta 6: Foca')
+    expect(liveTexts(container)).not.toMatch(/carta (?!6)\d+:/)
+  })
+})
