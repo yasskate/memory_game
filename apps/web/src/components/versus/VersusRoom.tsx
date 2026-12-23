@@ -206,7 +206,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
       : rival && !rival.connected ? inline(t.rivalLeft)
       : inline(strings.challenge.roomWaiting)
     if (room.startBlockedReason) alert = t.catalogInsufficient
-  } else if (room.phase === 'finished' && room.rematch.state === 'accepted') {
+  } else if (room.phase === 'finished' && room.rematch.state === 'accepted' && !resultBar) {
     status = inline(t.rematchStarting)
   } else if (countdown?.kind === 'inactivity') {
     status = inline(room.turn === room.you ? t.inactivityYou : t.inactivityOther(nicknameOf(room, room.turn)), true)

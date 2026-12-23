@@ -198,6 +198,10 @@ export const ResultBarContainer = styled.div`
     font-variant-numeric: tabular-nums;
   }
 
+  .bar-status {
+    color: ${colors.textMuted};
+  }
+
   .bar-error {
     flex-basis: 100%;
     color: ${colors.danger};

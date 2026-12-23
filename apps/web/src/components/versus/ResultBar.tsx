@@ -22,6 +22,7 @@ const ResultBar = ({ room, t, barRef, busy, error, onRequest, onAccept, onOpen }
   const you = room.players.find(player => player.seat === room.you)
   const rival = room.players.find(player => player.seat !== room.you)
   const incoming = rematch.state === 'offered' && rematch.offeredBy !== room.you
+  const status = rematch.state === 'offered' && !incoming ? t.rematchWaiting : rematch.state === 'accepted' ? t.rematchStarting : null
   return (
     <ResultBarContainer ref={barRef} role='group' aria-label={t.resultLabel} tabIndex={-1}>
       <span className='headline'>{resultHeadline(room, t)}</span>
@@ -33,6 +34,7 @@ const ResultBar = ({ room, t, barRef, busy, error, onRequest, onAccept, onOpen }
           {error}
         </span>
       )}
+      {status && <span className='bar-status'>{status}</span>}
       <div className='bar-actions'>
         {incoming && (
           <button type='button' className='primary' disabled={busy} onClick={() => onAccept(rematch.offerId)}>

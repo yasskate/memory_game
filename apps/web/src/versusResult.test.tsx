@@ -104,15 +104,16 @@ describe('result delay', () => {
 
   it('does not leave its timer behind when the room unmounts', async () => {
     fakeClock()
-    const unmounted = async (next: RoomView) => {
+    // Mounting leaves some timers of the socket behind; the delay of the result must add none.
+    const left = async (next: RoomView) => {
+      const before = vi.getTimerCount()
       const { push, unmount } = await mountRoom('es', roomView())
       push(next)
       unmount()
-      return vi.getTimerCount()
+      return vi.getTimerCount() - before
     }
-    // Mounting leaves some timers of the socket behind; the delay of the result must add none.
-    const baseline = await unmounted(roomView({ version: 2 }))
-    expect((await unmounted(finished({ version: 2 }))) - baseline).toBe(baseline)
+    const baseline = await left(roomView({ version: 2 }))
+    expect(await left(finished({ version: 2 }))).toBe(baseline)
   })
 
   it('does not announce the headline in the live region: the dialog title says it', async () => {
@@ -227,5 +228,31 @@ describe('states the next PR redesigns keep today behavior', () => {
     await mountRoom('es', finished({ rematch: { state: 'unavailable' } }))
     expect(screen.getByRole('dialog')).toHaveTextContent('La revancha ya no está disponible. Puedes crear un reto nuevo.')
     expect(screen.queryByRole('button', { name: 'Pedir revancha' })).not.toBeInTheDocument()
+  })
+})
+
+describe('review fixes', () => {
+  it('a reopened offer is in the dialog description and spoken once, inside the dialog, after it mounted', async () => {
+    const { container, push } = await mountRoom('es', finished({ version: 1 }))
+    escape()
+    push(offer(1, OFFER_ID, 2))
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveAccessibleDescription(/Zorro quiere la revancha\./)
+    const regions = [...container.querySelectorAll('[aria-live="polite"]')]
+    expect(regions.filter(region => region.textContent?.includes('Zorro quiere la revancha.'))).toEqual([dialog.querySelector('[aria-live]')])
+  })
+
+  it('the bar shows the rematch state after requesting with the dialog closed', async () => {
+    const user = userEvent.setup()
+    const { push } = await mountRoom('es', finished({ version: 1 }))
+    escape()
+    const bar = () => screen.getByRole('group', { name: 'Resultado' })
+    await user.click(within(bar()).getByRole('button', { name: 'Pedir revancha' }))
+    push(offer(0, OFFER_ID, 2))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(bar()).toHaveTextContent('Esperando la respuesta de tu rival…')
+    expect(within(bar()).queryByRole('button', { name: 'Pedir revancha' })).not.toBeInTheDocument()
+    push(finished({ version: 3, rematch: { state: 'accepted', next: { matchId: NEXT_ID, code: 'zzzzzzzzzz' } } }))
+    expect(bar()).toHaveTextContent('Empezando la revancha…')
   })
 })

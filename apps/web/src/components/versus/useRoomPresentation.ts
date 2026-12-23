@@ -70,7 +70,8 @@ export function useRoomPresentation(room: RoomView | null, boardRef: RefObject<H
     setDismissedFor(null)
   }, [offerId])
 
-  const resultShown = room?.phase === 'finished' && room.rematch.state !== 'accepted' && allowedFor === room.matchId
+  const resultAllowed = room?.phase === 'finished' && allowedFor === room.matchId
+  const resultShown = resultAllowed && room.rematch.state !== 'accepted'
   const activeDialog: ActiveDialog =
     room?.phase === 'cancelled' || room?.phase === 'expired' ? 'closure'
     : room?.phase === 'paused' ? 'pause'
@@ -80,7 +81,7 @@ export function useRoomPresentation(room: RoomView | null, boardRef: RefObject<H
     activeDialog,
     returned,
     /** The strip that stays after the player closed the result dialog. */
-    resultBar: resultShown && dismissedFor === room.matchId,
+    resultBar: resultAllowed && dismissedFor === room.matchId,
     closeResult: () => room && setDismissedFor(room.matchId),
     openResult: () => setDismissedFor(null),
   }

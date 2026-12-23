@@ -73,7 +73,7 @@ const ResultDialog = ({ room, t, offerSeconds, offerTotalSeconds, busy, error, o
   const attach = (wanted: boolean) => (wanted ? focusRef : undefined)
 
   return (
-    <GameDialog open titleId='result-title' descriptionId='result-description' initialFocusRef={focusRef} onCancel={() => true} onClose={onClose} liveMessage={liveMessage}>
+    <GameDialog open titleId='result-title' descriptionId={message ? 'result-message result-description' : 'result-description'} initialFocusRef={focusRef} onCancel={() => true} onClose={onClose} liveMessage={liveMessage}>
       <RoomDialogContent>
         <Icon outcome={outcomeOf(room)} />
         <h2 id='result-title' ref={attach(!incoming && !request)} tabIndex={-1}>
@@ -109,7 +109,7 @@ const ResultDialog = ({ room, t, offerSeconds, offerTotalSeconds, busy, error, o
           </p>
         )}
         {message && (
-          <p className='rematch-message'>
+          <p id='result-message' className='rematch-message'>
             {message}
             {rematch.state === 'offered' && offerSeconds !== null && (
               <span className='countdown' data-countdown aria-hidden='true'>
