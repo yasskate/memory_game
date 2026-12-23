@@ -108,4 +108,22 @@ describe('GameDialog', () => {
     expect(onClose).not.toHaveBeenCalled()
     closeSpy.mockRestore()
   })
+
+  it('ignores the queued close event of a close the parent caused, even if it reopened meanwhile', () => {
+    // Real browsers deliver the `close` event as a later task, not synchronously.
+    const queued: Array<() => void> = []
+    const closeSpy = vi.spyOn(HTMLDialogElement.prototype, 'close').mockImplementation(function (this: HTMLDialogElement) {
+      if (!this.hasAttribute('open')) return
+      this.removeAttribute('open')
+      queued.push(() => this.dispatchEvent(new Event('close')))
+    })
+    const onClose = vi.fn()
+    const { rerender } = render(<Harness open onClose={onClose} />)
+    rerender(<Harness open={false} onClose={onClose} />)
+    rerender(<Harness open onClose={onClose} />)
+    queued.forEach((deliver) => deliver())
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    closeSpy.mockRestore()
+  })
 })

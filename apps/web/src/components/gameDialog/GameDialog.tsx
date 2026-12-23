@@ -17,6 +17,8 @@ interface GameDialogProps {
 /** Native modal dialog: traps focus, restores it when closed and lets the consumer decide whether Escape closes. */
 const GameDialog = ({ open, titleId, descriptionId, initialFocusRef, onCancel, onClose, children }: GameDialogProps) => {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  // Programmatic closes whose `close` event has not been delivered yet (browsers queue it as a task).
+  const pendingCloses = useRef(0)
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -27,7 +29,10 @@ const GameDialog = ({ open, titleId, descriptionId, initialFocusRef, onCancel, o
       // showModal focuses the first focusable element; the main action should get focus instead.
       initialFocusRef.current?.focus()
     }
-    if (!open && dialog.open) dialog.close()
+    if (!open && dialog.open) {
+      pendingCloses.current += 1
+      dialog.close()
+    }
   }, [open, initialFocusRef])
 
   // Close on unmount. StrictMode's simulated unmount keeps the element connected, so it is left open there.
@@ -42,9 +47,13 @@ const GameDialog = ({ open, titleId, descriptionId, initialFocusRef, onCancel, o
     if (!onCancel()) event.preventDefault()
   }
 
-  // Only report closes the player started, not ones caused by `open` turning false.
+  // Only report closes the player started: each programmatic close consumes one marker.
   const handleClose = () => {
-    if (open) onClose()
+    if (pendingCloses.current > 0) {
+      pendingCloses.current -= 1
+      return
+    }
+    onClose()
   }
 
   return (
