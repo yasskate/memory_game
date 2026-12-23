@@ -124,13 +124,13 @@ describe('room states', () => {
     ['creator-cancelled', /canceló el reto/],
   ] as const)('explains a cancellation by %s without a result', async (cancelReason, message) => {
     await mountRoom('es', roomView({ phase: 'cancelled', cancelReason }))
-    expect(screen.getByRole('alert')).toHaveTextContent(message)
+    expect(screen.getByRole('dialog', { name: 'Partida cancelada' })).toHaveTextContent(message)
     expect(screen.queryByRole('button', { name: 'Pedir revancha' })).not.toBeInTheDocument()
   })
 
   it('says the challenge expired', async () => {
     await mountRoom('es', roomView({ phase: 'expired' }))
-    expect(screen.getByRole('alert')).toHaveTextContent('El reto venció.')
+    expect(screen.getByRole('dialog', { name: 'Reto vencido' })).toHaveTextContent('El reto venció.')
   })
 
   it('shows the absent challenger notice with its countdown', async () => {
@@ -313,9 +313,9 @@ describe('room states', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(/no puede empezar/)
   })
 
-  it('leaves the room', async () => {
+  it('leaves the room at once when the match is not active', async () => {
     const user = userEvent.setup()
-    const { onLeave } = await mountRoom('es', roomView())
+    const { onLeave } = await mountRoom('es', finished({ state: 'none' }))
     await user.click(screen.getByRole('button', { name: 'Salir de la sala' }))
     expect(onLeave).toHaveBeenCalled()
   })

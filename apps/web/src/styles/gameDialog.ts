@@ -1,5 +1,5 @@
-import styled from 'styled-components'
-import { colors, motion, radii, shadows } from './tokens'
+import styled, { css } from 'styled-components'
+import { colors, motion, radii, shadows, spacing } from './tokens'
 
 /** Shared shell of every game dialog (solo win, and the 1 vs 1 dialogs). */
 export const GameDialogContainer = styled.dialog`
@@ -31,6 +31,27 @@ export const GameDialogContainer = styled.dialog`
   @media (prefers-reduced-motion: reduce) {
     &[open] {
       animation: none;
+    }
+  }
+`
+
+/** Actions of a dialog: stacked at 320px, in a row from 30rem. */
+export const dialogActions = css`
+  display: flex;
+  flex-direction: column;
+  gap: ${spacing[2]};
+  margin-top: ${spacing[5]};
+
+  button {
+    white-space: nowrap;
+  }
+
+  @media (min-width: 30rem) {
+    flex-direction: row;
+    justify-content: center;
+
+    button {
+      flex: 1 1 8rem;
     }
   }
 `
