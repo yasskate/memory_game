@@ -193,13 +193,13 @@ describe('review fixes', () => {
       expect(feedbackPlayer.play).not.toHaveBeenCalled()
     })
 
-    it('a cue received while on still plays when the player mutes in the same batch', async () => {
+    it('CHANGED ON PURPOSE: a cue received while on does not play once the player mutes in the same batch (mute means silence)', async () => {
       const { socket, feedbackPlayer } = await mount(roomView({ turn: 1 }))
       act(() => {
         socket.serverEmit('room:state', paused(2, 1))
         toggle()
       })
-      expect(feedbackPlayer.play.mock.calls).toEqual([['pause']])
+      expect(feedbackPlayer.play).not.toHaveBeenCalled()
     })
 
     it('unmuting and muting again before a cue arrives plays nothing', async () => {

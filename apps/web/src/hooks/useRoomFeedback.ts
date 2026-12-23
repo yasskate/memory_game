@@ -23,8 +23,8 @@ export function useRoomFeedback({ cueSeq, takeCues, cueCount, player }: Options)
   const [soundOn, setSoundOn] = useState(loadSoundEnabled)
   const feedback = useMemo(() => player ?? createFeedbackPlayer(), [player])
   const soundRef = useRef(soundOn)
-  /** The setting from each point of the order of reception, so a cue is played by the setting it was received under. */
-  const changes = useRef([{ from: 0, on: soundOn }])
+  /** Cues received up to the last toggle are never played: after pressing the button, what came before is history. */
+  const lastToggleAt = useRef(0)
 
   useEffect(() => {
     // Every gesture may create or resume the audio: a first attempt can fail and a context can be suspended later.
@@ -40,15 +40,14 @@ export function useRoomFeedback({ cueSeq, takeCues, cueCount, player }: Options)
 
   useEffect(() => {
     for (const { cue, index } of takeCues()) {
-      const governing = [...changes.current].reverse().find(change => change.from <= index)
-      if (governing?.on) feedback.play(cue)
+      if (index >= lastToggleAt.current && soundRef.current) feedback.play(cue)
     }
   }, [cueSeq, feedback, takeCues])
 
   const toggle = useCallback(() => {
     const next = !soundRef.current
     soundRef.current = next
-    changes.current.push({ from: cueCount(), on: next })
+    lastToggleAt.current = cueCount()
     saveSoundEnabled(next)
     setSoundOn(next)
   }, [cueCount])
