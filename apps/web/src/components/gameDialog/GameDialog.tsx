@@ -1,0 +1,63 @@
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { GameDialogContainer } from '../../styles/gameDialog'
+
+interface GameDialogProps {
+  open: boolean
+  titleId: string
+  descriptionId?: string
+  /** Element that receives focus when the dialog opens (the main action or the title). */
+  initialFocusRef: RefObject<HTMLElement | null>
+  /** Called on Escape; return false to keep the dialog open (non-dismissible). */
+  onCancel: () => boolean
+  /** Called when the player closes the dialog (Escape or a native close), never when `open` turns false. */
+  onClose: () => void
+  children: ReactNode
+}
+
+/** Native modal dialog: traps focus, restores it when closed and lets the consumer decide whether Escape closes. */
+const GameDialog = ({ open, titleId, descriptionId, initialFocusRef, onCancel, onClose, children }: GameDialogProps) => {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+
+    if (open && !dialog.open) {
+      dialog.showModal()
+      // showModal focuses the first focusable element; the main action should get focus instead.
+      initialFocusRef.current?.focus()
+    }
+    if (!open && dialog.open) dialog.close()
+  }, [open, initialFocusRef])
+
+  // Close on unmount. StrictMode's simulated unmount keeps the element connected, so it is left open there.
+  useEffect(() => {
+    const dialog = dialogRef.current
+    return () => {
+      if (dialog && !dialog.isConnected && dialog.open) dialog.close()
+    }
+  }, [])
+
+  const handleCancel = (event: React.SyntheticEvent<HTMLDialogElement>) => {
+    if (!onCancel()) event.preventDefault()
+  }
+
+  // Only report closes the player started, not ones caused by `open` turning false.
+  const handleClose = () => {
+    if (open) onClose()
+  }
+
+  return (
+    <GameDialogContainer
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
+      onCancel={handleCancel}
+      onClose={handleClose}
+    >
+      {children}
+    </GameDialogContainer>
+  )
+}
+
+export default GameDialog
