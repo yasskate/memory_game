@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { GameDialogContainer } from '../../styles/gameDialog'
 
 interface GameDialogProps {
@@ -24,6 +24,9 @@ const GameDialog = ({ open, titleId, descriptionId, initialFocusRef, onCancel, o
   const dialogRef = useRef<HTMLDialogElement>(null)
   // Programmatic closes whose `close` event has not been delivered yet (browsers queue it as a task).
   const pendingCloses = useRef(0)
+  // The live region mounts empty and receives its text afterwards: screen readers skip what is already there.
+  const [spoken, setSpoken] = useState('')
+  useEffect(() => setSpoken(liveMessage ?? ''), [liveMessage])
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -76,7 +79,7 @@ const GameDialog = ({ open, titleId, descriptionId, initialFocusRef, onCancel, o
       {children}
       {liveMessage !== undefined && (
         <div className='dialog-live' aria-live='polite'>
-          {liveMessage}
+          {spoken}
         </div>
       )}
     </GameDialogContainer>

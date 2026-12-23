@@ -1,3 +1,4 @@
+import { REMATCH_OFFER_TTL_MS } from '@memory-game/game'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useRoomAnnouncements } from '../../hooks/useRoomAnnouncements'
 import { useScreenFocus } from '../../hooks/useScreenFocus'
@@ -10,7 +11,8 @@ import { describeFailure, fromVersusFailure, toFailure, type Failure } from '../
 import type { VersusSocket } from '../../versus/socketClient'
 import LeaveMatchDialog from './LeaveMatchDialog'
 import PauseDialog from './PauseDialog'
-import ResultPanel from './ResultPanel'
+import ResultBar from './ResultBar'
+import ResultDialog from './ResultDialog'
 import RoomClosureDialog from './RoomClosureDialog'
 import { isActivePhase, nicknameOf, pickCountdown, secondsUntil } from './roomLogic'
 import Scoreboard from './Scoreboard'
@@ -56,7 +58,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   const [confirmingLeaveFor, setConfirmingLeaveFor] = useState<string | null>(null)
   const { join, leave, flip, requestRematch, respondRematch, room, connection } = versus
   const headingRef = useScreenFocus()
-  const resultRef = useScreenFocus<HTMLHeadingElement>(room?.phase === 'finished')
+  const barRef = useRef<HTMLDivElement>(null)
   const boardRef = useRef<HTMLElement>(null)
   const lostConnection = useRef(false)
 
@@ -88,7 +90,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
     cardNames: strings.cardNames,
     countdown: countdown && seconds !== null ? { key: `${countdown.kind}:${countdown.endsAt}`, kind: countdown.kind, seconds } : null,
   })
-  const { activeDialog, returned } = useRoomPresentation(room, boardRef)
+  const { activeDialog, returned, resultBar, closeResult, openResult } = useRoomPresentation(room, boardRef)
 
   // After a reconnection the board gets the focus back, so keyboard play continues where it was.
   useEffect(() => {
@@ -133,11 +135,16 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   // Each announcement is spoken by the region that was active when it was made, and only there: the same
   // text is never handed to a dialog that opens later or back to the room when the dialog closes.
   const target = activeDialog ?? (leaveConfirmOpen ? 'leave' : 'room')
+  const lastTarget = useRef(target)
   const made = useRef({ seq: announcement.seq, target, retired: false })
-  if (made.current.seq !== announcement.seq) made.current = { seq: announcement.seq, target, retired: false }
+  // Whatever opens the result dialog (entry, the end of the delay, a reopening offer) is in its name and
+  // description: not said again. Pause and closure keep their announcements (countdown marks).
+  const reopened = target === 'result' && lastTarget.current !== 'result'
+  if (made.current.seq !== announcement.seq) made.current = { seq: announcement.seq, target, retired: reopened }
   // Once the active region changes, what was said before is history.
   else if (made.current.target !== target) made.current.retired = true
   const message = made.current.target === target && !made.current.retired ? announcement.text : ''
+  lastTarget.current = target
   const roomMessage = target === 'room' ? message : ''
 
   // Leaving an active match forfeits it, so the header asks first; elsewhere it leaves at once.
@@ -204,12 +211,18 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
       : rival && !rival.connected ? inline(t.rivalLeft)
       : inline(strings.challenge.roomWaiting)
     if (room.startBlockedReason) alert = t.catalogInsufficient
+  } else if (room.phase === 'finished' && room.rematch.state === 'accepted' && !resultBar) {
+    status = inline(t.rematchStarting)
   } else if (countdown?.kind === 'inactivity') {
     status = inline(room.turn === room.you ? t.inactivityYou : t.inactivityOther(nicknameOf(room, room.turn)), true)
   }
 
   // A finished room rebuilt by the server (after the retention, or on another process) has no board: only its result.
   const showBoard = room !== null && (isActivePhase(room) || (room.phase === 'finished' && room.board.length > 0))
+  // Closing the result of a room without a board leaves only the bar, which takes the focus.
+  useEffect(() => {
+    if (resultBar && !showBoard) barRef.current?.focus()
+  }, [resultBar, showBoard])
   const rematchMessage = rematchFailure ? describeFailure(strings.challenge.errors, rematchFailure).message : null
 
   return (
@@ -268,16 +281,16 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
         </div>
       </section>
       {room && room.players.length > 0 && room.phase !== 'cancelled' && room.phase !== 'expired' && <Scoreboard room={room} t={t} />}
-      {room && room.phase === 'finished' && (
-        <ResultPanel
+      {resultBar && room && (
+        <ResultBar
           room={room}
           t={t}
-          headingRef={resultRef}
-          offerSeconds={countdown?.kind === 'rematch' ? seconds : null}
+          barRef={barRef}
           busy={rematchBusy}
           error={rematchMessage}
           onRequest={() => command(requestRematch)}
-          onRespond={(offerId, accept) => command(() => respondRematch(offerId, accept))}
+          onAccept={offerId => command(() => respondRematch(offerId, true))}
+          onOpen={openResult}
         />
       )}
       {showBoard && (
@@ -310,6 +323,21 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
           absent={nicknameOf(room, room.deadlines.absentSeat ?? room.players.find(p => !p.connected)?.seat ?? room.turn)}
           seconds={seconds ?? 0}
           onLeave={leaveRoom}
+          liveMessage={message}
+        />
+      )}
+      {room && activeDialog === 'result' && (
+        <ResultDialog
+          room={room}
+          t={t}
+          offerSeconds={countdown?.kind === 'rematch' ? seconds : null}
+          offerTotalSeconds={REMATCH_OFFER_TTL_MS / 1000}
+          busy={rematchBusy}
+          error={rematchMessage}
+          onRequest={() => command(requestRematch)}
+          onRespond={(offerId, accept) => command(() => respondRematch(offerId, accept))}
+          onClose={closeResult}
+          onHome={leaveRoom}
           liveMessage={message}
         />
       )}

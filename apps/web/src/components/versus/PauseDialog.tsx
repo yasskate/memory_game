@@ -17,7 +17,8 @@ interface PauseDialogProps {
   /** Seconds left of the grace period, from the server deadline. */
   seconds: number
   /** The confirmed leave: it forfeits the match. */
-  onLeave: () => void  /** What the room would announce now; spoken inside the dialog, which makes the rest of the page inert. */
+  onLeave: () => void
+  /** What the room would announce now; spoken inside the dialog, which makes the rest of the page inert. */
   liveMessage?: string
 }
 

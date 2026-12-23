@@ -40,7 +40,8 @@ describe('rematch', () => {
     vi.setSystemTime(Date.parse(SERVER_NOW))
     const { container } = await mountRoom('en', finished({ state: 'offered', offeredBy: 1, offerId: OFFER_ID }, expires))
     expect(container.querySelector('[data-countdown]')).toHaveTextContent('30')
-    expect(container.querySelector('[aria-live]')).toHaveTextContent('30 seconds')
+    // Opening the dialog says the state by its description; the first mark spoken is the 10 second one.
+    expect(container.querySelector('[aria-live]')).not.toHaveTextContent('30 seconds')
     act(() => vi.advanceTimersByTime(21_000))
     expect(container.querySelector('[aria-live]')).toHaveTextContent('10 seconds')
   })
@@ -52,7 +53,7 @@ describe('rematch', () => {
     [{ state: 'cancelled' }, 'La revancha se canceló porque alguien salió.'],
   ] as const)('explains the %j state without offering another request', async (rematch, message) => {
     await mountRoom('es', finished(rematch))
-    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(screen.getAllByText(message)[0]).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Pedir revancha' })).not.toBeInTheDocument()
   })
 
@@ -63,7 +64,7 @@ describe('rematch', () => {
   ] as const)('after the %j state the request can be made again, from the keyboard', async (rematch, message) => {
     const user = userEvent.setup()
     const { socket, push } = await mountRoom('es', finished(rematch))
-    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(screen.getAllByText(message)[0]).toBeInTheDocument()
     await user.tab()
     // The action is a real button that takes the focus and answers Enter.
     const again = screen.getByRole('button', { name: 'Pedir la revancha otra vez' })
@@ -82,17 +83,17 @@ describe('rematch', () => {
     await mountRoom('es', finished({ state: 'unavailable' }))
     expect(screen.queryByRole('button', { name: 'Pedir revancha' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Pedir la revancha otra vez' })).not.toBeInTheDocument()
-    expect(screen.getByText('La revancha ya no está disponible. Puedes crear un reto nuevo.')).toBeInTheDocument()
+    expect(screen.getAllByText('La revancha ya no está disponible. Puedes crear un reto nuevo.')[0]).toBeInTheDocument()
   })
 
-  it('announces to screen readers that the rematch is unavailable, in the live region', async () => {
-    const { container } = await mountRoom('es', finished({ state: 'unavailable' }))
-    expect(container.querySelector('[aria-live="polite"]')).toHaveTextContent('La revancha ya no está disponible. Puedes crear un reto nuevo.')
+  it('conveys that the rematch is unavailable through the dialog description', async () => {
+    await mountRoom('es', finished({ state: 'unavailable' }))
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(/La revancha ya no está disponible\. Puedes crear un reto nuevo\./)
   })
 
   it('says it in English too', async () => {
     await mountRoom('en', finished({ state: 'unavailable' }))
-    expect(screen.getByText('The rematch is no longer available. You can create a new challenge.')).toBeInTheDocument()
+    expect(screen.getAllByText('The rematch is no longer available. You can create a new challenge.')[0]).toBeInTheDocument()
   })
 
   it('offers the request again in English too', async () => {
@@ -102,7 +103,7 @@ describe('rematch', () => {
 
   it('shows the rematch states in English', async () => {
     await mountRoom('en', finished({ state: 'rejected' }))
-    expect(screen.getByText('The rematch was declined.')).toBeInTheDocument()
+    expect(screen.getAllByText('The rematch was declined.')[0]).toBeInTheDocument()
   })
 })
 
@@ -113,7 +114,7 @@ describe('room states', () => {
     ['inactivity', 'Zorro dejó de jugar y perdió por abandono.'],
   ] as const)('explains a forfeit by %s', async (cause, message) => {
     await mountRoom('es', roomView({ phase: 'finished', forfeitCause: cause, result: { kind: 'win', winner: 0, reason: 'forfeit' }, summary: { durationMs: 1000, totalMoves: 2 } }))
-    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(screen.getAllByText(message)[0]).toBeInTheDocument()
   })
 
   it.each([

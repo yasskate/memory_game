@@ -1,7 +1,7 @@
 import type { RoomView } from '@memory-game/game'
 import { useEffect, useRef, useState } from 'react'
 import type { VersusStrings } from '../i18n/translations'
-import { type CountdownKind, MILESTONES, nicknameOf, resultHeadline } from '../components/versus/roomLogic'
+import { type CountdownKind, MILESTONES, nicknameOf } from '../components/versus/roomLogic'
 
 interface Options {
   room: RoomView | null
@@ -12,8 +12,8 @@ interface Options {
 }
 
 /**
- * The text for the one polite live region of the room: turn changes, flips, pairs, results and countdown
- * milestones. Pauses, closures and the reconnection are not here: their dialog or veil says them. Everything comes from the public view, so it never says what a hidden card shows.
+ * The text for the one polite live region of the room: turn changes, flips, pairs, rematch states and countdown
+ * milestones. Pauses, closures, results and the reconnection are not here: their dialog or veil says them. Everything comes from the public view, so it never says what a hidden card shows.
  * Both effects of one commit are merged so a pause and its first countdown mark are not one overwriting the other.
  */
 export function useRoomAnnouncements({ room, t, cardNames, countdown }: Options) {
@@ -42,7 +42,6 @@ export function useRoomAnnouncements({ room, t, cardNames, countdown }: Options)
       })
       if (room.phase === 'resolving' && before.phase !== 'resolving') say(t.noMatch)
     }
-    if (room.phase === 'finished' && before?.phase !== 'finished') say(resultHeadline(room, t))
     const rematch = room.rematch
     if (room.phase === 'finished' && rematch.state !== (before?.rematch.state ?? 'none')) {
       if (rematch.state === 'offered') say(rematch.offeredBy === room.you ? t.rematchWaiting : t.rematchOffered(nicknameOf(room, rematch.offeredBy)))
