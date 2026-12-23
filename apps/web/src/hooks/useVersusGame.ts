@@ -103,6 +103,11 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   const [clockSkewMs, setClockSkewMs] = useState(0)
   const [successor, setSuccessor] = useState<{ matchId: string; code: string } | null>(null)
 
+  /** My offer was declined: when it was received, so a local wait can start. Tracked at receipt, not at render. */
+  const [rematchRejectedMine, setRematchRejectedMine] = useState<{ matchId: string; at: number } | null>(null)
+  /** Match in which my rematch offer is out (my request was acknowledged, or a received state showed it). */
+  const offerOutRef = useRef<string | null>(null)
+
   /** Confirmed by a `room:state` that matched `desiredRef`. */
   const roomRef = useRef<RoomView | null>(null)
   const desiredRef = useRef<Desired>({ code: null, epoch: 0 })
@@ -342,6 +347,16 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       attempt(0)
     }
 
+    /** Follows who has an offer out as each state is received, so batching renders cannot hide it. */
+    const trackOffer = (next: RoomView) => {
+      if (offerOutRef.current !== null && offerOutRef.current !== next.matchId) offerOutRef.current = null
+      const { rematch } = next
+      if (next.phase !== 'finished' || rematch.state === 'none') return
+      if (rematch.state === 'offered') offerOutRef.current = rematch.offeredBy === next.you ? next.matchId : null
+      else if (rematch.state === 'rejected' && offerOutRef.current === next.matchId) setRematchRejectedMine({ matchId: next.matchId, at: Date.now() })
+      if (rematch.state !== 'offered') offerOutRef.current = null
+    }
+
     const onRoomState = (payload: unknown) => {
       const parsed = roomViewSchema.safeParse(payload)
       if (!parsed.success) return
@@ -370,6 +385,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       if (sameMatch && next.version === current.version) return
       roomRef.current = next
       setRoom(next)
+      trackOffer(next)
       if (successorRef.current?.matchId === next.matchId) {
         successorRef.current = null
         setSuccessor(null)
@@ -506,8 +522,12 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   const flip = (cardIndex: number) =>
     withRoom(matchId => send('card:flip', { matchId, cardIndex }, flipAckSchema, FLIP_ACK_TIMEOUT_MS, cardIndex))
   /** Leaving ends the wish: late states of the room are ignored and recovery stops until the next `join`. */
-  const leave = () => {
+  const leave = (options?: { onlyIf?: string }) => {
     const current = roomRef.current
+    // The caller means a finished match; if another one arrived meanwhile, leaving would forfeit it.
+    if (options?.onlyIf !== undefined && (current?.matchId !== options.onlyIf || current.phase !== 'finished')) {
+      return Promise.resolve<LocalFailure>({ ok: false, error: 'no-room' })
+    }
     want(null)
     roomRef.current = null
     successorRef.current = null
@@ -517,7 +537,16 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     leftRef.current.add(current.matchId)
     return send('room:leave', { matchId: current.matchId }, leaveAckSchema, COMMAND_ACK_TIMEOUT_MS)
   }
-  const requestRematch = () => withRoom(matchId => send('rematch:request', { matchId }, rematchAckSchema, COMMAND_ACK_TIMEOUT_MS))
+  const requestRematch = () =>
+    withRoom(matchId => {
+      const sentAt = roomRef.current?.version
+      return send('rematch:request', { matchId }, rematchAckSchema, COMMAND_ACK_TIMEOUT_MS).then(result => {
+        // A newer state of the match already carries the truth (the server broadcasts the offer): a late ack must not override it.
+        const latest = roomRef.current
+        if (result.ok && latest?.matchId === matchId && latest.version === sentAt) offerOutRef.current = matchId
+        return result
+      })
+    })
   const respondRematch = (offerId: string, accept: boolean) =>
     withRoom(matchId => send('rematch:respond', { matchId, offerId, accept }, rematchAckSchema, COMMAND_ACK_TIMEOUT_MS))
 
@@ -538,6 +567,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     clockSkewMs,
     /** The successor of an accepted rematch (the hook joins it on its own). */
     successor,
+    rematchRejectedMine,
     join,
     flip,
     leave,

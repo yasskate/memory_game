@@ -121,7 +121,7 @@ export interface VersusStrings {
   forfeitRival: Record<VersusCause, (nickname: string) => string>
   resultStats: (time: string, moves: number) => string
   rematchRequest: string
-  rematchWaiting: string
+  rematchWaiting: (nickname: string) => string
   rematchOffered: (nickname: string) => string
   rematchAccept: string
   rematchDecline: string
@@ -129,8 +129,14 @@ export interface VersusStrings {
   rematchRejected: string
   rematchExpired: string
   rematchCancelled: string
-  /** The action offered again once an offer ended without a rematch (expired, declined, cancelled). */
-  rematchAskAgain: string
+  /** The action offered again once an offer ended (declined or expired) while the rival is here. */
+  askAgain: string
+  /** The same button during the local wait after my offer was declined. */
+  askAgainWait: (seconds: number) => string
+  /** Visible explanation of the wait, outside the disabled button. */
+  askAgainNote: (nickname: string, seconds: number) => string
+  createNew: string
+  rivalGone: (nickname: string) => string
   /** A finished match the server no longer holds (another process, or too long ago): no request is possible. */
   rematchUnavailable: string
   cancelled: Record<CancelReason, string>
@@ -341,7 +347,7 @@ export const translations: Record<Language, TranslationStrings> = {
       },
       resultStats: (time, moves) => `Duración ${time} · ${spanishMoves(moves)} en total`,
       rematchRequest: 'Pedir revancha',
-      rematchWaiting: 'Esperando la respuesta de tu rival…',
+      rematchWaiting: nickname => `Esperando la respuesta de ${nickname}…`,
       rematchOffered: nickname => `${nickname} quiere la revancha.`,
       rematchAccept: 'Aceptar revancha',
       rematchDecline: 'Rechazar',
@@ -349,7 +355,11 @@ export const translations: Record<Language, TranslationStrings> = {
       rematchRejected: 'La revancha fue rechazada.',
       rematchExpired: 'La oferta de revancha venció.',
       rematchCancelled: 'La revancha se canceló porque alguien salió.',
-      rematchAskAgain: 'Pedir la revancha otra vez',
+      askAgain: 'Pedir otra vez',
+      askAgainWait: seconds => `Pedir otra vez (${seconds} s)`,
+      askAgainNote: (nickname, seconds) => `${nickname} rechazó la revancha. Puedes pedirla otra vez en ${seconds} s.`,
+      createNew: 'Crear reto nuevo',
+      rivalGone: nickname => `${nickname} salió de la sala`,
       rematchUnavailable: 'La revancha ya no está disponible. Puedes crear un reto nuevo.',
       cancelled: {
         'server-update': 'El servidor se actualizó y la partida se canceló sin resultado.',
@@ -542,7 +552,7 @@ export const translations: Record<Language, TranslationStrings> = {
       },
       resultStats: (time, moves) => `Duration ${time} · ${englishMoves(moves)} in total`,
       rematchRequest: 'Request a rematch',
-      rematchWaiting: 'Waiting for your opponent to answer…',
+      rematchWaiting: nickname => `Waiting for ${nickname} to answer…`,
       rematchOffered: nickname => `${nickname} wants a rematch.`,
       rematchAccept: 'Accept rematch',
       rematchDecline: 'Decline',
@@ -550,7 +560,11 @@ export const translations: Record<Language, TranslationStrings> = {
       rematchRejected: 'The rematch was declined.',
       rematchExpired: 'The rematch offer expired.',
       rematchCancelled: 'The rematch was cancelled because someone left.',
-      rematchAskAgain: 'Ask for the rematch again',
+      askAgain: 'Ask again',
+      askAgainWait: seconds => `Ask again (${seconds} s)`,
+      askAgainNote: (nickname, seconds) => `${nickname} declined the rematch. You can ask again in ${seconds} s.`,
+      createNew: 'New challenge',
+      rivalGone: nickname => `${nickname} left the room`,
       rematchUnavailable: 'The rematch is no longer available. You can create a new challenge.',
       cancelled: {
         'server-update': 'The server was updated and the match was cancelled with no result.',

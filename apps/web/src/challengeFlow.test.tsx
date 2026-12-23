@@ -526,6 +526,43 @@ describe('the creator keeps the share panel without depending on the socket', ()
   })
 })
 
+describe('a new challenge from the result', () => {
+  it('opens the create screen with the difficulty of the match and keeps the solo game as it was', async () => {
+    const { user, socket } = setup({ session: ANA, preview: { difficulty: 'hard', creatorNickname: 'Zorro', status: 'full', seated: true, expiresAt: '2026-12-16T12:00:00.000Z' } })
+    await user.click(screen.getByRole('button', { name: 'Jugar solo' }))
+    await user.click(screen.getByRole('button', { name: 'Fácil' }))
+    const cards = screen.getAllByRole('button', { name: 'Carta oculta' })
+    await user.click(cards[0]!)
+    await user.click(cards[1]!)
+    const moves = () => screen.getByText('Movimientos', { selector: 'dt' }).parentElement
+    expect(moves()).toHaveTextContent('1')
+    await user.click(screen.getByRole('button', { name: 'Volver al inicio' }))
+
+    act(() => {
+      window.history.pushState(null, '', `/r/${CODE}`)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(await screen.findByRole('heading', { name: 'Sala del reto' })).toBeInTheDocument()
+    act(() => socket.open())
+    await waitFor(() => expect(socket.emitsOf('room:join')).toHaveLength(1))
+    act(() => socket.emitsOf('room:join')[0]!.ack!({ ok: true, seat: 0 }))
+    act(() => socket.serverEmit('room:state', {
+      ...roomView('playing'), difficulty: 'hard', phase: 'finished', result: { kind: 'win', winner: 0, reason: 'completed' }, summary: { durationMs: 1000, totalMoves: 2 },
+      players: [
+        { seat: 0, nickname: 'Ana', isGuest: true, moves: 1, pairs: 1, connected: true },
+        { seat: 1, nickname: 'Zorro', isGuest: true, moves: 1, pairs: 0, connected: false },
+      ],
+    }))
+    await user.click(await screen.findByRole('button', { name: 'Crear reto nuevo' }))
+    expect(await screen.findByText(/^Nivel Difícil/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Volver al inicio' }))
+    await user.click(await screen.findByRole('button', { name: 'Jugar solo' }))
+    expect(screen.getByRole('button', { name: 'Fácil' })).toHaveAttribute('aria-pressed', 'true')
+    expect(moves()).toHaveTextContent('1')
+  })
+})
+
 describe('late answers and stored messages', () => {
   it('ignores a cancel that completes after leaving the share screen', async () => {
     let finish!: () => void

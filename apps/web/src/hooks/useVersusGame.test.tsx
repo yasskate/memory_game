@@ -84,6 +84,22 @@ describe('useVersusGame', () => {
     expect(result.current.myTurn).toBe(false)
   })
 
+  it('notes a declined offer of mine when the states are received, even in one batch, and nothing else', () => {
+    const finishedView = (version: number, rematch: RoomView['rematch'], matchId = A) =>
+      view({ matchId, version, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1, totalMoves: 1 }, rematch, deadlines: { rematchExpiresAt: new Date(NOW + 30_000).toISOString() } })
+    const { socket, result } = connected()
+    act(() => socket.serverEmit('room:state', finishedView(1, { state: 'none' })))
+    act(() => {
+      socket.serverEmit('room:state', finishedView(2, { state: 'offered', offeredBy: 0, offerId: OFFER }))
+      socket.serverEmit('room:state', finishedView(3, { state: 'rejected' }))
+    })
+    expect(result.current.rematchRejectedMine).toEqual({ matchId: A, at: NOW })
+    // A rejection of the rival's offer is not mine.
+    act(() => socket.serverEmit('room:state', finishedView(1, { state: 'offered', offeredBy: 1, offerId: OFFER }, B)))
+    act(() => socket.serverEmit('room:state', finishedView(2, { state: 'rejected' }, B)))
+    expect(result.current.rematchRejectedMine).toEqual({ matchId: A, at: NOW })
+  })
+
   it('ignores invalid payloads', () => {
     const { socket, result } = connected()
     act(() => socket.serverEmit('room:state', { matchId: 'nope' }))

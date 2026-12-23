@@ -1,7 +1,7 @@
 import type { RoomView } from '@memory-game/game'
 import { useEffect, useRef, useState } from 'react'
 import type { VersusStrings } from '../i18n/translations'
-import { type CountdownKind, MILESTONES, nicknameOf } from '../components/versus/roomLogic'
+import { type CountdownKind, MILESTONES, nicknameOf, rivalName } from '../components/versus/roomLogic'
 
 interface Options {
   room: RoomView | null
@@ -44,7 +44,7 @@ export function useRoomAnnouncements({ room, t, cardNames, countdown }: Options)
     }
     const rematch = room.rematch
     if (room.phase === 'finished' && rematch.state !== (before?.rematch.state ?? 'none')) {
-      if (rematch.state === 'offered') say(rematch.offeredBy === room.you ? t.rematchWaiting : t.rematchOffered(nicknameOf(room, rematch.offeredBy)))
+      if (rematch.state === 'offered') say(rematch.offeredBy === room.you ? t.rematchWaiting(rivalName(room)) : t.rematchOffered(nicknameOf(room, rematch.offeredBy)))
       else if (rematch.state === 'accepted') say(t.rematchStarting)
       else if (rematch.state === 'rejected') say(t.rematchRejected)
       else if (rematch.state === 'expired') say(t.rematchExpired)

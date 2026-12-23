@@ -195,7 +195,7 @@ function App({ services: injected }: AppProps) {
               {() => (
                 <CreateChallenge
                   strings={strings}
-                  difficulty={difficulty}
+                  difficulty={route.difficulty ?? difficulty}
                   matches={matchesApi}
                   onCreated={challenge => replace({ name: 'share', challenge })}
                   onExit={() => goHome()}
@@ -211,7 +211,7 @@ function App({ services: injected }: AppProps) {
       {route.name === 'share' && (
         <ScreenContainer as='div'>
           {matchesApi ? (
-            <ShareScreen strings={strings} challenge={route.challenge} matches={matchesApi} socket={socket} onExit={cancelled => goHome(cancelled ? 'cancelled' : null)} />
+            <ShareScreen strings={strings} challenge={route.challenge} matches={matchesApi} socket={socket} onExit={cancelled => goHome(cancelled ? 'cancelled' : null)} onCreateChallenge={next => go({ name: 'create', difficulty: next })} />
           ) : null}
         </ScreenContainer>
       )}
@@ -230,6 +230,7 @@ function App({ services: injected }: AppProps) {
             checkAvailability={checkAvailability}
             onHome={() => goHome()}
             onCreateOwn={() => go({ name: 'create' })}
+            onCreateChallenge={next => go({ name: 'create', difficulty: next })}
           />
         </ScreenContainer>
       )}

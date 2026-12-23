@@ -51,11 +51,30 @@ export type Outcome = 'win' | 'lose' | 'draw'
 export const outcomeOf = (room: RoomView): Outcome =>
   room.result?.kind === 'win' ? (room.result.winner === room.you ? 'win' : 'lose') : 'draw'
 
-/** The rematch request the result offers: first time or again once an offer ended. `null` when none can be made. */
-export function rematchRequestLabel(room: RoomView, t: VersusStrings): string | null {
+export const rivalName = (room: RoomView) => room.players.find(player => player.seat !== room.you)?.nickname ?? ''
+
+/**
+ * What the result offers once the match is over (design "Acción principal del resultado"): a rematch request
+ * (with the local wait after my declined offer), and a new challenge, which is the main action when no rematch
+ * can be asked (rival gone, unavailable, cancelled) and the second one after a declined or expired offer.
+ */
+export interface ResultActions {
+  request: { label: string; disabled: boolean } | null
+  create: 'primary' | 'secondary' | null
+  rivalGone: boolean
+  /** Seconds of the local wait after my declined offer; 0 when there is none. */
+  wait: number
+}
+
+export function resultActions(room: RoomView, t: VersusStrings, waitSeconds: number, canCreate: boolean): ResultActions {
   const { state } = room.rematch
-  if (state === 'none') return t.rematchRequest
-  return state === 'rejected' || state === 'expired' || state === 'cancelled' ? t.rematchAskAgain : null
+  const rivalGone = room.players.some(player => player.seat !== room.you && !player.connected)
+  const create = (kind: 'primary' | 'secondary') => (canCreate ? kind : null)
+  if (state === 'offered' || state === 'accepted') return { request: null, create: null, rivalGone, wait: 0 }
+  if (rivalGone || state === 'unavailable' || state === 'cancelled') return { request: null, create: create('primary'), rivalGone, wait: 0 }
+  if (state === 'none') return { request: { label: t.rematchRequest, disabled: false }, create: null, rivalGone, wait: 0 }
+  const waiting = state === 'rejected' && waitSeconds > 0
+  return { request: { label: waiting ? t.askAgainWait(waitSeconds) : t.askAgain, disabled: waiting }, create: create('secondary'), rivalGone, wait: waiting ? waitSeconds : 0 }
 }
 
 /** Why a forfeit happened, said to whoever is reading. */
