@@ -126,4 +126,25 @@ describe('GameDialog', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     closeSpy.mockRestore()
   })
+
+  it('does not let a stale queued close event dismiss a reopened dialog', () => {
+    const queued: Array<() => void> = []
+    const closeSpy = vi.spyOn(HTMLDialogElement.prototype, 'close').mockImplementation(function (this: HTMLDialogElement) {
+      if (!this.hasAttribute('open')) return
+      this.removeAttribute('open')
+      queued.push(() => this.dispatchEvent(new Event('close')))
+    })
+    const onClose = vi.fn()
+    const { rerender } = render(<Harness open onClose={onClose} />)
+    // The player closes it (Escape): the event is queued while the parent still says open.
+    ;(screen.getByRole('dialog') as HTMLDialogElement).close()
+    rerender(<Harness open={false} onClose={onClose} />)
+    rerender(<Harness open onClose={onClose} />)
+    rerender(<Harness open={false} onClose={onClose} />)
+    rerender(<Harness open onClose={onClose} />)
+    queued.forEach((deliver) => deliver())
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    closeSpy.mockRestore()
+  })
 })

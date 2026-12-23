@@ -25,6 +25,8 @@ const GameDialog = ({ open, titleId, descriptionId, initialFocusRef, onCancel, o
     if (!dialog) return
 
     if (open && !dialog.open) {
+      // Any close event still queued from an earlier opening is stale now.
+      pendingCloses.current = 0
       dialog.showModal()
       // showModal focuses the first focusable element; the main action should get focus instead.
       initialFocusRef.current?.focus()
@@ -49,6 +51,8 @@ const GameDialog = ({ open, titleId, descriptionId, initialFocusRef, onCancel, o
 
   // Only report closes the player started: each programmatic close consumes one marker.
   const handleClose = () => {
+    // A close event for a dialog that is open again is stale by definition.
+    if (dialogRef.current?.open) return
     if (pendingCloses.current > 0) {
       pendingCloses.current -= 1
       return
