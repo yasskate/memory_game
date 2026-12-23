@@ -95,7 +95,7 @@ const nearlyDone = (overrides: Record<number, RoomView['board'][number]> = {}) =
 const lastPairFound = nearlyDone({ 0: { state: 'matched', pairId: 4, by: 0 }, 1: { state: 'matched', pairId: 4, by: 0 } })
 
 describe('the main flow', () => {
-  it('plays the last pair through the UI and keeps the final board in view during the delay', async () => {
+  it('one unbroken flow: last pair through the UI, delay, result, bar, reopening offer, accept, successor, intro and first flip', async () => {
     const { container, push, socket } = await mount(roomView({ turn: 0, board: nearlyDone() }))
     const cards = () => container.querySelectorAll<HTMLElement>('[data-state]')
     fireEvent.click(cards()[0]!)
@@ -109,17 +109,7 @@ describe('the main flow', () => {
     // The result waits, and meanwhile both cards of the last pair are seen found, with their faces.
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(container.querySelectorAll('[data-state="matched"]')).toHaveLength(24)
-    for (const card of [...cards()].slice(0, 2)) {
-      expect(card.querySelector('.card-face--front img')).not.toBeNull()
-    }
-    act(() => vi.advanceTimersByTime(800))
-    expect(screen.getByRole('dialog', { name: '¡Ganaste!' })).toBeInTheDocument()
-  })
-
-  it('last pair, delay, result, bar, reopening offer, accept, successor, intro and first turn', async () => {
-    const { container, push, socket } = await mount(roomView({ turn: 0 }))
-    push(finished(2))
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    for (const card of [...cards()].slice(0, 2)) expect(card.querySelector('.card-face--front img')).not.toBeNull()
     act(() => vi.advanceTimersByTime(799))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     act(() => vi.advanceTimersByTime(1))
@@ -128,12 +118,12 @@ describe('the main flow', () => {
     escape()
     expect(screen.getByRole('group', { name: 'Resultado' })).toBeInTheDocument()
 
-    push(incomingOffer(3))
+    push(incomingOffer(4))
     expect(screen.getByRole('dialog')).toHaveTextContent('Zorro quiere la revancha.')
     fireEvent.click(screen.getByRole('button', { name: 'Aceptar revancha' }))
     expect(socket.emitsOf('rematch:respond')[0]?.payload).toMatchObject({ offerId: OFFER_ID, accept: true })
 
-    push(accepted(4))
+    push(accepted(5))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Resultado' })).not.toBeInTheDocument()
 
@@ -141,7 +131,8 @@ describe('the main flow', () => {
     expect(container.querySelector('[data-rematch-intro]')).toHaveTextContent('¡Revancha! Empiezas tú')
     const card = container.querySelector<HTMLElement>('[data-state]')!
     fireEvent.click(card) // the intro never blocks the first flip
-    expect(socket.emitsOf('card:flip')).toHaveLength(1)
+    expect(socket.emitsOf('card:flip')).toHaveLength(3)
+    expect(socket.emitsOf('card:flip')[2]?.payload).toMatchObject({ matchId: NEXT_ID })
     push(successor(2, { turn: 0, board: withCards({ 0: { state: 'up', pairId: 4 } }) }))
     expect(container.querySelector('[data-rematch-intro]')).toBeNull()
   })
@@ -222,6 +213,18 @@ describe('disconnects and cancellations during each transition', () => {
     push(accepted(3))
     push(accepted(4))
     expect(socket.emitsOf('room:join').filter(entry => (entry.payload as { code: string }).code === SUCCESSOR.code)).toHaveLength(1)
+  })
+
+  it('a cancellation while "accept" awaits its ack stays a closure: a late ok ack restores nothing, joins nothing and leaves nothing', async () => {
+    const { socket, push } = await mount(incomingOffer(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Aceptar revancha' }))
+    push(roomView({ version: 2, phase: 'cancelled', cancelReason: 'server-update' }))
+    await act(async () => socket.emitsOf('rematch:respond')[0]!.ack!({ ok: true, next: SUCCESSOR }))
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(screen.getByRole('dialog', { name: 'Partida cancelada' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Resultado' })).not.toBeInTheDocument()
+    expect(socket.emitsOf('room:join').filter(entry => (entry.payload as { code: string }).code === SUCCESSOR.code)).toHaveLength(0)
+    expect(socket.emitsOf('room:leave')).toHaveLength(0)
   })
 
   it('with the result closed (bar), a disconnection keeps the bar and a later incoming offer reopens the dialog', async () => {
