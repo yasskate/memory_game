@@ -78,11 +78,11 @@ export interface VersusStrings {
   pairs: (count: number) => string
   moves: (count: number) => string
   yourTurn: string
-  /** Tab title while the tab is hidden, by priority: pause, incoming rematch offer, my turn. */
   /** Name of the sound button and the text of its two states. */
   sound: string
   soundOn: string
   soundOff: string
+  /** Tab title while the tab is hidden, by priority: pause, incoming rematch offer, my turn. */
   titlePaused: string
   titleRematch: string
   titleYourTurn: string
