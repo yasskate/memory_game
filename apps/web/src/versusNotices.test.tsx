@@ -242,4 +242,36 @@ describe('review fixes', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  describe('a successor published first as waiting', () => {
+    const accepted = () =>
+      roomView({
+        version: 1, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1, totalMoves: 1 },
+        rematch: { state: 'accepted', next: { matchId: NEXT_ID, code: 'zzzzzzzzzz' } },
+      })
+    const next = (version: number, overrides: Partial<RoomView> = {}) => roomView({ matchId: NEXT_ID, code: 'zzzzzzzzzz', version, ...overrides })
+
+    it('shows the intro once, when the successor first enters playing', async () => {
+      fakeClock()
+      const { container, push } = await mountRoom('es', accepted())
+      push(next(1, { phase: 'waiting' }))
+      expect(container.querySelector('[data-rematch-intro]')).toBeNull()
+      push(next(2, { turn: 1 }))
+      expect(container.querySelector('[data-rematch-intro]')).toHaveTextContent('¡Revancha! Empieza Zorro')
+      act(() => vi.advanceTimersByTime(3000))
+      expect(container.querySelector('[data-rematch-intro]')).toBeNull()
+      push(next(3, { phase: 'paused', players: away, deadlines: { absentSeat: 1, graceEndsAt: at(60) } }))
+      push(next(4))
+      expect(container.querySelector('[data-rematch-intro]')).toBeNull()
+    })
+
+    it('shows nothing if the successor is cancelled before it starts', async () => {
+      fakeClock()
+      const { container, push } = await mountRoom('es', accepted())
+      push(next(1, { phase: 'waiting' }))
+      push(next(2, { phase: 'cancelled', cancelReason: 'both-absent' }))
+      push(next(3))
+      expect(container.querySelector('[data-rematch-intro]')).toBeNull()
+    })
+  })
 })

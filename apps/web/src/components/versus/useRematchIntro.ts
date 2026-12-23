@@ -6,18 +6,26 @@ const INTRO_MS = parseInt(motion.rematchIntro, 10)
 
 /**
  * Who starts the successor of an accepted rematch, for `motion.rematchIntro`. Identified by the successor's
- * `matchId`; it never blocks a flip and ends on the first flip, a phase change, a new match or expiry.
+ * `matchId`, from the moment it first plays; it never blocks a flip and ends on the first flip, a phase change, a new match or expiry.
  */
 export function useRematchIntro(room: RoomView | null) {
   const [intro, setIntro] = useState<{ matchId: string; starter: number } | null>(null)
-  const previous = useRef<RoomView | null>(null)
+  /** The successor of an accepted rematch, until it first enters `playing` (it may be published as `waiting` first). */
+  const pending = useRef<string | null>(null)
 
   useEffect(() => {
-    const before = previous.current
-    previous.current = room
-    if (!room || before?.matchId === room.matchId) return
-    const fromRematch = before?.phase === 'finished' && before.rematch.state === 'accepted' && before.rematch.next.matchId === room.matchId
-    setIntro(fromRematch && room.phase === 'playing' ? { matchId: room.matchId, starter: room.turn } : null)
+    if (!room) return
+    if (room.phase === 'finished' && room.rematch.state === 'accepted') {
+      pending.current = room.rematch.next.matchId
+      return
+    }
+    if (room.matchId !== pending.current) {
+      pending.current = null
+      return
+    }
+    if (room.phase === 'waiting') return
+    pending.current = null
+    if (room.phase === 'playing') setIntro({ matchId: room.matchId, starter: room.turn })
   }, [room])
 
   useEffect(() => {
