@@ -1,6 +1,6 @@
 # Sistema de diseño: Noche ártica
 
-Estado: **Aprobado** por el usuario el 2026-12-15, sobre el prototipo interactivo publicado como artefacto privado ("Memo Clash: prototipo de rediseño").
+Estado: **Aprobado** por el usuario el 2026-12-15, sobre el prototipo interactivo publicado como artefacto privado ("Memo Clash: prototipo de rediseño"). La sección "Sala 1 contra 1: avisos y diálogos" fue aprobada el 2026-12-23.
 
 Esta guía rige toda la interfaz de `apps/web`. Reemplaza la regla anterior de "no hacer rediseños visuales": el rediseño ya está pedido y aprobado. Los cambios a esta guía se acuerdan con el usuario y se anotan al final, en "Historial".
 
@@ -73,6 +73,64 @@ Contraste medido (WCAG): sobre `bg`, `text` 15:1, `textMuted` 10:1, `textSubtle`
 | Avisos (banners) | éxito sobre `successBg`, error sobre `dangerBg`; siempre con texto, nunca solo color |
 | Marcador 1 contra 1 (fase 5) | panel por jugador con inicial, nombre, "En turno"/"Esperando" y parejas; el jugador en turno lleva borde de su color |
 
+## Sala 1 contra 1: avisos y diálogos
+
+Aprobada el 2026-12-23 (plan `docs/plans/versus-ux-plan.md`). Regla general: **lo que detiene la partida o la cierra va en un diálogo centrado; lo que pide jugar va junto al tablero; lo pasajero va en un aviso breve.** Nunca hay más de un diálogo a la vez; la prioridad es cierre de sala > pausa > resultado.
+
+### Tokens nuevos
+
+| Token | Valor | Uso |
+|---|---|---|
+| `typography.size.score` | `clamp(40px, 9vw, 56px)` / 800, números tabulares | Marcador del resultado ("8 – 5") |
+| `motion.dialog` | `220ms ease-out` | Entrada de cualquier diálogo (hoy es un literal en el de victoria) |
+| `motion.toast` | `3000ms` | Tiempo visible del aviso breve |
+| `motion.resultDelay` | `800ms` | Espera entre la última pareja y el diálogo de resultado |
+| `motion.rematchIntro` | `3000ms` | Duración del aviso "¡Revancha! Empieza X" |
+| `opacity.dimmed` | `0.6` | Tablero cuando no es tu turno |
+| `opacity.disabled` | `0.45` | Botón desactivado (hoy es un literal) |
+| `ring.size` / `ring.stroke` | `96px` / `6px` | Anillo de cuenta regresiva de la pausa |
+
+No hay colores nuevos: se usan los existentes. El anillo y las barras de progreso van en `accent` sobre una pista `border`; en la inactividad propia, en `danger`.
+
+### Componentes
+
+| Componente | Diseño y comportamiento |
+|---|---|
+| Diálogo base (`GameDialog`) | El del diálogo de victoria, compartido por solitario y 1 contra 1: `<dialog>` nativo con `showModal()`, velo `scrim`, panel `surface` con radio `dialog` y sombra `dialog`, ancho `min(100% - 2rem, 26rem)`, entrada `motion.dialog`, texto centrado. Foco inicial en la acción principal. Las acciones se apilan a 320 px y van en fila desde 30rem. |
+| Diálogo de pausa | Ícono de pausa (dos barras redondeadas, `textMuted`), título "Partida en pausa", texto actual ("X se desconectó. Si no vuelve a tiempo, perderá por abandono."), anillo con la cuenta de 60 s y el número dentro (cifra `figure`). **No se cierra** con Escape ni tocando fuera. Una sola acción, secundaria: "Abandonar la partida", que pide confirmación en el mismo diálogo ("Si sales, pierdes la partida") porque salir a propósito de una partida en curso da la victoria al rival. Perder la conexión o cerrar la pestaña no es salir: pausa la partida y el jugador puede volver durante la gracia. Se cierra solo al volver el rival. |
+| Aviso breve (toast) | Píldora `surface` con borde `border`, arriba al centro de la sala, texto `text`; dura `motion.toast` y entra con desvanecimiento. Solo informa ("¡X volvió!"), nunca lleva acciones ni toma el foco. |
+| Diálogo de resultado | Ícono según el desenlace: victoria (el del solitario), derrota (círculo `textSubtle` con una carta boca abajo), empate (dos cartas iguales en `accent`). Título: "¡Ganaste!", "Ganó X: ¡la próxima es tuya!" o "Empate". Marcador grande `score` con tu cifra en `player1`, la del rival en `player2` y los nombres debajo con su inicial (el color nunca va solo). Debajo, por jugador: parejas y movimientos; luego duración y movimientos totales; si hubo abandono, la causa. Acciones: principal (revancha o reto nuevo, ver tabla), secundaria "Ver tablero" (Escape hace lo mismo) y terciaria "Volver al inicio" (botón de texto). |
+| Oferta de revancha | Dentro del diálogo de resultado, bajo el marcador: "X quiere la revancha", barra de progreso de 4 px (`accent`, píldora) que se vacía en 30 s, y "Aceptar" (principal) / "Rechazar" (secundario). Si el jugador había cerrado el diálogo, la oferta lo vuelve a abrir. Quien pidió la revancha ve "Esperando la respuesta de X" con la misma barra. |
+| Barra de resultado | Al cerrar el diálogo con "Ver tablero": una franja `surface` sobre el tablero con el titular corto, el marcador y la misma acción principal; un botón "Ver resultado" reabre el diálogo. |
+| Diálogo de cierre | Sala cancelada (actualización del servidor) o vencida: mismo diálogo base, ícono informativo `textMuted`, el motivo actual y "Volver al inicio" como principal. |
+| Indicador de turno | Píldora sobre el tablero: "Tu turno" con punto `player1`, o "Turno de X" con punto `player2`. Cuando no es tu turno, el tablero baja a `opacity.dimmed` (las cartas siguen siendo enfocables, con `aria-disabled`). |
+| Aviso de inactividad | Banner `dangerBg` fijo (`position: sticky`) en la parte superior del área del tablero, con el texto actual y la cuenta en cifra; no bloquea el tablero. |
+| Velo de reconexión | Sobre el tablero: velo `scrim` con "Reconectando…" en `text` y tres puntos que laten (sin animación con movimiento reducido). Bloquea los volteos mientras dura. |
+| Aviso de revancha aceptada | Píldora sobre el tablero durante `motion.rematchIntro`: "¡Revancha! Empieza X". No bloquea jugadas ni toma el foco; desaparece al primer volteo. |
+| Botón de sonido | Botón de ícono de 44 px junto al título de la sala, `aria-pressed`, con nombre "Sonido" y estado "activado"/"silenciado". Tres señales sintetizadas, cortas y suaves: pausa, oferta de revancha y tu turno; con vibración breve donde exista. |
+
+### Acción principal del resultado
+
+| Situación | Principal | Secundaria |
+|---|---|---|
+| Terminó y el rival sigue en la sala | "Pedir revancha" (también para quien perdió) | "Ver tablero" |
+| Revancha rechazada o vencida, rival en la sala | "Pedir otra vez" (tras un rechazo, espera de 30 s con la cuenta en el botón) | "Crear reto nuevo" |
+| Rival salió, revancha cancelada o no disponible | "Crear reto nuevo" (mismo nivel que la partida) | "Ver tablero" |
+
+Si el rival salió, el diálogo lo dice ("X salió de la sala") y no ofrece la revancha.
+
+### Pestaña en segundo plano
+
+Con la pestaña oculta, el título cambia por prioridad: "En pausa · Memo Clash", "¡Revancha! · Memo Clash", "Tu turno · Memo Clash" (sin emojis, en los dos idiomas). Vuelve al título normal al desaparecer la condición, al volver a la pestaña o al salir de la sala.
+
+### Movimiento reducido
+
+Sin entrada animada de diálogos ni del aviso breve; el anillo y la barra muestran su valor sin transición; los puntos del velo no laten.
+
+### Lector de pantalla
+
+El diálogo se anuncia por su título y descripción al abrirse; la región `aria-live` de la sala no repite ese mismo aviso. Las cuentas regresivas solo se anuncian en los hitos 60, 30, 10 y 0.
+
 ## Pantallas
 
 - **Encabezado:** logo (dos cartas superpuestas en SVG) y wordmark "Memo**Clash**" con "Clash" en dorado; a la derecha, selector de idioma ES/EN. El chip de apodo se agrega cuando la identidad se conecte (fase 5).
@@ -92,3 +150,4 @@ Contraste medido (WCAG): sobre `bg`, `text` 15:1, `textMuted` 10:1, `textSubtle`
 ## Historial
 
 - 2026-12-15: versión inicial aprobada.
+- 2026-12-23: aprobada la sección "Sala 1 contra 1: avisos y diálogos".
