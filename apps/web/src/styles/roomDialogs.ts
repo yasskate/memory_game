@@ -239,6 +239,11 @@ export const BoardArea = styled.div`
     opacity: ${opacity.dimmed};
   }
 
+  /* Cards focused by keyboard scroll clear of the sticky inactivity banner. */
+  .board-wrap button {
+    scroll-margin-top: calc(var(--inactivity-height, 0px) + ${spacing[3]});
+  }
+
   .inactivity {
     position: sticky;
     top: 0;

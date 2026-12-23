@@ -1,6 +1,7 @@
 import type { RoomView } from '@memory-game/game'
 import { useEffect, useState } from 'react'
 import type { TranslationStrings } from '../i18n/translations'
+import { setTitleNotice } from '../utils/documentTitle'
 
 const useTabHidden = () => {
   const [hidden, setHidden] = useState(() => document.hidden)
@@ -15,7 +16,7 @@ const useTabHidden = () => {
 /**
  * While the tab is hidden, the title says what needs the player, by priority: a pause, an incoming rematch offer,
  * my turn. When that ends (or the tab is visible, or the room goes away) the normal title comes back, but only
- * if the title is still ours: the app sets the normal one itself on a language change.
+ * if the title is still ours. `utils/documentTitle` is the single writer, so a language change keeps the notice.
  */
 export function useRoomTitle(room: RoomView | null, strings: TranslationStrings) {
   const hidden = useTabHidden()
@@ -29,9 +30,10 @@ export function useRoomTitle(room: RoomView | null, strings: TranslationStrings)
   const normal = strings.documentTitle
   useEffect(() => {
     if (title === null) return
-    document.title = title
+    setTitleNotice(title, normal)
     return () => {
-      if (document.title === title) document.title = normal
+      // Only if the title is still ours: a newer screen may have set its own.
+      if (document.title === title) setTitleNotice(null, normal)
     }
   }, [title, normal])
 }

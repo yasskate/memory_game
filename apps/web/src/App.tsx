@@ -13,6 +13,7 @@ import useGame from './hooks/useGame'
 import { useScreenFocus } from './hooks/useScreenFocus'
 import { useIdentity, type UseIdentity } from './identity/useIdentity'
 import { useRoute, type Route } from './routing/route'
+import { setNormalTitle } from './utils/documentTitle'
 import { createServices, type AppServices } from './services'
 import { translations, type Language, type TranslationStrings } from './i18n/translations'
 import { formatElapsed } from './utils/formatElapsed'
@@ -117,7 +118,7 @@ function App({ services: injected }: AppProps) {
 
   useEffect(() => {
     document.documentElement.lang = language
-    document.title = strings.documentTitle
+    setNormalTitle(strings.documentTitle)
     document.querySelector('meta[name="description"]')?.setAttribute('content', strings.description)
   }, [language, strings])
 

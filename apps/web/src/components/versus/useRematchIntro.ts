@@ -26,6 +26,11 @@ export function useRematchIntro(room: RoomView | null) {
     return () => clearTimeout(timer)
   }, [intro])
 
+  // The intro ends for good on the first flip or phase change: a later pause and resume must not bring it back.
+  useEffect(() => {
+    if (intro !== null && (room?.matchId !== intro.matchId || room.phase !== 'playing' || room.board.some(card => card.state !== 'down'))) setIntro(null)
+  }, [room, intro])
+
   const showing = intro !== null && room?.matchId === intro.matchId && room.phase === 'playing' && room.board.every(card => card.state === 'down')
   return showing ? room.players.find(player => player.seat === intro.starter) ?? null : null
 }

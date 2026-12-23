@@ -193,3 +193,49 @@ describe('rematch intro', () => {
     expect(vi.getTimerCount()).toBeLessThan(during)
   })
 })
+
+describe('review fixes', () => {
+  it('does not bring the rematch intro back after a pause and resume within its time', async () => {
+    fakeClock()
+    const { container, push } = await mountRoom('es', roomView({
+      version: 1, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1, totalMoves: 1 },
+      rematch: { state: 'accepted', next: { matchId: NEXT_ID, code: 'zzzzzzzzzz' } },
+    }))
+    const next = (version: number, overrides: Partial<RoomView> = {}) => roomView({ matchId: NEXT_ID, code: 'zzzzzzzzzz', version, ...overrides })
+    push(next(1))
+    expect(container.querySelector('[data-rematch-intro]')).not.toBeNull()
+    push(next(2, { phase: 'paused', players: away, deadlines: { absentSeat: 1, graceEndsAt: at(60) } }))
+    push(next(3))
+    expect(container.querySelector('[data-rematch-intro]')).toBeNull()
+  })
+
+  it('reserves room under the sticky inactivity banner: its height is a variable on the area and cards scroll clear of it', async () => {
+    fakeClock()
+    let height = 72
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { height: this.hasAttribute('data-inactivity') ? height : 0 } as DOMRect
+    })
+    let notify: () => void = () => {}
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) {
+        notify = callback
+      }
+      observe() {}
+      disconnect() {}
+    })
+    try {
+      const { container, push } = await mountRoom('es', roomView({ deadlines: { inactivityWarningAt: at(-1), inactivityForfeitAt: at(60) } }))
+      const area = container.querySelector<HTMLElement>('[data-board-area]')!
+      expect(area.style.getPropertyValue('--inactivity-height')).toBe('72px')
+      height = 96
+      act(() => notify())
+      expect(area.style.getPropertyValue('--inactivity-height')).toBe('96px')
+      expect([...document.querySelectorAll('style')].map(style => style.textContent).join('')).toContain('scroll-margin-top:calc(var(--inactivity-height')
+      push(roomView({ version: 2 }))
+      expect(area.style.getPropertyValue('--inactivity-height')).toBe('')
+    } finally {
+      rect.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+})

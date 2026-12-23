@@ -1,5 +1,5 @@
 import type { RoomView } from '@memory-game/game'
-import type { Ref } from 'react'
+import { useLayoutEffect, useRef, type Ref } from 'react'
 import type { VersusStrings } from '../../i18n/translations'
 import { BoardArea } from '../../styles/roomDialogs'
 import Scoreboard from './Scoreboard'
@@ -28,11 +28,30 @@ interface RoomBoardAreaProps {
 const RoomBoardArea = ({ room, t, cardNames, canFlip, boardRef, onFlip, reconnecting, inactivity, intro }: RoomBoardAreaProps) => {
   const playing = room.phase === 'playing' || room.phase === 'resolving'
   const mine = room.turn === room.you
+  const areaRef = useRef<HTMLDivElement>(null)
+  const bannerRef = useRef<HTMLDivElement>(null)
+  const warning = inactivity !== null
+
+  // The sticky banner can wrap on a narrow screen: its height is a variable so focused cards scroll clear of it.
+  useLayoutEffect(() => {
+    const area = areaRef.current
+    const banner = bannerRef.current
+    if (!area || !banner) return
+    const update = () => area.style.setProperty('--inactivity-height', `${banner.getBoundingClientRect().height}px`)
+    update()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update)
+    observer?.observe(banner)
+    return () => {
+      observer?.disconnect()
+      area.style.removeProperty('--inactivity-height')
+    }
+  }, [warning])
+
   return (
-    <BoardArea data-board-area data-dimmed={playing && !mine}>
+    <BoardArea ref={areaRef} data-board-area data-dimmed={playing && !mine}>
       <Scoreboard room={room} t={t} />
       {inactivity && (
-        <div className='inactivity' data-inactivity>
+        <div className='inactivity' data-inactivity ref={bannerRef}>
           <span>{inactivity.text}</span>
           <span className='countdown' data-countdown aria-hidden='true'>
             {t.seconds(inactivity.seconds)}
