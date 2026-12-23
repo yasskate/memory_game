@@ -133,6 +133,8 @@ export interface VersusStrings {
   askAgain: string
   /** The same button during the local wait after my offer was declined. */
   askAgainWait: (seconds: number) => string
+  /** Visible explanation of the wait, outside the disabled button. */
+  askAgainNote: (nickname: string, seconds: number) => string
   createNew: string
   rivalGone: (nickname: string) => string
   /** A finished match the server no longer holds (another process, or too long ago): no request is possible. */
@@ -355,6 +357,7 @@ export const translations: Record<Language, TranslationStrings> = {
       rematchCancelled: 'La revancha se canceló porque alguien salió.',
       askAgain: 'Pedir otra vez',
       askAgainWait: seconds => `Pedir otra vez (${seconds} s)`,
+      askAgainNote: (nickname, seconds) => `${nickname} rechazó la revancha. Puedes pedirla otra vez en ${seconds} s.`,
       createNew: 'Crear reto nuevo',
       rivalGone: nickname => `${nickname} salió de la sala`,
       rematchUnavailable: 'La revancha ya no está disponible. Puedes crear un reto nuevo.',
@@ -559,6 +562,7 @@ export const translations: Record<Language, TranslationStrings> = {
       rematchCancelled: 'The rematch was cancelled because someone left.',
       askAgain: 'Ask again',
       askAgainWait: seconds => `Ask again (${seconds} s)`,
+      askAgainNote: (nickname, seconds) => `${nickname} declined the rematch. You can ask again in ${seconds} s.`,
       createNew: 'New challenge',
       rivalGone: nickname => `${nickname} left the room`,
       rematchUnavailable: 'The rematch is no longer available. You can create a new challenge.',

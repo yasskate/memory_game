@@ -136,3 +136,59 @@ describe('local wait after my offer was rejected', () => {
     expect(again('Pedir otra vez')).toBeEnabled()
   })
 })
+
+describe('review fixes', () => {
+  it.each(['rejected', 'expired'] as const)('the bar also offers "Crear reto nuevo" after %s with the rival present', async state => {
+    await mountRoom('es', finished({ rematch: { state } }), undefined, { onCreateChallenge: vi.fn() })
+    escape()
+    expect(within(barOf()).getByRole('button', { name: 'Crear reto nuevo' })).toBeInTheDocument()
+    expect(within(barOf()).getByRole('button', { name: 'Pedir otra vez' })).toBeInTheDocument()
+  })
+
+  it('explains the wait in text outside the button, ties it to the button and focuses an enabled action', async () => {
+    fakeClock()
+    const { push } = await mountRoom('es', finished({ version: 1 }), undefined, { onCreateChallenge: vi.fn() })
+    push(offer(0, 2))
+    push(finished({ version: 3, rematch: { state: 'rejected' } }))
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent('Zorro rechazó la revancha. Puedes pedirla otra vez en 30 s.')
+    const button = within(dialog).getByRole('button', { name: 'Pedir otra vez (30 s)' })
+    expect(button).toHaveAccessibleDescription(/Puedes pedirla otra vez en 30 s/)
+    escape()
+    act(() => screen.getByRole('button', { name: 'Ver resultado' }).click())
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Crear reto nuevo' })).toHaveFocus()
+    act(() => vi.advanceTimersByTime(5000))
+    expect(screen.getByRole('dialog')).toHaveTextContent('Puedes pedirla otra vez en 25 s.')
+    expect(screen.getByRole('dialog').querySelector('[aria-live]')).not.toHaveTextContent('25 s')
+  })
+
+  it('shows the same note in the bar', async () => {
+    fakeClock()
+    const { push } = await mountRoom('es', finished({ version: 1 }), undefined, { onCreateChallenge: vi.fn() })
+    push(offer(0, 2))
+    push(finished({ version: 3, rematch: { state: 'rejected' } }))
+    escape()
+    expect(barOf()).toHaveTextContent('Puedes pedirla otra vez en 30 s.')
+  })
+
+  it('starts the wait when my offer is answered in the same commit that delivers it (ack, then offered + rejected batched)', async () => {
+    fakeClock()
+    const { socket } = await mountRoom('es', finished({ version: 1 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pedir revancha' }))
+    await act(async () => socket.emitsOf('rematch:request')[0]!.ack!({ ok: true, next: null }))
+    act(() => {
+      socket.serverEmit('room:state', offer(0, 2))
+      socket.serverEmit('room:state', finished({ version: 3, rematch: { state: 'rejected' } }))
+    })
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pedir otra vez (30 s)' })).toBeDisabled()
+  })
+
+  it('starts the wait on the plain ack then rejected path too', async () => {
+    fakeClock()
+    const { socket, push } = await mountRoom('es', finished({ version: 1 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pedir revancha' }))
+    await act(async () => socket.emitsOf('rematch:request')[0]!.ack!({ ok: true, next: null }))
+    push(finished({ version: 3, rematch: { state: 'rejected' } }))
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pedir otra vez (30 s)' })).toBeDisabled()
+  })
+})

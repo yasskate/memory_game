@@ -62,17 +62,19 @@ export interface ResultActions {
   request: { label: string; disabled: boolean } | null
   create: 'primary' | 'secondary' | null
   rivalGone: boolean
+  /** Seconds of the local wait after my declined offer; 0 when there is none. */
+  wait: number
 }
 
 export function resultActions(room: RoomView, t: VersusStrings, waitSeconds: number, canCreate: boolean): ResultActions {
   const { state } = room.rematch
   const rivalGone = room.players.some(player => player.seat !== room.you && !player.connected)
   const create = (kind: 'primary' | 'secondary') => (canCreate ? kind : null)
-  if (state === 'offered' || state === 'accepted') return { request: null, create: null, rivalGone }
-  if (rivalGone || state === 'unavailable' || state === 'cancelled') return { request: null, create: create('primary'), rivalGone }
-  if (state === 'none') return { request: { label: t.rematchRequest, disabled: false }, create: null, rivalGone }
+  if (state === 'offered' || state === 'accepted') return { request: null, create: null, rivalGone, wait: 0 }
+  if (rivalGone || state === 'unavailable' || state === 'cancelled') return { request: null, create: create('primary'), rivalGone, wait: 0 }
+  if (state === 'none') return { request: { label: t.rematchRequest, disabled: false }, create: null, rivalGone, wait: 0 }
   const waiting = state === 'rejected' && waitSeconds > 0
-  return { request: { label: waiting ? t.askAgainWait(waitSeconds) : t.askAgain, disabled: waiting }, create: create('secondary'), rivalGone }
+  return { request: { label: waiting ? t.askAgainWait(waitSeconds) : t.askAgain, disabled: waiting }, create: create('secondary'), rivalGone, wait: waiting ? waitSeconds : 0 }
 }
 
 /** Why a forfeit happened, said to whoever is reading. */

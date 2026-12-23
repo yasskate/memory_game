@@ -72,14 +72,16 @@ const ResultDialog = ({ room, t, offerSeconds, offerTotalSeconds, busy, error, a
     : rematch.state === 'expired' ? t.rematchExpired
     : rematch.state === 'cancelled' ? t.rematchCancelled
     : null
-  // The first action that exists takes the focus; without one, the title.
+  // The first enabled action takes the focus (a disabled button cannot); without one, the title.
+  const requestEnabled = request !== null && !request.disabled
+  const focusOn = incoming ? 'accept' : requestEnabled ? 'request' : create ? 'create' : 'title'
   const attach = (wanted: boolean) => (wanted ? focusRef : undefined)
 
   return (
     <GameDialog open titleId='result-title' descriptionId={message ? 'result-message result-description' : 'result-description'} initialFocusRef={focusRef} onCancel={() => true} onClose={onClose} liveMessage={liveMessage}>
       <RoomDialogContent>
         <Icon outcome={outcomeOf(room)} />
-        <h2 id='result-title' ref={attach(!incoming && !request && !create)} tabIndex={-1}>
+        <h2 id='result-title' ref={attach(focusOn === 'title')} tabIndex={-1}>
           {resultHeadline(room, t)}
         </h2>
         <p className='score' data-score aria-hidden='true'>
@@ -121,6 +123,11 @@ const ResultDialog = ({ room, t, offerSeconds, offerTotalSeconds, busy, error, a
             )}
           </p>
         )}
+        {actions.wait > 0 && (
+          <p id='result-wait' className='rematch-message'>
+            {t.askAgainNote(rivalName(room), actions.wait)}
+          </p>
+        )}
         {rematch.state === 'offered' && (
           <div className='offer-bar' data-progress={progress} aria-hidden='true'>
             <span style={{ width: `${progress * 100}%` }} />
@@ -128,7 +135,7 @@ const ResultDialog = ({ room, t, offerSeconds, offerTotalSeconds, busy, error, a
         )}
         {incoming && (
           <div className='dialog-actions'>
-            <button type='button' className='primary' ref={attach(true)} disabled={busy} onClick={() => onRespond(rematch.offerId, true)}>
+            <button type='button' className='primary' ref={attach(focusOn === 'accept')} disabled={busy} onClick={() => onRespond(rematch.offerId, true)}>
               {t.rematchAccept}
             </button>
             <button type='button' className='secondary' disabled={busy} onClick={() => onRespond(rematch.offerId, false)}>
@@ -138,17 +145,17 @@ const ResultDialog = ({ room, t, offerSeconds, offerTotalSeconds, busy, error, a
         )}
         <div className='dialog-actions'>
           {request && (
-            <button type='button' className='primary' ref={attach(!incoming)} disabled={busy || request.disabled} onClick={onRequest}>
+            <button type='button' className='primary' ref={attach(focusOn === 'request')} disabled={busy || request.disabled} aria-describedby={actions.wait > 0 ? 'result-wait' : undefined} onClick={onRequest}>
               {request.label}
             </button>
           )}
           {create === 'primary' && (
-            <button type='button' className='primary' ref={attach(!incoming)} disabled={busy} onClick={onCreate}>
+            <button type='button' className='primary' ref={attach(focusOn === 'create')} disabled={busy} onClick={onCreate}>
               {t.createNew}
             </button>
           )}
           {create === 'secondary' && (
-            <button type='button' className='secondary' disabled={busy} onClick={onCreate}>
+            <button type='button' className='secondary' ref={attach(focusOn === 'create')} disabled={busy} onClick={onCreate}>
               {t.createNew}
             </button>
           )}

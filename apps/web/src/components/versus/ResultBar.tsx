@@ -27,6 +27,7 @@ const ResultBar = ({ room, t, barRef, busy, error, actions, onRequest, onCreate,
   const status =
     rematch.state === 'offered' && !incoming ? t.rematchWaiting(rivalName(room))
     : rematch.state === 'accepted' ? t.rematchStarting
+    : actions.wait > 0 ? t.askAgainNote(rivalName(room), actions.wait)
     : actions.rivalGone && !incoming ? t.rivalGone(rivalName(room))
     : null
   return (
@@ -40,7 +41,7 @@ const ResultBar = ({ room, t, barRef, busy, error, actions, onRequest, onCreate,
           {error}
         </span>
       )}
-      {status && <span className='bar-status'>{status}</span>}
+      {status && <span id='bar-status' className='bar-status'>{status}</span>}
       <div className='bar-actions'>
         {incoming && (
           <button type='button' className='primary' disabled={busy} onClick={() => onAccept(rematch.offerId)}>
@@ -48,12 +49,12 @@ const ResultBar = ({ room, t, barRef, busy, error, actions, onRequest, onCreate,
           </button>
         )}
         {!incoming && request && (
-          <button type='button' className='primary' disabled={busy || request.disabled} onClick={onRequest}>
+          <button type='button' className='primary' disabled={busy || request.disabled} aria-describedby={actions.wait > 0 ? 'bar-status' : undefined} onClick={onRequest}>
             {request.label}
           </button>
         )}
-        {!incoming && create === 'primary' && (
-          <button type='button' className='primary' disabled={busy} onClick={onCreate}>
+        {!incoming && create && (
+          <button type='button' className={create} disabled={busy} onClick={onCreate}>
             {t.createNew}
           </button>
         )}
