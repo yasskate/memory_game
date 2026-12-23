@@ -3,6 +3,7 @@ import { createFeedbackPlayer, type AudioContextLike } from './feedback'
 
 const fakeContext = (overrides: Partial<AudioContextLike> = {}) => {
   const tones: number[] = []
+  const oscillators: { stop: ReturnType<typeof vi.fn>; onended: (() => void) | null }[] = []
   const context = {
     state: 'running',
     currentTime: 0,
@@ -10,16 +11,21 @@ const fakeContext = (overrides: Partial<AudioContextLike> = {}) => {
     resume: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
     createGain: () => ({ gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }),
-    createOscillator: () => ({
-      frequency: { setValueAtTime: (hz: number) => void tones.push(hz) },
-      type: 'sine',
-      connect() {},
-      start() {},
-      stop() {},
-    }),
+    createOscillator: () => {
+      const oscillator = {
+        frequency: { setValueAtTime: (hz: number) => void tones.push(hz) },
+        type: 'sine',
+        connect() {},
+        start() {},
+        stop: vi.fn(),
+        onended: null as (() => void) | null,
+      }
+      oscillators.push(oscillator)
+      return oscillator
+    },
     ...overrides,
   } as unknown as AudioContextLike
-  return { context, tones }
+  return { context, tones, oscillators }
 }
 
 describe('feedback player', () => {
@@ -42,7 +48,7 @@ describe('feedback player', () => {
   })
 
   it('vibrates briefly after unlocking, where the browser can', () => {
-    const vibrate = vi.fn((_pattern: number[]) => true)
+    const vibrate = vi.fn((_pattern: number | number[]) => true)
     const player = createFeedbackPlayer({ audioContext: () => fakeContext().context, vibrate })
     player.play('pause')
     expect(vibrate).not.toHaveBeenCalled()
@@ -103,5 +109,23 @@ describe('feedback player', () => {
     player.dispose()
     expect(context.close).toHaveBeenCalled()
     expect(() => player.play('turn')).not.toThrow()
+  })
+
+  it('stops a cue in progress and its vibration, swallowing errors', () => {
+    const vibrate = vi.fn((_pattern: number | number[]) => true)
+    const { context, oscillators } = fakeContext()
+    const player = createFeedbackPlayer({ audioContext: () => context, vibrate })
+    player.unlock()
+    player.play('pause')
+    expect(oscillators.length).toBeGreaterThan(0)
+    const stopsBefore = oscillators.map(oscillator => oscillator.stop.mock.calls.length)
+    player.stop()
+    oscillators.forEach((oscillator, i) => expect(oscillator.stop.mock.calls.length).toBe(stopsBefore[i]! + 1))
+    expect(vibrate).toHaveBeenLastCalledWith(0)
+    // A source that already ended is forgotten, and a failing stop or vibrate is harmless.
+    oscillators.forEach(oscillator => oscillator.onended?.())
+    const throwing = createFeedbackPlayer({ audioContext: () => fakeContext({ createOscillator: () => { throw new Error('x') } }).context, vibrate: () => { throw new Error('y') } })
+    throwing.unlock()
+    expect(() => throwing.stop()).not.toThrow()
   })
 })

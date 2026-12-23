@@ -48,8 +48,9 @@ export function useRoomFeedback({ cueSeq, takeCues, cueCount, player }: Options)
     const next = !soundRef.current
     soundRef.current = next
     lastToggleAt.current = cueCount()
+    if (!next) feedback.stop()
     saveSoundEnabled(next)
     setSoundOn(next)
-  }, [cueCount])
+  }, [cueCount, feedback])
   return { soundOn, toggleSound: toggle }
 }

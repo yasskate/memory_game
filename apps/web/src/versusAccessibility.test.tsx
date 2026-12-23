@@ -175,4 +175,14 @@ describe('announcement audit: each change is spoken once, by the dialog or by th
     expect(liveTexts(container)).toContain('Zorro volteó la carta 6: Foca')
     expect(liveTexts(container)).not.toMatch(/carta (?!6)\d+:/)
   })
+
+  it('a new offer replacing an expired one in the same batch is announced once, inside the open dialog', async () => {
+    const offered = (version: number, offerId: string) => finishedWith(version, { state: 'offered', offeredBy: 1, offerId }, { rematchExpiresAt: at(30) })
+    const { container, socket } = await mountRoom('es', offered(1, '9c2d4f0e-3c1c-4d52-8d5f-0c8e9b1a2b3e'))
+    act(() => {
+      socket.serverEmit('room:state', finishedWith(2, { state: 'expired' }))
+      socket.serverEmit('room:state', offered(3, '11111111-3c1c-4d52-8d5f-0c8e9b1a2b3e'))
+    })
+    expect(liveTexts(container).match(/Zorro quiere la revancha/g)).toHaveLength(1)
+  })
 })

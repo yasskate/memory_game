@@ -15,7 +15,7 @@ const paused = (version: number, turn: 0 | 1 = 0) => roomView({ version, turn, p
 const offer = (version: number, by: 0 | 1, offerId = OFFER_ID) =>
   roomView({ version, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1, totalMoves: 1 }, rematch: { state: 'offered', offeredBy: by, offerId }, deadlines: { rematchExpiresAt: at(30) } })
 
-const player = () => ({ play: vi.fn(), unlock: vi.fn(), dispose: vi.fn() }) as unknown as FeedbackPlayer & Record<'play' | 'unlock' | 'dispose', Mock>
+const player = () => ({ play: vi.fn(), unlock: vi.fn(), dispose: vi.fn(), stop: vi.fn() }) as unknown as FeedbackPlayer & Record<'play' | 'unlock' | 'dispose' | 'stop', Mock>
 
 /** Mounts a room whose first snapshot was already delivered (and so makes no sound). */
 const mount = async (first: RoomView, feedbackPlayer = player()) => {
@@ -180,6 +180,14 @@ describe('review fixes', () => {
     expect(feedbackPlayer.play.mock.calls).toEqual([['turn']])
   })
 
+  it('muting stops what is sounding, and unmuting does not', async () => {
+    const { feedbackPlayer } = await mount(roomView())
+    fireEvent.click(screen.getByRole('button', { name: 'Sonido' }))
+    expect(feedbackPlayer.stop).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Sonido' }))
+    expect(feedbackPlayer.stop).toHaveBeenCalledTimes(1)
+  })
+
   describe('the mute setting counts when the cue is received', () => {
     const toggle = () => fireEvent.click(screen.getByRole('button', { name: 'Sonido' }))
 
@@ -193,7 +201,7 @@ describe('review fixes', () => {
       expect(feedbackPlayer.play).not.toHaveBeenCalled()
     })
 
-    it('CHANGED ON PURPOSE: a cue received while on does not play once the player mutes in the same batch (mute means silence)', async () => {
+    it('a cue received while on does not play once the player mutes in the same batch', async () => {
       const { socket, feedbackPlayer } = await mount(roomView({ turn: 1 }))
       act(() => {
         socket.serverEmit('room:state', paused(2, 1))

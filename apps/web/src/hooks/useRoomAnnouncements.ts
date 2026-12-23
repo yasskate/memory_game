@@ -43,7 +43,10 @@ export function useRoomAnnouncements({ room, t, cardNames, countdown }: Options)
       if (room.phase === 'resolving' && before.phase !== 'resolving') say(t.noMatch)
     }
     const rematch = room.rematch
-    if (room.phase === 'finished' && rematch.state !== (before?.rematch.state ?? 'none')) {
+    // A new offer is told by its id: one offer can expire and another arrive between two renders.
+    const offerId = (view: RoomView | null) => (view?.rematch.state === 'offered' ? view.rematch.offerId : null)
+    const newOffer = rematch.state === 'offered' && offerId(room) !== offerId(before)
+    if (room.phase === 'finished' && (rematch.state !== (before?.rematch.state ?? 'none') || newOffer)) {
       if (rematch.state === 'offered') say(rematch.offeredBy === room.you ? t.rematchWaiting(rivalName(room)) : t.rematchOffered(nicknameOf(room, rematch.offeredBy)))
       else if (rematch.state === 'accepted') say(t.rematchStarting)
       else if (rematch.state === 'rejected') say(t.rematchRejected)

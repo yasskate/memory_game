@@ -6,7 +6,7 @@ export interface AudioContextLike {
   resume: () => Promise<void>
   close: () => Promise<void>
   createGain: () => { gain: { setValueAtTime: (v: number, t: number) => void; linearRampToValueAtTime: (v: number, t: number) => void; exponentialRampToValueAtTime: (v: number, t: number) => void }; connect: (node: unknown) => void }
-  createOscillator: () => { frequency: { setValueAtTime: (hz: number, t: number) => void }; type: string; connect: (node: unknown) => void; start: (t: number) => void; stop: (t: number) => void }
+  createOscillator: () => { frequency: { setValueAtTime: (hz: number, t: number) => void }; type: string; connect: (node: unknown) => void; start: (t: number) => void; stop: (t: number) => void; onended?: (() => void) | null }
 }
 
 export type Cue = 'pause' | 'offer' | 'turn'
@@ -24,12 +24,14 @@ export interface FeedbackPlayer {
   /** Creates or resumes the audio; call it from a user gesture, as often as gestures happen. Until then nothing sounds or vibrates. */
   unlock: () => void
   play: (cue: Cue) => void
+  /** Silences a cue in progress and its vibration (the player pressed mute). */
+  stop: () => void
   dispose: () => void
 }
 
 export interface FeedbackEnv {
   audioContext: () => AudioContextLike | null
-  vibrate: ((pattern: number[]) => boolean) | null
+  vibrate: ((pattern: number | number[]) => boolean) | null
 }
 
 const browserEnv = (): FeedbackEnv => ({
@@ -44,6 +46,7 @@ const browserEnv = (): FeedbackEnv => ({
 export function createFeedbackPlayer(env: FeedbackEnv = browserEnv()): FeedbackPlayer {
   let context: AudioContextLike | null = null
   let unlocked = false
+  const sounding = new Set<ReturnType<AudioContextLike['createOscillator']>>()
 
   // Only a user gesture builds or resumes the audio (`unlock`); a cue just plays if it is running.
   const ensure = () => {
@@ -77,6 +80,8 @@ export function createFeedbackPlayer(env: FeedbackEnv = browserEnv()): FeedbackP
             oscillator.connect(gain)
             gain.connect(context.destination)
             oscillator.start(start + note.at)
+            sounding.add(oscillator)
+            oscillator.onended = () => sounding.delete(oscillator)
             oscillator.stop(start + note.at + NOTE_SECONDS + 0.02)
           }
         }
@@ -85,6 +90,21 @@ export function createFeedbackPlayer(env: FeedbackEnv = browserEnv()): FeedbackP
       }
       try {
         env.vibrate?.(vibrate)
+      } catch {
+        // Vibration is optional.
+      }
+    },
+    stop() {
+      for (const oscillator of sounding) {
+        try {
+          oscillator.stop(context?.currentTime ?? 0)
+        } catch {
+          // Already stopped.
+        }
+      }
+      sounding.clear()
+      try {
+        env.vibrate?.(0)
       } catch {
         // Vibration is optional.
       }
