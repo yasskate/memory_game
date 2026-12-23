@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createFeedbackPlayer, type FeedbackPlayer } from '../utils/feedback'
 import { loadSoundEnabled, saveSoundEnabled } from '../utils/progressStorage'
-import type { RoomCue } from './useVersusGame'
+import type { ReceivedCue } from './useVersusGame'
 
 interface Options {
   /** Bumps when `takeCues` has new cues; they come from `useVersusGame`, found as each state is received. */
   cueSeq: number
-  takeCues: () => RoomCue[]
+  takeCues: () => ReceivedCue[]
+  /** Cues received so far, to tell which ones a change of the setting came before. */
+  cueCount: () => number
   /** Injectable for tests; the browser's by default. */
   player?: FeedbackPlayer
 }
@@ -17,11 +19,12 @@ interface Options {
  * is created or resumed only in a user gesture, never from a cue; the setting is the player's, persisted through
  * `progressStorage`.
  */
-export function useRoomFeedback({ cueSeq, takeCues, player }: Options) {
+export function useRoomFeedback({ cueSeq, takeCues, cueCount, player }: Options) {
   const [soundOn, setSoundOn] = useState(loadSoundEnabled)
   const feedback = useMemo(() => player ?? createFeedbackPlayer(), [player])
   const soundRef = useRef(soundOn)
-  soundRef.current = soundOn
+  /** The setting from each point of the order of reception, so a cue is played by the setting it was received under. */
+  const changes = useRef([{ from: 0, on: soundOn }])
 
   useEffect(() => {
     // Every gesture may create or resume the audio: a first attempt can fail and a context can be suspended later.
@@ -36,15 +39,18 @@ export function useRoomFeedback({ cueSeq, takeCues, player }: Options) {
   }, [feedback])
 
   useEffect(() => {
-    const cues = takeCues()
-    if (soundRef.current) cues.forEach(cue => feedback.play(cue))
+    for (const { cue, index } of takeCues()) {
+      const governing = [...changes.current].reverse().find(change => change.from <= index)
+      if (governing?.on) feedback.play(cue)
+    }
   }, [cueSeq, feedback, takeCues])
 
   const toggle = useCallback(() => {
-    setSoundOn(on => {
-      saveSoundEnabled(!on)
-      return !on
-    })
-  }, [])
+    const next = !soundRef.current
+    soundRef.current = next
+    changes.current.push({ from: cueCount(), on: next })
+    saveSoundEnabled(next)
+    setSoundOn(next)
+  }, [cueCount])
   return { soundOn, toggleSound: toggle }
 }

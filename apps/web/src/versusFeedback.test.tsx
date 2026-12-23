@@ -168,4 +168,49 @@ describe('review fixes', () => {
     })
     expect(second.feedbackPlayer.play.mock.calls).toEqual([['offer']])
   })
+
+  it('drops a cue of the old match when the successor starts in the same batch', async () => {
+    const done = { phase: 'finished' as const, result: { kind: 'draw' as const }, summary: { durationMs: 1, totalMoves: 1 } }
+    const { socket, feedbackPlayer } = await mount(roomView({ ...done, version: 1 }))
+    act(() => {
+      socket.serverEmit('room:state', offer(2, 1))
+      socket.serverEmit('room:state', roomView({ ...done, version: 3, rematch: { state: 'accepted', next: { matchId: NEXT_ID, code: 'zzzzzzzzzz' } } }))
+      socket.serverEmit('room:state', roomView({ matchId: NEXT_ID, code: 'zzzzzzzzzz', version: 1, turn: 0 }))
+    })
+    expect(feedbackPlayer.play.mock.calls).toEqual([['turn']])
+  })
+
+  describe('the mute setting counts when the cue is received', () => {
+    const toggle = () => fireEvent.click(screen.getByRole('button', { name: 'Sonido' }))
+
+    it('a cue received while muted does not play after unmuting in the same batch', async () => {
+      const { socket, feedbackPlayer } = await mount(roomView({ turn: 1 }))
+      act(() => {
+        toggle()
+        socket.serverEmit('room:state', paused(2, 1))
+        toggle()
+      })
+      expect(feedbackPlayer.play).not.toHaveBeenCalled()
+    })
+
+    it('a cue received while on still plays when the player mutes in the same batch', async () => {
+      const { socket, feedbackPlayer } = await mount(roomView({ turn: 1 }))
+      act(() => {
+        socket.serverEmit('room:state', paused(2, 1))
+        toggle()
+      })
+      expect(feedbackPlayer.play.mock.calls).toEqual([['pause']])
+    })
+
+    it('unmuting and muting again before a cue arrives plays nothing', async () => {
+      window.localStorage.setItem(SOUND_STORAGE_KEY, 'off')
+      const { socket, feedbackPlayer } = await mount(roomView({ turn: 1 }))
+      act(() => {
+        toggle()
+        toggle()
+        socket.serverEmit('room:state', paused(2, 1))
+      })
+      expect(feedbackPlayer.play).not.toHaveBeenCalled()
+    })
+  })
 })
