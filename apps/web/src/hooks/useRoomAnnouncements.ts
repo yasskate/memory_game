@@ -1,7 +1,7 @@
 import type { RoomView } from '@memory-game/game'
 import { useEffect, useRef, useState } from 'react'
 import type { VersusStrings } from '../i18n/translations'
-import { isActivePhase, type CountdownKind, MILESTONES, nicknameOf, resultHeadline } from '../components/versus/roomLogic'
+import { type CountdownKind, MILESTONES, nicknameOf, resultHeadline } from '../components/versus/roomLogic'
 
 interface Options {
   room: RoomView | null
@@ -9,26 +9,20 @@ interface Options {
   cardNames: Record<number, string>
   /** The countdown on screen, if any: only its 60, 30, 10 and 0 second marks are spoken. */
   countdown: { key: string; kind: CountdownKind; seconds: number } | null
-  reconnecting: boolean
 }
 
 /**
- * The text for the one polite live region of the room: turn changes, flips, pairs, pauses, results and
- * countdown milestones. Everything comes from the public view, so it never says what a hidden card shows.
+ * The text for the one polite live region of the room: turn changes, flips, pairs, results and countdown
+ * milestones. Pauses, closures and the reconnection are not here: their dialog or veil says them. Everything comes from the public view, so it never says what a hidden card shows.
  * Both effects of one commit are merged so a pause and its first countdown mark are not one overwriting the other.
  */
-export function useRoomAnnouncements({ room, t, cardNames, countdown, reconnecting }: Options) {
-  const [message, setMessage] = useState('')
+export function useRoomAnnouncements({ room, t, cardNames, countdown }: Options) {
+  // `seq` tells a new announcement from the same text kept in state.
+  const [message, setMessage] = useState({ text: '', seq: 0 })
   const pending = useRef<string[]>([])
   const previous = useRef<RoomView | null>(null)
   const counted = useRef<{ key: string; seconds: number } | null>(null)
   const kind = useRef<CountdownKind | null>(null)
-  const wasReconnecting = useRef(false)
-
-  useEffect(() => {
-    if (reconnecting && !wasReconnecting.current) pending.current.push(t.reconnecting)
-    wasReconnecting.current = reconnecting
-  }, [reconnecting, t])
 
   useEffect(() => {
     if (!room) return
@@ -48,11 +42,6 @@ export function useRoomAnnouncements({ room, t, cardNames, countdown, reconnecti
       })
       if (room.phase === 'resolving' && before.phase !== 'resolving') say(t.noMatch)
     }
-    if (room.phase === 'paused' && before?.phase !== 'paused') {
-      const absent = room.deadlines.absentSeat ?? room.players.find(player => !player.connected)?.seat ?? room.turn
-      say(t.paused(nicknameOf(room, absent)))
-    }
-    if (before?.phase === 'paused' && isActivePhase(room) && room.phase !== 'paused') say(t.resumed)
     if (room.phase === 'finished' && before?.phase !== 'finished') say(resultHeadline(room, t))
     const rematch = room.rematch
     if (room.phase === 'finished' && rematch.state !== (before?.rematch.state ?? 'none')) {
@@ -63,8 +52,6 @@ export function useRoomAnnouncements({ room, t, cardNames, countdown, reconnecti
       else if (rematch.state === 'cancelled') say(t.rematchCancelled)
       else if (rematch.state === 'unavailable') say(t.rematchUnavailable)
     }
-    if (room.phase === 'cancelled' && before?.phase !== 'cancelled') say(t.cancelled[room.cancelReason ?? 'server-update'])
-    if (room.phase === 'expired' && before?.phase !== 'expired') say(t.expiredRoom)
     if (room.phase === 'playing' && (!before || before.phase === 'waiting' || before.turn !== room.turn)) {
       say(room.turn === room.you ? t.yourTurn : t.turnOf(who))
     }
@@ -89,7 +76,8 @@ export function useRoomAnnouncements({ room, t, cardNames, countdown, reconnecti
 
   useEffect(() => {
     if (pending.current.length === 0) return
-    setMessage(pending.current.join(' '))
+    const text = pending.current.join(' ')
+    setMessage(current => ({ text, seq: current.seq + 1 }))
     pending.current = []
   })
 

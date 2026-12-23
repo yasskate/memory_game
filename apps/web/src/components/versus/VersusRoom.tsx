@@ -4,12 +4,17 @@ import { useScreenFocus } from '../../hooks/useScreenFocus'
 import { useServerNow } from '../../hooks/useServerNow'
 import { useVersusGame } from '../../hooks/useVersusGame'
 import type { TranslationStrings } from '../../i18n/translations'
+import { BoardArea, Toast } from '../../styles/roomDialogs'
 import { RoomLayout } from '../../styles/versus'
 import { describeFailure, fromVersusFailure, toFailure, type Failure } from '../../versus/failureMessage'
 import type { VersusSocket } from '../../versus/socketClient'
+import LeaveMatchDialog from './LeaveMatchDialog'
+import PauseDialog from './PauseDialog'
 import ResultPanel from './ResultPanel'
+import RoomClosureDialog from './RoomClosureDialog'
 import { isActivePhase, nicknameOf, pickCountdown, secondsUntil } from './roomLogic'
 import Scoreboard from './Scoreboard'
+import { useRoomPresentation } from './useRoomPresentation'
 import VersusBoard from './VersusBoard'
 
 interface VersusRoomProps {
@@ -47,6 +52,8 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   const [keptWaitingFor, setKeptWaitingFor] = useState<number | null>(null)
   const [releasing, setReleasing] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  /** `matchId` the header leave confirmation was asked for. */
+  const [confirmingLeaveFor, setConfirmingLeaveFor] = useState<string | null>(null)
   const { join, leave, flip, requestRematch, respondRematch, room, connection } = versus
   const headingRef = useScreenFocus()
   const resultRef = useScreenFocus<HTMLHeadingElement>(room?.phase === 'finished')
@@ -75,13 +82,13 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   const countdown = room ? pickCountdown(room, nowMs) : null
   const seconds = countdown ? secondsUntil(countdown.endsAt, nowMs) : null
   const reconnecting = room !== null && connection === 'disconnected' && versus.error?.kind !== 'replaced'
-  const message = useRoomAnnouncements({
+  const announcement = useRoomAnnouncements({
     room,
     t,
     cardNames: strings.cardNames,
     countdown: countdown && seconds !== null ? { key: `${countdown.kind}:${countdown.endsAt}`, kind: countdown.kind, seconds } : null,
-    reconnecting,
   })
+  const { activeDialog, returned } = useRoomPresentation(room, boardRef)
 
   // After a reconnection the board gets the focus back, so keyboard play continues where it was.
   useEffect(() => {
@@ -113,6 +120,30 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
     ambiguousRelease.current = false
     leave()
     onLeave()
+  }
+
+  const leaveConfirmOpen = room !== null && activeDialog === null && confirmingLeaveFor === room.matchId && isActivePhase(room)
+  // The header confirmation belongs to the match it was asked for, and to the moment: a pause or closure
+  // replaces it and the end of the match drops it, so it never comes back later.
+  const confirmationStale = confirmingLeaveFor !== null && (activeDialog !== null || !(room !== null && isActivePhase(room)) || room.matchId !== confirmingLeaveFor)
+  useEffect(() => {
+    if (confirmationStale) setConfirmingLeaveFor(null)
+  }, [confirmationStale])
+
+  // Each announcement is spoken by the region that was active when it was made, and only there: the same
+  // text is never handed to a dialog that opens later or back to the room when the dialog closes.
+  const target = activeDialog ?? (leaveConfirmOpen ? 'leave' : 'room')
+  const made = useRef({ seq: announcement.seq, target, retired: false })
+  if (made.current.seq !== announcement.seq) made.current = { seq: announcement.seq, target, retired: false }
+  // Once the active region changes, what was said before is history.
+  else if (made.current.target !== target) made.current.retired = true
+  const message = made.current.target === target && !made.current.retired ? announcement.text : ''
+  const roomMessage = target === 'room' ? message : ''
+
+  // Leaving an active match forfeits it, so the header asks first; elsewhere it leaves at once.
+  const requestLeave = () => {
+    if (room && isActivePhase(room)) setConfirmingLeaveFor(room.matchId)
+    else leaveRoom()
   }
 
   const createOwn = async () => {
@@ -173,12 +204,9 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
       : rival && !rival.connected ? inline(t.rivalLeft)
       : inline(strings.challenge.roomWaiting)
     if (room.startBlockedReason) alert = t.catalogInsufficient
-  } else if (room.phase === 'paused') {
-    status = inline(t.pausedBanner(nicknameOf(room, room.deadlines.absentSeat ?? room.players.find(p => !p.connected)?.seat ?? room.turn)), true)
   } else if (countdown?.kind === 'inactivity') {
     status = inline(room.turn === room.you ? t.inactivityYou : t.inactivityOther(nicknameOf(room, room.turn)), true)
-  } else if (room.phase === 'cancelled') alert = t.cancelled[room.cancelReason ?? 'server-update']
-  else if (room.phase === 'expired') alert = t.expiredRoom
+  }
 
   // A finished room rebuilt by the server (after the retention, or on another process) has no board: only its result.
   const showBoard = room !== null && (isActivePhase(room) || (room.phase === 'finished' && room.board.length > 0))
@@ -200,7 +228,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
             {alert}
           </p>
         )}
-        {reconnecting && (
+        {reconnecting && !showBoard && (
           <p role='status' className='banner'>
             {t.reconnecting}
           </p>
@@ -234,7 +262,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
               {strings.challenge.errors.retry}
             </button>
           )}
-          <button type='button' className='secondary' onClick={leaveRoom}>
+          <button type='button' className='secondary' onClick={requestLeave}>
             {strings.challenge.leaveRoom}
           </button>
         </div>
@@ -253,19 +281,53 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
         />
       )}
       {showBoard && (
-        <VersusBoard
-          room={room}
-          difficulty={room.difficulty}
-          t={t}
-          cardNames={strings.cardNames}
-          canFlip={canFlip}
-          boardRef={boardRef}
-          onFlip={index => void flip(index)}
-        />
+        <BoardArea>
+          <VersusBoard
+            room={room}
+            difficulty={room.difficulty}
+            t={t}
+            cardNames={strings.cardNames}
+            canFlip={canFlip}
+            boardRef={boardRef}
+            onFlip={index => void flip(index)}
+          />
+          {reconnecting && (
+            <div className='veil' role='status'>
+              <span>{t.reconnecting}</span>
+              <span className='dots' aria-hidden='true'>
+                <span />
+                <span />
+                <span />
+              </span>
+            </div>
+          )}
+        </BoardArea>
       )}
       {(room === null || room.phase === 'waiting') && waitingExtras}
+      {room && activeDialog === 'pause' && (
+        <PauseDialog
+          t={t}
+          absent={nicknameOf(room, room.deadlines.absentSeat ?? room.players.find(p => !p.connected)?.seat ?? room.turn)}
+          seconds={seconds ?? 0}
+          onLeave={leaveRoom}
+          liveMessage={message}
+        />
+      )}
+      {room && activeDialog === 'closure' && (
+        <RoomClosureDialog
+          t={t}
+          title={room.phase === 'expired' ? t.closureExpiredTitle : t.closureCancelledTitle}
+          reason={room.phase === 'expired' ? t.expiredRoom : t.cancelled[room.cancelReason ?? 'server-update']}
+          onHome={leaveRoom}
+          liveMessage={message}
+        />
+      )}
+      {room && leaveConfirmOpen && (
+        <LeaveMatchDialog t={t} onKeepPlaying={() => setConfirmingLeaveFor(null)} onLeave={leaveRoom} liveMessage={message} />
+      )}
+      {returned !== null && <Toast role='status'>{t.backOnline(returned)}</Toast>}
       <div className='sr-only' aria-live='polite'>
-        {message}
+        {roomMessage}
       </div>
     </RoomLayout>
   )

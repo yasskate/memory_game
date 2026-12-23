@@ -11,11 +11,16 @@ interface GameDialogProps {
   onCancel: () => boolean
   /** Called when the player closes the dialog (Escape or a native close), never when `open` turns false. */
   onClose: () => void
+  /**
+   * Text for a polite live region inside the dialog. While a modal is open the rest of the page is inert, so
+   * whatever the room would announce goes here instead.
+   */
+  liveMessage?: string
   children: ReactNode
 }
 
 /** Native modal dialog: traps focus, restores it when closed and lets the consumer decide whether Escape closes. */
-const GameDialog = ({ open, titleId, descriptionId, initialFocusRef, onCancel, onClose, children }: GameDialogProps) => {
+const GameDialog = ({ open, titleId, descriptionId, initialFocusRef, onCancel, onClose, liveMessage, children }: GameDialogProps) => {
   const dialogRef = useRef<HTMLDialogElement>(null)
   // Programmatic closes whose `close` event has not been delivered yet (browsers queue it as a task).
   const pendingCloses = useRef(0)
@@ -69,6 +74,11 @@ const GameDialog = ({ open, titleId, descriptionId, initialFocusRef, onCancel, o
       onClose={handleClose}
     >
       {children}
+      {liveMessage !== undefined && (
+        <div className='dialog-live' aria-live='polite'>
+          {liveMessage}
+        </div>
+      )}
     </GameDialogContainer>
   )
 }

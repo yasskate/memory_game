@@ -9,7 +9,7 @@ const at = (seconds: number) => new Date(Date.parse(SERVER_NOW) + seconds * 1000
 afterEach(() => vi.useRealTimers())
 
 describe('announcements', () => {
-  it('announces turn changes, flips, pairs and pauses in one polite live region', async () => {
+  it('announces turn changes, flips and pairs in one polite live region, and leaves the pause to its dialog', async () => {
     const { container, push } = await mountRoom('es', roomView())
     const live = liveRegion(container)
     expect(container.querySelectorAll('[aria-live]')).toHaveLength(1)
@@ -25,7 +25,8 @@ describe('announcements', () => {
       { seat: 0, nickname: 'Ana', isGuest: true, moves: 0, pairs: 0, connected: true },
       { seat: 1, nickname: 'Zorro', isGuest: true, moves: 0, pairs: 0, connected: false },
     ] }))
-    expect(live).toHaveTextContent('Zorro se desconectó')
+    expect(live).not.toHaveTextContent('se desconectó') // the pause dialog says it
+    expect(screen.getByRole('dialog', { name: 'Partida en pausa' })).toBeInTheDocument()
   })
 
   it('announces a found pair and the result, in English too', async () => {

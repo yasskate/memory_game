@@ -82,9 +82,22 @@ export interface VersusStrings {
   flipped: (who: string, position: number, name: string) => string
   pairFound: (who: string) => string
   noMatch: string
-  paused: (nickname: string) => string
+  /** Description of the pause dialog. */
   pausedBanner: (nickname: string) => string
-  resumed: string
+  pausedTitle: string
+  /** The only action of the pause dialog: leaving gives the win to the rival, so it asks first. */
+  leaveMatch: string
+  leaveMatchTitle: string
+  leaveMatchWarning: string
+  leaveMatchConfirm: string
+  /** Cancels the leave confirmation while the match is paused / playing. */
+  keepWaitingMatch: string
+  keepPlaying: string
+  /** Brief notice when the rival returns during a pause. */
+  backOnline: (nickname: string) => string
+  closureCancelledTitle: string
+  closureExpiredTitle: string
+  backHome: string
   reconnecting: string
   /** Spoken only at the 60, 30, 10 and 0 second marks. */
   secondsLeft: (seconds: number) => string
@@ -283,9 +296,18 @@ export const translations: Record<Language, TranslationStrings> = {
       flipped: (who, n, name) => `${who} volteó la carta ${n}: ${name}.`,
       pairFound: who => `Pareja de ${who}.`,
       noMatch: 'No coinciden.',
-      paused: nickname => `${nickname} se desconectó. La partida está en pausa.`,
       pausedBanner: nickname => `${nickname} se desconectó. Si no vuelve a tiempo, perderá por abandono.`,
-      resumed: 'La partida continúa.',
+      pausedTitle: 'Partida en pausa',
+      leaveMatch: 'Abandonar la partida',
+      leaveMatchTitle: '¿Abandonar la partida?',
+      leaveMatchWarning: 'Si sales, pierdes la partida.',
+      leaveMatchConfirm: 'Abandonar',
+      keepWaitingMatch: 'Seguir esperando',
+      keepPlaying: 'Seguir jugando',
+      backOnline: nickname => `¡${nickname} volvió!`,
+      closureCancelledTitle: 'Partida cancelada',
+      closureExpiredTitle: 'Reto vencido',
+      backHome: 'Volver al inicio',
       reconnecting: 'Reconectando…',
       secondsLeft: s => (s === 0 ? 'Se acabó el plazo.' : `Quedan ${s} segundos.`),
       seconds: s => `${s} s`,
@@ -472,9 +494,18 @@ export const translations: Record<Language, TranslationStrings> = {
       flipped: (who, n, name) => `${who} flipped card ${n}: ${name}.`,
       pairFound: who => `Pair found by ${who}.`,
       noMatch: "They don't match.",
-      paused: nickname => `${nickname} disconnected. The match is paused.`,
       pausedBanner: nickname => `${nickname} disconnected. If they don't return in time, they forfeit.`,
-      resumed: 'The match continues.',
+      pausedTitle: 'Match paused',
+      leaveMatch: 'Leave the match',
+      leaveMatchTitle: 'Leave the match?',
+      leaveMatchWarning: 'If you leave, you lose the match.',
+      leaveMatchConfirm: 'Leave',
+      keepWaitingMatch: 'Keep waiting',
+      keepPlaying: 'Keep playing',
+      backOnline: nickname => `${nickname} is back!`,
+      closureCancelledTitle: 'Match cancelled',
+      closureExpiredTitle: 'Challenge expired',
+      backHome: 'Back to home',
       reconnecting: 'Reconnecting…',
       secondsLeft: s => (s === 0 ? "Time's up." : `${s} seconds left.`),
       seconds: s => `${s} s`,
