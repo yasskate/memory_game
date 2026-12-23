@@ -89,7 +89,33 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** A medium board where only cards 0 and 1 (pair 4) are still face down; every other pair is already found. */
+const nearlyDone = (overrides: Record<number, RoomView['board'][number]> = {}) =>
+  Array.from({ length: 24 }, (_, index): RoomView['board'][number] => overrides[index] ?? (index < 2 ? { state: 'down' } : { state: 'matched', pairId: 5 + Math.floor((index - 2) / 2), by: 0 }))
+const lastPairFound = nearlyDone({ 0: { state: 'matched', pairId: 4, by: 0 }, 1: { state: 'matched', pairId: 4, by: 0 } })
+
 describe('the main flow', () => {
+  it('plays the last pair through the UI and keeps the final board in view during the delay', async () => {
+    const { container, push, socket } = await mount(roomView({ turn: 0, board: nearlyDone() }))
+    const cards = () => container.querySelectorAll<HTMLElement>('[data-state]')
+    fireEvent.click(cards()[0]!)
+    act(() => socket.emitsOf('card:flip')[0]!.ack!({ ok: true }))
+    push(roomView({ version: 2, turn: 0, board: nearlyDone({ 0: { state: 'up', pairId: 4 } }) }))
+    fireEvent.click(cards()[1]!)
+    expect(socket.emitsOf('card:flip').map(entry => (entry.payload as { cardIndex: number }).cardIndex)).toEqual([0, 1])
+    act(() => socket.emitsOf('card:flip')[1]!.ack!({ ok: true }))
+
+    push(roomView({ version: 3, phase: 'finished', ...done, board: lastPairFound }))
+    // The result waits, and meanwhile both cards of the last pair are seen found, with their faces.
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(container.querySelectorAll('[data-state="matched"]')).toHaveLength(24)
+    for (const card of [...cards()].slice(0, 2)) {
+      expect(card.querySelector('.card-face--front img')).not.toBeNull()
+    }
+    act(() => vi.advanceTimersByTime(800))
+    expect(screen.getByRole('dialog', { name: '¡Ganaste!' })).toBeInTheDocument()
+  })
+
   it('last pair, delay, result, bar, reopening offer, accept, successor, intro and first turn', async () => {
     const { container, push, socket } = await mount(roomView({ turn: 0 }))
     push(finished(2))
@@ -139,6 +165,18 @@ describe('disconnects and cancellations during each transition', () => {
     expect(screen.getByRole('dialog', { name: 'Partida cancelada' })).toBeInTheDocument()
   })
 
+  it('the pending result never opens for a match that was replaced during the delay, and its timer is gone', async () => {
+    const { push } = await mount(roomView())
+    const before = appTimers()
+    push(finished(2))
+    expect(appTimers()).toBe(before + 1)
+    // A different match arrives before the 800 ms (no closure involved): the old delay must not outlive it.
+    push(roomView({ matchId: NEXT_ID, version: 1 }))
+    expect(appTimers()).toBe(before)
+    act(() => vi.advanceTimersByTime(2000))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   it('an open result survives a disconnection and a reconnection snapshot; a cancellation replaces it', async () => {
     const { socket, push } = await mount(finished(1))
     expect(screen.getByRole('dialog', { name: '¡Ganaste!' })).toBeInTheDocument()
@@ -168,6 +206,43 @@ describe('disconnects and cancellations during each transition', () => {
     push(roomView({ version: 2, phase: 'cancelled', cancelReason: 'server-update' }))
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
     expect(screen.getByRole('dialog', { name: 'Partida cancelada' })).toBeInTheDocument()
+  })
+
+  it('a disconnection while "accept" awaits its ack settles it, starts no second successor and recovers on reconnect', async () => {
+    const { socket, push } = await mount(incomingOffer(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Aceptar revancha' }))
+    expect(socket.emitsOf('rematch:respond')).toHaveLength(1)
+    act(() => socket.drop())
+    await act(async () => {})
+    expect(screen.getByRole('button', { name: 'Aceptar revancha' })).toBeEnabled()
+    await reconnect(socket)
+    push(incomingOffer(2))
+    fireEvent.click(screen.getByRole('button', { name: 'Aceptar revancha' }))
+    expect(socket.emitsOf('rematch:respond')).toHaveLength(2)
+    push(accepted(3))
+    push(accepted(4))
+    expect(socket.emitsOf('room:join').filter(entry => (entry.payload as { code: string }).code === SUCCESSOR.code)).toHaveLength(1)
+  })
+
+  it('with the result closed (bar), a disconnection keeps the bar and a later incoming offer reopens the dialog', async () => {
+    const { socket, push } = await mount(finished(1))
+    escape()
+    act(() => socket.drop())
+    expect(screen.getByRole('group', { name: 'Resultado' })).toBeInTheDocument()
+    await reconnect(socket)
+    push(incomingOffer(2))
+    expect(screen.getByRole('dialog')).toHaveTextContent('Zorro quiere la revancha.')
+  })
+
+  it('with the result closed (bar), a disconnection and then a cancellation replace the bar by the closure', async () => {
+    const { socket, push } = await mount(finished(1))
+    escape()
+    act(() => socket.drop())
+    await reconnect(socket)
+    push(roomView({ version: 2, phase: 'cancelled', cancelReason: 'both-absent' }))
+    expect(screen.getByRole('dialog', { name: 'Partida cancelada' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Resultado' })).not.toBeInTheDocument()
+    expect(socket.emitsOf('room:leave')).toHaveLength(0)
   })
 
   it('between "accepted" and the successor: a reconnection still reaches the successor and shows its intro', async () => {
