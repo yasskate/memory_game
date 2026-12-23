@@ -275,4 +275,15 @@ describe('review fixes', () => {
       expect(askAgain()).toBeEnabled()
     })
   })
+
+  it('does not forfeit a successor whose state was received but not rendered yet when the stale result creates a new challenge', async () => {
+    const onCreateChallenge = vi.fn()
+    const { socket } = await mountRoom('es', finished({}, false), undefined, { onCreateChallenge })
+    const button = screen.getByRole('button', { name: 'Crear reto nuevo' })
+    // The successor arrives, but React has not rendered it when the click lands on the old result.
+    socket.serverEmit('room:state', roomView({ matchId: NEXT_ID, version: 1 }))
+    fireEvent.click(button)
+    expect(onCreateChallenge).toHaveBeenCalledTimes(1)
+    expect(socket.emitsOf('room:leave')).toHaveLength(0)
+  })
 })

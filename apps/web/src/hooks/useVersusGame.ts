@@ -522,8 +522,12 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   const flip = (cardIndex: number) =>
     withRoom(matchId => send('card:flip', { matchId, cardIndex }, flipAckSchema, FLIP_ACK_TIMEOUT_MS, cardIndex))
   /** Leaving ends the wish: late states of the room are ignored and recovery stops until the next `join`. */
-  const leave = () => {
+  const leave = (options?: { onlyIf?: string }) => {
     const current = roomRef.current
+    // The caller means a finished match; if another one arrived meanwhile, leaving would forfeit it.
+    if (options?.onlyIf !== undefined && (current?.matchId !== options.onlyIf || current.phase !== 'finished')) {
+      return Promise.resolve<LocalFailure>({ ok: false, error: 'no-room' })
+    }
     want(null)
     roomRef.current = null
     successorRef.current = null

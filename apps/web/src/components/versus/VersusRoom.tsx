@@ -161,9 +161,9 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   // A new challenge from the result: the finished match is left first, then the create screen opens.
   const createNewChallenge = () => {
     if (!room || !onCreateChallenge) return
-    const { difficulty } = room
+    const { difficulty, matchId } = room
     releaseToken.current += 1
-    leave()
+    leave({ onlyIf: matchId })
     onCreateChallenge(difficulty)
   }
 
