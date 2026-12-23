@@ -254,3 +254,42 @@ describe('the return notice', () => {
     expect(screen.queryByText('¡Zorro volvió!')).not.toBeInTheDocument()
   })
 })
+
+describe('announcements are spoken once, where they happened', () => {
+  const regions = (container: HTMLElement) => ({
+    room: [...container.querySelectorAll('[aria-live="polite"]')].find(region => !region.closest('dialog')),
+    dialog: container.querySelector('dialog [aria-live="polite"]'),
+  })
+
+  it('does not re-speak a pause milestone in the room region when the pause ends', async () => {
+    fakeClock()
+    const { container, push } = await mountRoom('es', roomView())
+    push(paused())
+    expect(regions(container).dialog).toHaveTextContent('Quedan 60 segundos.')
+    push(roomView({ version: 3 }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(regions(container).room!.textContent).toBe('')
+  })
+
+  it('does not hand an earlier message to a dialog that opens with no new event', async () => {
+    const user = userEvent.setup()
+    const { container } = await mountRoom('es', roomView())
+    expect(regions(container).room).toHaveTextContent('Tu turno')
+    await user.click(screen.getByRole('button', { name: 'Salir de la sala' }))
+    expect(regions(container).dialog!.textContent).toBe('')
+    expect(regions(container).room!.textContent).toBe('')
+    await user.click(screen.getByRole('button', { name: 'Seguir jugando' }))
+    expect(regions(container).room!.textContent).toBe('')
+  })
+})
+
+describe('the leave confirmation belongs to one match', () => {
+  it('is dropped by a direct change to another active match', async () => {
+    const user = userEvent.setup()
+    const { push } = await mountRoom('es', roomView())
+    await user.click(screen.getByRole('button', { name: 'Salir de la sala' }))
+    expect(screen.getByRole('dialog', { name: '¿Abandonar la partida?' })).toBeInTheDocument()
+    push(roomView({ matchId: NEXT_ID, version: 1 }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})

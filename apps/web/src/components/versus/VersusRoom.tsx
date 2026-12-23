@@ -52,7 +52,8 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   const [keptWaitingFor, setKeptWaitingFor] = useState<number | null>(null)
   const [releasing, setReleasing] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  const [confirmingLeave, setConfirmingLeave] = useState(false)
+  /** `matchId` the header leave confirmation was asked for. */
+  const [confirmingLeaveFor, setConfirmingLeaveFor] = useState<string | null>(null)
   const { join, leave, flip, requestRematch, respondRematch, room, connection } = versus
   const headingRef = useScreenFocus()
   const resultRef = useScreenFocus<HTMLHeadingElement>(room?.phase === 'finished')
@@ -81,7 +82,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   const countdown = room ? pickCountdown(room, nowMs) : null
   const seconds = countdown ? secondsUntil(countdown.endsAt, nowMs) : null
   const reconnecting = room !== null && connection === 'disconnected' && versus.error?.kind !== 'replaced'
-  const message = useRoomAnnouncements({
+  const announcement = useRoomAnnouncements({
     room,
     t,
     cardNames: strings.cardNames,
@@ -121,19 +122,27 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
     onLeave()
   }
 
-  const leaveConfirmOpen = room !== null && activeDialog === null && confirmingLeave && isActivePhase(room)
-  const dialogOpen = activeDialog !== null || leaveConfirmOpen
-  // The header confirmation belongs to the moment it was asked in: a pause or closure replaces it, and the
-  // end of the match or a new match drops it.
-  const confirmationStale = activeDialog !== null || !(room !== null && isActivePhase(room))
-  const matchId = room?.matchId
+  const leaveConfirmOpen = room !== null && activeDialog === null && confirmingLeaveFor === room.matchId && isActivePhase(room)
+  // The header confirmation belongs to the match it was asked for, and to the moment: a pause or closure
+  // replaces it and the end of the match drops it, so it never comes back later.
+  const confirmationStale = confirmingLeaveFor !== null && (activeDialog !== null || !(room !== null && isActivePhase(room)) || room.matchId !== confirmingLeaveFor)
   useEffect(() => {
-    if (confirmationStale) setConfirmingLeave(false)
-  }, [confirmationStale, matchId])
+    if (confirmationStale) setConfirmingLeaveFor(null)
+  }, [confirmationStale])
+
+  // Each announcement is spoken by the region that was active when it was made, and only there: the same
+  // text is never handed to a dialog that opens later or back to the room when the dialog closes.
+  const target = activeDialog ?? (leaveConfirmOpen ? 'leave' : 'room')
+  const made = useRef({ seq: announcement.seq, target, retired: false })
+  if (made.current.seq !== announcement.seq) made.current = { seq: announcement.seq, target, retired: false }
+  // Once the active region changes, what was said before is history.
+  else if (made.current.target !== target) made.current.retired = true
+  const message = made.current.target === target && !made.current.retired ? announcement.text : ''
+  const roomMessage = target === 'room' ? message : ''
 
   // Leaving an active match forfeits it, so the header asks first; elsewhere it leaves at once.
   const requestLeave = () => {
-    if (room && isActivePhase(room)) setConfirmingLeave(true)
+    if (room && isActivePhase(room)) setConfirmingLeaveFor(room.matchId)
     else leaveRoom()
   }
 
@@ -314,11 +323,11 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
         />
       )}
       {room && leaveConfirmOpen && (
-        <LeaveMatchDialog t={t} onKeepPlaying={() => setConfirmingLeave(false)} onLeave={leaveRoom} liveMessage={message} />
+        <LeaveMatchDialog t={t} onKeepPlaying={() => setConfirmingLeaveFor(null)} onLeave={leaveRoom} liveMessage={message} />
       )}
       {returned !== null && <Toast role='status'>{t.backOnline(returned)}</Toast>}
       <div className='sr-only' aria-live='polite'>
-        {dialogOpen ? '' : message}
+        {roomMessage}
       </div>
     </RoomLayout>
   )

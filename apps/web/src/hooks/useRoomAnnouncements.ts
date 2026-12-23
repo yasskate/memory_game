@@ -17,7 +17,8 @@ interface Options {
  * Both effects of one commit are merged so a pause and its first countdown mark are not one overwriting the other.
  */
 export function useRoomAnnouncements({ room, t, cardNames, countdown }: Options) {
-  const [message, setMessage] = useState('')
+  // `seq` tells a new announcement from the same text kept in state.
+  const [message, setMessage] = useState({ text: '', seq: 0 })
   const pending = useRef<string[]>([])
   const previous = useRef<RoomView | null>(null)
   const counted = useRef<{ key: string; seconds: number } | null>(null)
@@ -75,7 +76,8 @@ export function useRoomAnnouncements({ room, t, cardNames, countdown }: Options)
 
   useEffect(() => {
     if (pending.current.length === 0) return
-    setMessage(pending.current.join(' '))
+    const text = pending.current.join(' ')
+    setMessage(current => ({ text, seq: current.seq + 1 }))
     pending.current = []
   })
 
