@@ -1,0 +1,138 @@
+import type { RoomView } from '@memory-game/game'
+import { act, fireEvent, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mountRoom, NEXT_ID, OFFER_ID, roomView, SERVER_NOW } from './test/versusRoom'
+
+const at = (seconds: number) => new Date(Date.parse(SERVER_NOW) + seconds * 1000).toISOString()
+const fakeClock = () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+  vi.setSystemTime(Date.parse(SERVER_NOW))
+}
+const players = (rivalConnected: boolean): RoomView['players'] => [
+  { seat: 0, nickname: 'Ana', isGuest: true, moves: 11, pairs: 8, connected: true },
+  { seat: 1, nickname: 'Zorro', isGuest: true, moves: 10, pairs: 5, connected: rivalConnected },
+]
+const finished = (overrides: Partial<RoomView> = {}, rivalConnected = true) =>
+  roomView({
+    phase: 'finished', players: players(rivalConnected), result: { kind: 'win', winner: 0, reason: 'completed' },
+    summary: { durationMs: 65_000, totalMoves: 21 }, ...overrides,
+  })
+const offer = (by: 0 | 1, version: number) =>
+  finished({ version, rematch: { state: 'offered', offeredBy: by, offerId: OFFER_ID }, deadlines: { rematchExpiresAt: at(30) } })
+const escape = () => {
+  const dialog = screen.getByRole('dialog') as HTMLDialogElement
+  act(() => {
+    const cancel = new Event('cancel', { cancelable: true })
+    dialog.dispatchEvent(cancel)
+    if (!cancel.defaultPrevented) dialog.close()
+  })
+}
+const barOf = () => screen.getByRole('group', { name: 'Resultado' })
+
+afterEach(() => vi.useRealTimers())
+
+describe('presence after the finish', () => {
+  it('says the rival left and offers a new challenge instead of a rematch, in the dialog and in the bar', async () => {
+    const onCreateChallenge = vi.fn()
+    await mountRoom('es', finished({}, false), undefined, { onCreateChallenge })
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent('Zorro salió de la sala')
+    expect(within(dialog).queryByRole('button', { name: /revancha/i })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Crear reto nuevo' })).toHaveFocus()
+    expect(within(dialog).getByRole('button', { name: 'Ver tablero' })).toBeInTheDocument()
+    escape()
+    expect(barOf()).toHaveTextContent('Zorro salió de la sala')
+    expect(within(barOf()).getByRole('button', { name: 'Crear reto nuevo' })).toBeInTheDocument()
+    expect(within(barOf()).queryByRole('button', { name: 'Pedir revancha' })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['unavailable', true],
+    ['cancelled', true],
+    ['none', false],
+  ] as const)('makes a new challenge the main action for rematch %s (rival present: %s)', async (state, present) => {
+    await mountRoom('es', finished({ rematch: { state } }, present), undefined, { onCreateChallenge: vi.fn() })
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByRole('button', { name: 'Crear reto nuevo' })).toHaveFocus()
+    expect(within(dialog).queryByRole('button', { name: /Pedir/ })).not.toBeInTheDocument()
+  })
+
+  it('does not offer a new challenge where the app cannot create one', async () => {
+    await mountRoom('es', finished({ rematch: { state: 'unavailable' } }))
+    expect(screen.queryByRole('button', { name: 'Crear reto nuevo' })).not.toBeInTheDocument()
+  })
+
+  it.each(['rejected', 'expired'] as const)('after %s with the rival present: "Pedir otra vez" first, "Crear reto nuevo" second', async state => {
+    const user = userEvent.setup()
+    const { socket } = await mountRoom('es', finished({ rematch: { state } }), undefined, { onCreateChallenge: vi.fn() })
+    const dialog = screen.getByRole('dialog')
+    expect(screen.queryByRole('button', { name: 'Pedir la revancha otra vez' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Pedir otra vez' })).toHaveFocus()
+    expect(within(dialog).getByRole('button', { name: 'Crear reto nuevo' })).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Pedir otra vez' }))
+    expect(socket.emitsOf('rematch:request')).toHaveLength(1)
+  })
+
+  it('creates the new challenge with the difficulty of the match, leaving the room first', async () => {
+    const user = userEvent.setup()
+    const onCreateChallenge = vi.fn()
+    const { socket } = await mountRoom('es', finished({ difficulty: 'hard' }, false), undefined, { onCreateChallenge })
+    await user.click(screen.getByRole('button', { name: 'Crear reto nuevo' }))
+    expect(onCreateChallenge).toHaveBeenCalledWith('hard')
+    expect(socket.emitsOf('room:leave')).toHaveLength(1)
+  })
+
+  it('says who the requester waits for, by nickname, in the dialog and in the bar', async () => {
+    const { push } = await mountRoom('es', finished({ version: 1 }))
+    push(offer(0, 2))
+    expect(screen.getByRole('dialog')).toHaveTextContent('Esperando la respuesta de Zorro…')
+    escape()
+    expect(barOf()).toHaveTextContent('Esperando la respuesta de Zorro…')
+  })
+})
+
+describe('local wait after my offer was rejected', () => {
+  const rejectedAfterMine = async () => {
+    fakeClock()
+    const view = await mountRoom('es', finished({ version: 1 }), undefined, { onCreateChallenge: vi.fn() })
+    view.push(offer(0, 2))
+    view.push(finished({ version: 3, rematch: { state: 'rejected' } }))
+    return view
+  }
+  const again = (name: string | RegExp) => within(screen.getByRole('dialog')).getByRole('button', { name })
+
+  it('disables "Pedir otra vez" for 30 seconds, counting in the button', async () => {
+    const { socket } = await rejectedAfterMine()
+    expect(again('Pedir otra vez (30 s)')).toBeDisabled()
+    act(() => vi.advanceTimersByTime(10_000))
+    expect(again('Pedir otra vez (20 s)')).toBeDisabled()
+    act(() => vi.advanceTimersByTime(20_000))
+    expect(again('Pedir otra vez')).toBeEnabled()
+    fireEvent.click(again('Pedir otra vez'))
+    expect(socket.emitsOf('rematch:request')).toHaveLength(1)
+  })
+
+  it('still lets the player create a new challenge during the wait, and shows it in the bar', async () => {
+    await rejectedAfterMine()
+    expect(again('Crear reto nuevo')).toBeEnabled()
+    escape()
+    expect(within(barOf()).getByRole('button', { name: 'Pedir otra vez (30 s)' })).toBeDisabled()
+  })
+
+  it('lets an incoming offer be accepted during the wait', async () => {
+    const { push } = await rejectedAfterMine()
+    push(offer(1, 4))
+    expect(again('Aceptar revancha')).toBeEnabled()
+  })
+
+  it('does not apply when the rival is the one whose offer I declined, nor to the next match', async () => {
+    fakeClock()
+    const { push } = await mountRoom('es', finished({ version: 1 }))
+    push(offer(1, 2))
+    push(finished({ version: 3, rematch: { state: 'rejected' } }))
+    expect(again('Pedir otra vez')).toBeEnabled()
+    push(finished({ matchId: NEXT_ID, version: 1, rematch: { state: 'expired' } }))
+    expect(again('Pedir otra vez')).toBeEnabled()
+  })
+})

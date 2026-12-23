@@ -1,3 +1,4 @@
+import type { Difficulty } from '@memory-game/game'
 import { useEffect, useRef, useState } from 'react'
 import { useScreenFocus } from '../../hooks/useScreenFocus'
 import type { TranslationStrings } from '../../i18n/translations'
@@ -14,10 +15,11 @@ interface ShareScreenProps {
   matches: MatchesApi
   socket: VersusSocket | null
   onExit: (cancelled: boolean) => void
+  onCreateChallenge: (difficulty: Difficulty) => void
 }
 
 /** A created challenge: the share panel, and the room where the creator waits (with the panel still there). */
-const ShareScreen = ({ strings, challenge, matches, socket, onExit }: ShareScreenProps) => {
+const ShareScreen = ({ strings, challenge, matches, socket, onExit, onCreateChallenge }: ShareScreenProps) => {
   const [inRoom, setInRoom] = useState(false)
   const [cancelFailure, setCancelFailure] = useState<Failure | null>(null)
   const headingRef = useScreenFocus()
@@ -56,7 +58,7 @@ const ShareScreen = ({ strings, challenge, matches, socket, onExit }: ShareScree
   )
 
   if (!inRoom) return panel
-  return <VersusRoom strings={strings} code={challenge.code} socket={socket} onLeave={() => onExit(false)} waitingExtras={panel} />
+  return <VersusRoom strings={strings} code={challenge.code} socket={socket} onLeave={() => onExit(false)} waitingExtras={panel} onCreateChallenge={onCreateChallenge} />
 }
 
 export default ShareScreen

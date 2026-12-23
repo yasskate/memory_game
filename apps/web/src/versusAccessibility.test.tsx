@@ -102,7 +102,7 @@ describe('announcements after mount', () => {
       roomView({ version, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1000, totalMoves: 2 }, rematch, deadlines })
     const { container, push } = await mountRoom('en', finished(1, { state: 'none' }))
     push(finished(2, { state: 'offered', offeredBy: 0, offerId: '9c2d4f0e-3c1c-4d52-8d5f-0c8e9b1a2b3e' }, { rematchExpiresAt: at(30) }))
-    expect(liveRegion(container)).toHaveTextContent('Waiting for your opponent to answer')
+    expect(liveRegion(container)).toHaveTextContent('Waiting for Zorro to answer')
     push(finished(3, { state: 'rejected' }))
     expect(liveRegion(container)).toHaveTextContent('The rematch was declined.')
   })

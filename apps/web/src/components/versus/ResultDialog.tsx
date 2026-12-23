@@ -5,7 +5,7 @@ import { RoomDialogContent } from '../../styles/roomDialogs'
 import { colors } from '../../styles/tokens'
 import { formatElapsed } from '../../utils/formatElapsed'
 import GameDialog from '../gameDialog/GameDialog'
-import { forfeitLine, nicknameOf, outcomeOf, rematchRequestLabel, resultHeadline } from './roomLogic'
+import { forfeitLine, nicknameOf, outcomeOf, resultHeadline, rivalName, type ResultActions } from './roomLogic'
 
 interface ResultDialogProps {
   room: RoomView
@@ -17,7 +17,9 @@ interface ResultDialogProps {
   /** Disables the buttons while a rematch command is in flight. */
   busy: boolean
   error: string | null
+  actions: ResultActions
   onRequest: () => void
+  onCreate: () => void
   onRespond: (offerId: string, accept: boolean) => void
   /** "Ver tablero", and Escape. */
   onClose: () => void
@@ -50,11 +52,11 @@ const Icon = ({ outcome }: { outcome: ReturnType<typeof outcomeOf> }) => (
 )
 
 /** Result of a finished match with its rematch offer. The ticking number is hidden from screen readers. */
-const ResultDialog = ({ room, t, offerSeconds, offerTotalSeconds, busy, error, onRequest, onRespond, onClose, onHome, liveMessage }: ResultDialogProps) => {
+const ResultDialog = ({ room, t, offerSeconds, offerTotalSeconds, busy, error, actions, onRequest, onCreate, onRespond, onClose, onHome, liveMessage }: ResultDialogProps) => {
   const focusRef = useRef<HTMLButtonElement & HTMLHeadingElement>(null)
   const { rematch } = room
   const forfeit = forfeitLine(room, t)
-  const request = rematchRequestLabel(room, t)
+  const { request, create } = actions
   const incoming = rematch.state === 'offered' && rematch.offeredBy !== room.you
   const you = room.players.find(player => player.seat === room.you)
   const rival = room.players.find(player => player.seat !== room.you)
@@ -62,7 +64,8 @@ const ResultDialog = ({ room, t, offerSeconds, offerTotalSeconds, busy, error, o
   // The offer's bar drains with the time left; screen readers get the text, not the figure.
   const progress = offerSeconds === null ? 1 : Math.min(1, offerSeconds / offerTotalSeconds)
   const message =
-    rematch.state === 'offered' ? (incoming ? t.rematchOffered(nicknameOf(room, rematch.offeredBy)) : t.rematchWaiting)
+    rematch.state === 'offered' ? (incoming ? t.rematchOffered(nicknameOf(room, rematch.offeredBy)) : t.rematchWaiting(rivalName(room)))
+    : actions.rivalGone && rematch.state !== 'accepted' ? t.rivalGone(rivalName(room))
     : rematch.state === 'unavailable' ? t.rematchUnavailable
     : rematch.state === 'accepted' ? t.rematchStarting
     : rematch.state === 'rejected' ? t.rematchRejected
@@ -76,7 +79,7 @@ const ResultDialog = ({ room, t, offerSeconds, offerTotalSeconds, busy, error, o
     <GameDialog open titleId='result-title' descriptionId={message ? 'result-message result-description' : 'result-description'} initialFocusRef={focusRef} onCancel={() => true} onClose={onClose} liveMessage={liveMessage}>
       <RoomDialogContent>
         <Icon outcome={outcomeOf(room)} />
-        <h2 id='result-title' ref={attach(!incoming && !request)} tabIndex={-1}>
+        <h2 id='result-title' ref={attach(!incoming && !request && !create)} tabIndex={-1}>
           {resultHeadline(room, t)}
         </h2>
         <p className='score' data-score aria-hidden='true'>
@@ -135,8 +138,18 @@ const ResultDialog = ({ room, t, offerSeconds, offerTotalSeconds, busy, error, o
         )}
         <div className='dialog-actions'>
           {request && (
-            <button type='button' className='primary' ref={attach(!incoming)} disabled={busy} onClick={onRequest}>
-              {request}
+            <button type='button' className='primary' ref={attach(!incoming)} disabled={busy || request.disabled} onClick={onRequest}>
+              {request.label}
+            </button>
+          )}
+          {create === 'primary' && (
+            <button type='button' className='primary' ref={attach(!incoming)} disabled={busy} onClick={onCreate}>
+              {t.createNew}
+            </button>
+          )}
+          {create === 'secondary' && (
+            <button type='button' className='secondary' disabled={busy} onClick={onCreate}>
+              {t.createNew}
             </button>
           )}
           <button type='button' className='secondary' onClick={onClose}>

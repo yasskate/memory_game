@@ -176,7 +176,7 @@ describe('rematch offer in the dialog', () => {
     fakeClock()
     await mountRoom('es', offer(0, OFFER_ID, 1))
     const dialog = screen.getByRole('dialog')
-    expect(dialog).toHaveTextContent('Esperando la respuesta de tu rival…')
+    expect(dialog).toHaveTextContent('Esperando la respuesta de Zorro…')
     expect(dialog.querySelector('[data-progress]')).toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: 'Aceptar revancha' })).not.toBeInTheDocument()
   })
@@ -218,10 +218,10 @@ describe('rematch offer in the dialog', () => {
   })
 })
 
-describe('states the next PR redesigns keep today behavior', () => {
-  it.each(['rejected', 'expired', 'cancelled'] as const)('offers the request again after %s', async state => {
+describe('states with no open offer', () => {
+  it.each(['rejected', 'expired'] as const)('offers the request again after %s', async state => {
     await mountRoom('es', finished({ rematch: { state } }))
-    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pedir la revancha otra vez' })).toBeInTheDocument()
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pedir otra vez' })).toBeInTheDocument()
   })
 
   it('explains an unavailable rematch without a request', async () => {
@@ -263,7 +263,7 @@ describe('review fixes', () => {
     await user.click(within(bar()).getByRole('button', { name: 'Pedir revancha' }))
     push(offer(0, OFFER_ID, 2))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(bar()).toHaveTextContent('Esperando la respuesta de tu rival…')
+    expect(bar()).toHaveTextContent('Esperando la respuesta de Zorro…')
     expect(within(bar()).queryByRole('button', { name: 'Pedir revancha' })).not.toBeInTheDocument()
     push(finished({ version: 3, rematch: { state: 'accepted', next: { matchId: NEXT_ID, code: 'zzzzzzzzzz' } } }))
     expect(bar()).toHaveTextContent('Empezando la revancha…')

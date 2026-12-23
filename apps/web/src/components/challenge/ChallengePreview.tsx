@@ -1,4 +1,4 @@
-import type { MatchPreview } from '@memory-game/game'
+import type { Difficulty, MatchPreview } from '@memory-game/game'
 import { useEffect, useState } from 'react'
 import { useScreenFocus } from '../../hooks/useScreenFocus'
 import type { Language, TranslationStrings } from '../../i18n/translations'
@@ -21,12 +21,13 @@ interface ChallengePreviewProps {
   onHome: () => void
   /** Goes to the create screen. */
   onCreateOwn: () => void
+  onCreateChallenge: (difficulty: Difficulty) => void
 }
 
 type Load = { name: 'loading' } | { name: 'ready'; preview: MatchPreview } | { name: 'failed'; failure: Failure }
 
 /** `/r/:code`: what the link is, whether it can still be accepted, and the way into the room. */
-const ChallengePreview = ({ strings, language, code, matches, socket, identity, checkAvailability, onHome, onCreateOwn }: ChallengePreviewProps) => {
+const ChallengePreview = ({ strings, language, code, matches, socket, identity, checkAvailability, onHome, onCreateOwn, onCreateChallenge }: ChallengePreviewProps) => {
   const errors = strings.challenge.errors
   const [load, setLoad] = useState<Load>(matches ? { name: 'loading' } : { name: 'failed', failure: { kind: 'unavailable' } })
   const [attempt, setAttempt] = useState(0)
@@ -64,6 +65,7 @@ const ChallengePreview = ({ strings, language, code, matches, socket, identity, 
             // The reservation counts as an active match: free it before the create screen asks for a new one.
             releaseReservation={matches ? () => matches.release(code) : undefined}
             onCreateOwnChallenge={onCreateOwn}
+            onCreateChallenge={onCreateChallenge}
           />
         )}
       </IdentityGate>

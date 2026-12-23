@@ -13,7 +13,8 @@ const sharedChallengeSchema = createMatchResponseSchema.extend({ difficulty: dif
 export type Route =
   | { name: 'home' }
   | { name: 'solo' }
-  | { name: 'create' }
+  /** `difficulty` is the one of the match a new challenge comes from; without it the solo one applies. */
+  | { name: 'create'; difficulty?: Difficulty }
   | { name: 'nickname' }
   | { name: 'share'; challenge: SharedChallenge }
   | { name: 'challenge'; code: string }
@@ -32,6 +33,10 @@ const fromHistory = (state: unknown): Route | null => {
   if (route.name === 'share') {
     const challenge = sharedChallengeSchema.safeParse(route.challenge)
     return challenge.success ? { name: 'share', challenge: challenge.data } : null
+  }
+  if (route.name === 'create') {
+    const difficulty = difficultySchema.safeParse((route as { difficulty?: unknown }).difficulty)
+    return difficulty.success ? { name: 'create', difficulty: difficulty.data } : { name: 'create' }
   }
   return route
 }

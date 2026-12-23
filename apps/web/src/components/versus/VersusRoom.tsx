@@ -1,5 +1,6 @@
-import { REMATCH_OFFER_TTL_MS } from '@memory-game/game'
+import { REMATCH_OFFER_TTL_MS, type Difficulty } from '@memory-game/game'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useRematchWait } from '../../hooks/useRematchWait'
 import { useRoomAnnouncements } from '../../hooks/useRoomAnnouncements'
 import { useScreenFocus } from '../../hooks/useScreenFocus'
 import { useServerNow } from '../../hooks/useServerNow'
@@ -14,7 +15,7 @@ import PauseDialog from './PauseDialog'
 import ResultBar from './ResultBar'
 import ResultDialog from './ResultDialog'
 import RoomClosureDialog from './RoomClosureDialog'
-import { isActivePhase, nicknameOf, pickCountdown, secondsUntil } from './roomLogic'
+import { isActivePhase, nicknameOf, pickCountdown, resultActions, secondsUntil } from './roomLogic'
 import Scoreboard from './Scoreboard'
 import { useRoomPresentation } from './useRoomPresentation'
 import VersusBoard from './VersusBoard'
@@ -36,6 +37,8 @@ interface VersusRoomProps {
    * come back; it runs only once the reservation is free and the player is still choosing that.
    */
   onCreateOwnChallenge?: () => void
+  /** Goes to the create screen with the difficulty of the finished match. Without it the result offers no new challenge. */
+  onCreateChallenge?: (difficulty: Difficulty) => void
 }
 
 /**
@@ -43,7 +46,7 @@ interface VersusRoomProps {
  * scoreboard, pause, result and rematch). Failures are kept as data and translated at render, so a language
  * switch updates them. Time comes from absolute server deadlines and `clockSkewMs`.
  */
-const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseReservation, onCreateOwnChallenge }: VersusRoomProps) => {
+const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseReservation, onCreateOwnChallenge, onCreateChallenge }: VersusRoomProps) => {
   const t = strings.versus
   const versus = useVersusGame({ socket })
   const [joinFailure, setJoinFailure] = useState<Failure | null>(null)
@@ -151,6 +154,17 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   const requestLeave = () => {
     if (room && isActivePhase(room)) setConfirmingLeaveFor(room.matchId)
     else leaveRoom()
+  }
+
+  const rematchWait = useRematchWait(room)
+  const actions = room?.phase === 'finished' ? resultActions(room, t, rematchWait, onCreateChallenge !== undefined) : null
+  // A new challenge from the result: the finished match is left first, then the create screen opens.
+  const createNewChallenge = () => {
+    if (!room || !onCreateChallenge) return
+    const { difficulty } = room
+    releaseToken.current += 1
+    leave()
+    onCreateChallenge(difficulty)
   }
 
   const createOwn = async () => {
@@ -281,13 +295,15 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
         </div>
       </section>
       {room && room.players.length > 0 && room.phase !== 'cancelled' && room.phase !== 'expired' && <Scoreboard room={room} t={t} />}
-      {resultBar && room && (
+      {resultBar && room && actions && (
         <ResultBar
           room={room}
           t={t}
           barRef={barRef}
           busy={rematchBusy}
           error={rematchMessage}
+          actions={actions}
+          onCreate={createNewChallenge}
           onRequest={() => command(requestRematch)}
           onAccept={offerId => command(() => respondRematch(offerId, true))}
           onOpen={openResult}
@@ -326,12 +342,14 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
           liveMessage={message}
         />
       )}
-      {room && activeDialog === 'result' && (
+      {room && actions && activeDialog === 'result' && (
         <ResultDialog
           room={room}
           t={t}
           offerSeconds={countdown?.kind === 'rematch' ? seconds : null}
           offerTotalSeconds={REMATCH_OFFER_TTL_MS / 1000}
+          actions={actions}
+          onCreate={createNewChallenge}
           busy={rematchBusy}
           error={rematchMessage}
           onRequest={() => command(requestRematch)}
