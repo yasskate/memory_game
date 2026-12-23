@@ -242,7 +242,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   const starter = useRematchIntro(room)
   const introText = room && starter ? (starter.seat === room.you ? t.rematchIntroYou : t.rematchIntro(starter.nickname)) : null
   useRoomTitle(room, strings)
-  const { soundOn, toggleSound } = useRoomFeedback({ room, connection, player: feedbackPlayer })
+  const { soundOn, toggleSound } = useRoomFeedback({ cueSeq: versus.cueSeq, takeCues: versus.takeCues, player: feedbackPlayer })
 
   // A finished room rebuilt by the server (after the retention, or on another process) has no board: only its result.
   const showBoard = room !== null && (isActivePhase(room) || (room.phase === 'finished' && room.board.length > 0))

@@ -87,12 +87,13 @@ describe('sound cues', () => {
     expect(feedbackPlayer.play).not.toHaveBeenCalled()
   })
 
-  it('unlocks the audio on the first user gesture only, and releases it on unmount', async () => {
+  it('unlocks the audio on user gestures, and releases it on unmount', async () => {
     const { feedbackPlayer, unmount } = await mount(roomView())
     expect(feedbackPlayer.unlock).not.toHaveBeenCalled()
     fireEvent.pointerDown(document.body)
     fireEvent.keyDown(document.body, { key: 'a' })
-    expect(feedbackPlayer.unlock).toHaveBeenCalledTimes(1)
+    // Every gesture may create or resume the audio (it can fail or be suspended later); cues never do.
+    expect(feedbackPlayer.unlock).toHaveBeenCalledTimes(2)
     unmount()
     expect(feedbackPlayer.dispose).toHaveBeenCalledTimes(1)
   })
@@ -126,5 +127,45 @@ describe('sound toggle', () => {
     expect(screen.getByRole('button', { name: 'Sound' })).toHaveAccessibleDescription('off')
     push(paused(2, 1))
     expect(feedbackPlayer.play).not.toHaveBeenCalled()
+  })
+})
+
+describe('review fixes', () => {
+  it('the snapshot after a reconnection at the same version is consumed, so the next real change still sounds', async () => {
+    const { socket, push, feedbackPlayer } = await mount(roomView({ turn: 1 }))
+    act(() => socket.drop())
+    act(() => socket.open())
+    await act(async () => {})
+    socket.emitsOf('room:join').at(-1)!.ack!({ ok: true, seat: 0 })
+    await act(async () => {})
+    act(() => socket.serverEmit('room:state', roomView({ version: 1, turn: 1 }))) // the same version again
+    push(roomView({ version: 2, turn: 0 }))
+    expect(feedbackPlayer.play.mock.calls).toEqual([['turn']])
+  })
+
+  it('does not lose the first turn of a successor when "accepted" and the successor arrive in one batch', async () => {
+    const done = { phase: 'finished' as const, result: { kind: 'draw' as const }, summary: { durationMs: 1, totalMoves: 1 } }
+    const { socket, feedbackPlayer } = await mount(roomView({ ...done, version: 1 }))
+    act(() => {
+      socket.serverEmit('room:state', roomView({ ...done, version: 2, rematch: { state: 'accepted', next: { matchId: NEXT_ID, code: 'zzzzzzzzzz' } } }))
+      socket.serverEmit('room:state', roomView({ matchId: NEXT_ID, code: 'zzzzzzzzzz', version: 1, turn: 0 }))
+    })
+    expect(feedbackPlayer.play.mock.calls).toEqual([['turn']])
+  })
+
+  it('does not lose a short pause or an offer between renders', async () => {
+    const first = await mount(roomView({ turn: 1 }))
+    act(() => {
+      first.socket.serverEmit('room:state', paused(2, 1))
+      first.socket.serverEmit('room:state', roomView({ version: 3, turn: 1 }))
+    })
+    expect(first.feedbackPlayer.play.mock.calls).toEqual([['pause']])
+    first.unmount()
+    const second = await mount(roomView({ version: 1, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1, totalMoves: 1 } }))
+    act(() => {
+      second.socket.serverEmit('room:state', offer(2, 1))
+      second.socket.serverEmit('room:state', roomView({ version: 3, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1, totalMoves: 1 }, rematch: { state: 'rejected' } }))
+    })
+    expect(second.feedbackPlayer.play.mock.calls).toEqual([['offer']])
   })
 })

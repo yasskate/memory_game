@@ -72,12 +72,34 @@ describe('feedback player', () => {
     expect(() => throwing.unlock()).not.toThrow()
   })
 
-  it('resumes a suspended context and closes it on dispose', () => {
-    const { context } = fakeContext({ state: 'suspended' })
-    const player = createFeedbackPlayer({ audioContext: () => context, vibrate: null })
+  it('does not build the audio from a cue when the first gesture failed to', () => {
+    const { context } = fakeContext()
+    const factory = vi.fn().mockImplementationOnce(() => { throw new Error('nope') }).mockImplementation(() => context)
+    const player = createFeedbackPlayer({ audioContext: factory, vibrate: null })
     player.unlock()
     player.play('turn')
-    expect(context.resume).toHaveBeenCalled()
+    expect(factory).toHaveBeenCalledTimes(1)
+    player.unlock()
+    expect(factory).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not resume a suspended context from a cue, only from the next gesture', () => {
+    const { context, tones } = fakeContext()
+    const player = createFeedbackPlayer({ audioContext: () => context, vibrate: null })
+    player.unlock()
+    ;(context as unknown as { state: string }).state = 'suspended'
+    ;(context.resume as ReturnType<typeof vi.fn>).mockClear()
+    player.play('turn')
+    expect(context.resume).not.toHaveBeenCalled()
+    expect(tones).toEqual([])
+    player.unlock()
+    expect(context.resume).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the context on dispose', () => {
+    const { context } = fakeContext()
+    const player = createFeedbackPlayer({ audioContext: () => context, vibrate: null })
+    player.unlock()
     player.dispose()
     expect(context.close).toHaveBeenCalled()
     expect(() => player.play('turn')).not.toThrow()

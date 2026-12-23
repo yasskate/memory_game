@@ -21,7 +21,7 @@ const NOTE_SECONDS = 0.14
 const VOLUME = 0.08
 
 export interface FeedbackPlayer {
-  /** Creates or resumes the audio; call it from a user gesture. Until then nothing sounds or vibrates. */
+  /** Creates or resumes the audio; call it from a user gesture, as often as gestures happen. Until then nothing sounds or vibrates. */
   unlock: () => void
   play: (cue: Cue) => void
   dispose: () => void
@@ -45,6 +45,7 @@ export function createFeedbackPlayer(env: FeedbackEnv = browserEnv()): FeedbackP
   let context: AudioContextLike | null = null
   let unlocked = false
 
+  // Only a user gesture builds or resumes the audio (`unlock`); a cue just plays if it is running.
   const ensure = () => {
     try {
       context ??= env.audioContext()
@@ -61,10 +62,9 @@ export function createFeedbackPlayer(env: FeedbackEnv = browserEnv()): FeedbackP
     },
     play(cue) {
       if (!unlocked) return
-      ensure()
       const { notes, vibrate } = CUES[cue]
       try {
-        if (context) {
+        if (context && context.state === 'running') {
           const start = context.currentTime
           for (const note of notes) {
             const oscillator = context.createOscillator()

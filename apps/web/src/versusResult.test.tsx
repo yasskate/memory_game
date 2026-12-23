@@ -268,4 +268,15 @@ describe('review fixes', () => {
     push(finished({ version: 3, rematch: { state: 'accepted', next: { matchId: NEXT_ID, code: 'zzzzzzzzzz' } } }))
     expect(bar()).toHaveTextContent('Empezando la revancha…')
   })
+
+  it('an offer that reopens the closed result is said once across the description and the live regions', async () => {
+    const { container, push } = await mountRoom('es', finished({ version: 1 }))
+    escape()
+    expect(screen.getByRole('group', { name: 'Resultado' })).toBeInTheDocument()
+    push(offer(1, OFFER_ID, 2))
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveAccessibleDescription(/Zorro quiere la revancha\./)
+    const spoken = [...container.querySelectorAll('[aria-live="polite"]')].map(region => region.textContent).join('|')
+    expect(spoken).not.toContain('quiere la revancha')
+  })
 })
