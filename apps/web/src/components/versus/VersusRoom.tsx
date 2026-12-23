@@ -11,7 +11,7 @@ import { useVersusGame } from '../../hooks/useVersusGame'
 import type { TranslationStrings } from '../../i18n/translations'
 import { RoomTitleRow, Toast } from '../../styles/roomDialogs'
 import { RoomLayout } from '../../styles/versus'
-import { describeFailure, fromVersusFailure, toFailure, type Failure } from '../../versus/failureMessage'
+import { describeFailure, fromVersusFailure, type Failure } from '../../versus/failureMessage'
 import type { VersusSocket } from '../../versus/socketClient'
 import LeaveMatchDialog from './LeaveMatchDialog'
 import PauseDialog from './PauseDialog'
@@ -20,7 +20,10 @@ import ResultDialog from './ResultDialog'
 import RoomClosureDialog from './RoomClosureDialog'
 import { isActivePhase, nicknameOf, pickCountdown, resultActions, secondsUntil } from './roomLogic'
 import Scoreboard from './Scoreboard'
+import { useAnnouncementRouting } from './useAnnouncementRouting'
+import { useLeaveConfirmation } from './useLeaveConfirmation'
 import { useRematchIntro } from './useRematchIntro'
+import { useReserveRelease } from './useReserveRelease'
 import { useRoomPresentation } from './useRoomPresentation'
 import RoomBoardArea from './RoomBoardArea'
 
@@ -58,13 +61,9 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   const [joinFailure, setJoinFailure] = useState<Failure | null>(null)
   const [rematchFailure, setRematchFailure] = useState<Failure | null>(null)
   const [rematchBusy, setRematchBusy] = useState(false)
-  const [createFailure, setCreateFailure] = useState<Failure | null>(null)
   /** `endsAt` of the absent-challenger minute whose prompt the player dismissed. */
   const [keptWaitingFor, setKeptWaitingFor] = useState<number | null>(null)
-  const [releasing, setReleasing] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  /** `matchId` the header leave confirmation was asked for. */
-  const [confirmingLeaveFor, setConfirmingLeaveFor] = useState<string | null>(null)
   const { join, leave, flip, requestRematch, respondRematch, room, connection } = versus
   const headingRef = useScreenFocus()
   const barRef = useRef<HTMLDivElement>(null)
@@ -110,56 +109,27 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
     }
   }, [connection, room])
 
-  const shownFailure = versus.error ? fromVersusFailure(versus.error) : (joinFailure ?? createFailure)
-  const failure = shownFailure ? describeFailure(strings.challenge.errors, shownFailure) : null
   const challengerGone = countdown?.kind === 'challenger' && seconds === 0 && keptWaitingFor !== countdown.endsAt
   const replaced = versus.error?.kind === 'replaced'
   const canFlip = versus.myTurn && connection === 'connected' && !replaced && versus.pendingFlip === null
 
-  // A release answers later: it may only navigate if the player has not left, waited or moved on since.
-  const releaseToken = useRef(0)
-  const ambiguousRelease = useRef(false)
-  const choosingRef = useRef(false)
-  choosingRef.current = challengerGone
-  useEffect(() => () => void (releaseToken.current += 1), [])
-  useEffect(() => {
-    if (!challengerGone) ambiguousRelease.current = false
-  }, [challengerGone])
+  const { createFailure, releasing, createOwn, invalidate } = useReserveRelease({ releaseReservation, onCreateOwnChallenge, choosing: challengerGone })
+  const shownFailure = versus.error ? fromVersusFailure(versus.error) : (joinFailure ?? createFailure)
+  const failure = shownFailure ? describeFailure(strings.challenge.errors, shownFailure) : null
 
   const leaveRoom = () => {
-    releaseToken.current += 1
-    ambiguousRelease.current = false
+    invalidate(true)
     leave()
     onLeave()
   }
 
-  const leaveConfirmOpen = room !== null && activeDialog === null && confirmingLeaveFor === room.matchId && isActivePhase(room)
-  // The header confirmation belongs to the match it was asked for, and to the moment: a pause or closure
-  // replaces it and the end of the match drops it, so it never comes back later.
-  const confirmationStale = confirmingLeaveFor !== null && (activeDialog !== null || !(room !== null && isActivePhase(room)) || room.matchId !== confirmingLeaveFor)
-  useEffect(() => {
-    if (confirmationStale) setConfirmingLeaveFor(null)
-  }, [confirmationStale])
-
-  // Each announcement is spoken by the region that was active when it was made, and only there: the same
-  // text is never handed to a dialog that opens later or back to the room when the dialog closes.
-  const target = activeDialog ?? (leaveConfirmOpen ? 'leave' : 'room')
-  const lastTarget = useRef(target)
-  const made = useRef({ seq: announcement.seq, target, retired: false })
-  // Whatever opens the result dialog (entry, the end of the delay, a reopening offer) is in its name and
-  // description: not said again. Pause and closure keep their announcements (countdown marks).
-  const reopened = target === 'result' && lastTarget.current !== 'result'
-  if (made.current.seq !== announcement.seq) made.current = { seq: announcement.seq, target, retired: reopened }
-  // Once the active region changes, what was said before is history.
-  else if (made.current.target !== target) made.current.retired = true
-  const message = made.current.target === target && !made.current.retired ? announcement.text : ''
-  lastTarget.current = target
-  const roomMessage = target === 'room' ? message : ''
+  const leaveConfirmation = useLeaveConfirmation(room, activeDialog)
+  const target = activeDialog ?? (leaveConfirmation.open ? 'leave' : 'room')
+  const { message, roomMessage } = useAnnouncementRouting(announcement, target)
 
   // Leaving an active match forfeits it, so the header asks first; elsewhere it leaves at once.
   const requestLeave = () => {
-    if (room && isActivePhase(room)) setConfirmingLeaveFor(room.matchId)
-    else leaveRoom()
+    if (!leaveConfirmation.ask()) leaveRoom()
   }
 
   const rematchWait = useRematchWait(room?.matchId, versus.rematchRejectedMine)
@@ -168,35 +138,9 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
   const createNewChallenge = () => {
     if (!room || !onCreateChallenge) return
     const { difficulty, matchId } = room
-    releaseToken.current += 1
+    invalidate()
     leave({ onlyIf: matchId })
     onCreateChallenge(difficulty)
-  }
-
-  const createOwn = async () => {
-    if (!releaseReservation || !onCreateOwnChallenge) return
-    const token = ++releaseToken.current
-    setCreateFailure(null)
-    setReleasing(true)
-    try {
-      await releaseReservation()
-    } catch (error) {
-      const failure = toFailure(error)
-      // An earlier answer may have been lost after the server released it: a `not-found` now says it is gone.
-      if (!(failure.kind === 'not-found' && ambiguousRelease.current)) {
-        if (token === releaseToken.current) {
-          // Sticky: a later definitive failure does not make the earlier lost answer less likely to have released it.
-          if (['network', 'timeout', 'server'].includes(failure.kind)) ambiguousRelease.current = true
-          setReleasing(false)
-          setCreateFailure(failure)
-        }
-        return
-      }
-    }
-    if (token !== releaseToken.current) return
-    setReleasing(false)
-    ambiguousRelease.current = false
-    if (choosingRef.current) onCreateOwnChallenge()
   }
 
   const command = (run: () => ReturnType<typeof requestRematch>) => {
@@ -382,8 +326,8 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
           liveMessage={message}
         />
       )}
-      {room && leaveConfirmOpen && (
-        <LeaveMatchDialog t={t} onKeepPlaying={() => setConfirmingLeaveFor(null)} onLeave={leaveRoom} liveMessage={message} />
+      {room && leaveConfirmation.open && (
+        <LeaveMatchDialog t={t} onKeepPlaying={leaveConfirmation.dismiss} onLeave={leaveRoom} liveMessage={message} />
       )}
       {returned !== null && <Toast role='status'>{t.backOnline(returned)}</Toast>}
       <div className='sr-only' aria-live='polite'>
