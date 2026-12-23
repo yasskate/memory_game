@@ -52,7 +52,7 @@ describe('rematch', () => {
     [{ state: 'cancelled' }, 'La revancha se canceló porque alguien salió.'],
   ] as const)('explains the %j state without offering another request', async (rematch, message) => {
     await mountRoom('es', finished(rematch))
-    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(screen.getAllByText(message)[0]).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Pedir revancha' })).not.toBeInTheDocument()
   })
 
@@ -63,7 +63,7 @@ describe('rematch', () => {
   ] as const)('after the %j state the request can be made again, from the keyboard', async (rematch, message) => {
     const user = userEvent.setup()
     const { socket, push } = await mountRoom('es', finished(rematch))
-    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(screen.getAllByText(message)[0]).toBeInTheDocument()
     await user.tab()
     // The action is a real button that takes the focus and answers Enter.
     const again = screen.getByRole('button', { name: 'Pedir la revancha otra vez' })
@@ -82,7 +82,7 @@ describe('rematch', () => {
     await mountRoom('es', finished({ state: 'unavailable' }))
     expect(screen.queryByRole('button', { name: 'Pedir revancha' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Pedir la revancha otra vez' })).not.toBeInTheDocument()
-    expect(screen.getByText('La revancha ya no está disponible. Puedes crear un reto nuevo.')).toBeInTheDocument()
+    expect(screen.getAllByText('La revancha ya no está disponible. Puedes crear un reto nuevo.')[0]).toBeInTheDocument()
   })
 
   it('announces to screen readers that the rematch is unavailable, in the live region', async () => {
@@ -92,7 +92,7 @@ describe('rematch', () => {
 
   it('says it in English too', async () => {
     await mountRoom('en', finished({ state: 'unavailable' }))
-    expect(screen.getByText('The rematch is no longer available. You can create a new challenge.')).toBeInTheDocument()
+    expect(screen.getAllByText('The rematch is no longer available. You can create a new challenge.')[0]).toBeInTheDocument()
   })
 
   it('offers the request again in English too', async () => {
@@ -102,7 +102,7 @@ describe('rematch', () => {
 
   it('shows the rematch states in English', async () => {
     await mountRoom('en', finished({ state: 'rejected' }))
-    expect(screen.getByText('The rematch was declined.')).toBeInTheDocument()
+    expect(screen.getAllByText('The rematch was declined.')[0]).toBeInTheDocument()
   })
 })
 
@@ -113,7 +113,7 @@ describe('room states', () => {
     ['inactivity', 'Zorro dejó de jugar y perdió por abandono.'],
   ] as const)('explains a forfeit by %s', async (cause, message) => {
     await mountRoom('es', roomView({ phase: 'finished', forfeitCause: cause, result: { kind: 'win', winner: 0, reason: 'forfeit' }, summary: { durationMs: 1000, totalMoves: 2 } }))
-    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(screen.getAllByText(message)[0]).toBeInTheDocument()
   })
 
   it.each([

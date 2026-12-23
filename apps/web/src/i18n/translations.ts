@@ -113,6 +113,10 @@ export interface VersusStrings {
   resultWin: string
   resultWinner: (nickname: string) => string
   resultDraw: string
+  /** Accessible name of the result bar and label of its action. */
+  resultLabel: string
+  viewBoard: string
+  viewResult: string
   forfeitSelf: Record<VersusCause, string>
   forfeitRival: Record<VersusCause, (nickname: string) => string>
   resultStats: (time: string, moves: number) => string
@@ -320,8 +324,11 @@ export const translations: Record<Language, TranslationStrings> = {
       inactivityOther: nickname => `${nickname} lleva un rato sin jugar. Si no juega a tiempo, perderá por abandono.`,
       catalogInsufficient: 'La partida no puede empezar porque tu versión no tiene cartas suficientes. Recarga la página.',
       resultWin: '¡Ganaste!',
-      resultWinner: nickname => `Ganó ${nickname}`,
+      resultWinner: nickname => `Ganó ${nickname}: ¡la próxima es tuya!`,
       resultDraw: 'Empate',
+      resultLabel: 'Resultado',
+      viewBoard: 'Ver tablero',
+      viewResult: 'Ver resultado',
       forfeitSelf: {
         disconnect: 'Te desconectaste y perdiste por abandono.',
         leave: 'Saliste de la partida.',
@@ -518,7 +525,10 @@ export const translations: Record<Language, TranslationStrings> = {
       inactivityOther: nickname => `${nickname} hasn't played for a while. If they don't play in time, they forfeit.`,
       catalogInsufficient: "The match can't start because your version doesn't have enough cards. Reload the page.",
       resultWin: 'You won!',
-      resultWinner: nickname => `${nickname} won`,
+      resultWinner: nickname => `${nickname} won: the next one is yours!`,
+      resultLabel: 'Result',
+      viewBoard: 'View board',
+      viewResult: 'View result',
       resultDraw: 'Draw',
       forfeitSelf: {
         disconnect: 'You disconnected and forfeited the match.',

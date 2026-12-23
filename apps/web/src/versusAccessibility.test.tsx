@@ -40,7 +40,9 @@ describe('announcements', () => {
     }))
     expect(liveRegion(container)).toHaveTextContent('Pair found by Ana')
     push(roomView({ version: 3, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1000, totalMoves: 2 } }))
-    expect(liveRegion(container)).toHaveTextContent('Draw')
+    // The result dialog says the headline by its title, so the live region stays quiet.
+    expect(liveRegion(container)).not.toHaveTextContent('Draw')
+    expect(await screen.findByRole('dialog', { name: 'Draw' })).toBeInTheDocument()
   })
 
   it('announces countdowns only at 60, 30, 10 and 0 seconds, and keeps the ticking number out of live regions', async () => {
@@ -107,10 +109,10 @@ describe('announcements after mount', () => {
 })
 
 describe('focus and keyboard', () => {
-  it('moves focus to the result when the match ends', async () => {
+  it('moves focus to the main action of the result when the match ends', async () => {
     const { push } = await mountRoom('es', roomView())
     push(roomView({ version: 2, phase: 'finished', result: { kind: 'win', winner: 0, reason: 'completed' }, summary: { durationMs: 1000, totalMoves: 2 } }))
-    expect(screen.getByRole('heading', { name: '¡Ganaste!' })).toHaveFocus()
+    expect(await screen.findByRole('button', { name: 'Pedir revancha' })).toHaveFocus()
   })
 
   it('returns focus to the board when the connection comes back', async () => {

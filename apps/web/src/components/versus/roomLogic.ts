@@ -46,6 +46,18 @@ export function resultHeadline(room: RoomView, t: VersusStrings): string | null 
   return room.result.winner === room.you ? t.resultWin : t.resultWinner(nicknameOf(room, room.result.winner))
 }
 
+export type Outcome = 'win' | 'lose' | 'draw'
+
+export const outcomeOf = (room: RoomView): Outcome =>
+  room.result?.kind === 'win' ? (room.result.winner === room.you ? 'win' : 'lose') : 'draw'
+
+/** The rematch request the result offers: first time or again once an offer ended. `null` when none can be made. */
+export function rematchRequestLabel(room: RoomView, t: VersusStrings): string | null {
+  const { state } = room.rematch
+  if (state === 'none') return t.rematchRequest
+  return state === 'rejected' || state === 'expired' || state === 'cancelled' ? t.rematchAskAgain : null
+}
+
 /** Why a forfeit happened, said to whoever is reading. */
 export function forfeitLine(room: RoomView, t: VersusStrings): string | null {
   if (room.result?.kind !== 'win' || room.result.reason !== 'forfeit') return null

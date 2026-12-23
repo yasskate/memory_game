@@ -101,14 +101,14 @@ describe('the 1v1 board', () => {
     await mountRoom('es', roomView({
       phase: 'finished', result: { kind: 'win', winner: 0, reason: 'completed' }, summary: { durationMs: 65_000, totalMoves: 21 },
     }))
-    expect(screen.getByRole('heading', { name: '¡Ganaste!' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: '¡Ganaste!' })).toBeInTheDocument()
     expect(screen.getByText(/1:05/)).toBeInTheDocument()
     expect(screen.getByText(/21 movimientos/)).toBeInTheDocument()
   })
 
   it('names the winner when the rival wins and says draw on a tie', async () => {
     const { push } = await mountRoom('es', roomView({ phase: 'finished', result: { kind: 'win', winner: 1, reason: 'completed' }, summary: { durationMs: 1000, totalMoves: 2 } }))
-    expect(screen.getByRole('heading', { name: 'Ganó Zorro' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Ganó Zorro: ¡la próxima es tuya!' })).toBeInTheDocument()
     push(roomView({ version: 2, phase: 'finished', result: { kind: 'draw' }, summary: { durationMs: 1000, totalMoves: 2 } }))
     expect(screen.getByRole('heading', { name: 'Empate' })).toBeInTheDocument()
   })
@@ -119,7 +119,7 @@ describe('the 1v1 board', () => {
 
   it('shows only the result when a finished room comes back without a board (rebuilt after retention or on another process)', async () => {
     const { container } = await mountRoom('es', roomView({ phase: 'finished', board: [], result: { kind: 'win', winner: 0, reason: 'completed' }, summary: { durationMs: 60_000, totalMoves: 20 }, rematch: { state: 'unavailable' } }))
-    expect(screen.getByRole('heading', { level: 3 })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: '¡Ganaste!' })).toBeInTheDocument()
     expect(screen.queryByLabelText(translations.es.versus.boardLabel)).not.toBeInTheDocument()
     expect(container.querySelector('.deck-wrapper')).toBeNull()
   })

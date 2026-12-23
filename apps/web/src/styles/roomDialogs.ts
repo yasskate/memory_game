@@ -1,7 +1,7 @@
 import styled, { css } from 'styled-components'
 import { dialogActions } from './gameDialog'
 import { primaryButton, secondaryButton } from './controls'
-import { colors, focus, motion, radii, ring, spacing, typography } from './tokens'
+import { colors, focus, motion, radii, ring, spacing, touchTarget, typography } from './tokens'
 
 const dialogTitle = css`
   margin: ${spacing[3]} 0;
@@ -68,6 +68,145 @@ export const RoomDialogContent = styled.div`
 
   .dialog-actions {
     ${dialogActions}
+  }
+
+  .primary {
+    ${primaryButton}
+  }
+
+  .secondary {
+    ${secondaryButton}
+  }
+
+  /* Text button: the quietest action of the dialog. */
+  .tertiary {
+    ${secondaryButton}
+    margin-top: ${spacing[2]};
+    background: none;
+    border-color: transparent;
+    color: ${colors.textMuted};
+  }
+
+  .score {
+    color: ${colors.text};
+    font-family: ${typography.display};
+    font-size: ${typography.size.score};
+    font-weight: ${typography.weight.extrabold};
+    font-variant-numeric: tabular-nums;
+    line-height: ${typography.lineHeight.tight};
+
+    [data-player='you'] {
+      color: ${colors.player1};
+    }
+
+    [data-player='rival'] {
+      color: ${colors.player2};
+    }
+  }
+
+  .players {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: ${spacing[3]};
+    margin: ${spacing[3]} 0;
+
+    > div {
+      display: grid;
+      justify-items: center;
+      gap: ${spacing[1]};
+      min-width: 0;
+      font-size: ${typography.size.label};
+    }
+
+    .initial {
+      display: grid;
+      place-items: center;
+      width: ${touchTarget};
+      height: ${touchTarget};
+      color: ${colors.bg};
+      border-radius: ${radii.pill};
+      font-family: ${typography.display};
+      font-weight: ${typography.weight.extrabold};
+    }
+
+    [data-player='you'] .initial {
+      background: ${colors.player1};
+    }
+
+    [data-player='rival'] .initial {
+      background: ${colors.player2};
+    }
+
+    .name {
+      max-width: 100%;
+      overflow: hidden;
+      color: ${colors.text};
+      font-size: ${typography.size.control};
+      font-weight: ${typography.weight.semibold};
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  .offer-bar {
+    height: 4px;
+    margin-top: ${spacing[3]};
+    background: ${colors.border};
+    border-radius: ${radii.pill};
+
+    span {
+      display: block;
+      height: 100%;
+      background: ${colors.accent};
+      border-radius: ${radii.pill};
+      transition: width 1s linear;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      span {
+        transition: none;
+      }
+    }
+  }
+`
+
+/** Strip above the board once the result dialog is closed. */
+export const ResultBarContainer = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  gap: ${spacing[2]} ${spacing[4]};
+  align-items: center;
+  justify-content: space-between;
+  padding: ${spacing[3]} ${spacing[4]};
+  color: ${colors.text};
+  background: ${colors.surface};
+  border: 1px solid ${colors.border};
+  border-radius: ${radii.panel};
+
+  &:focus-visible {
+    outline: ${focus.width} solid ${focus.color};
+    outline-offset: ${focus.offset};
+  }
+
+  .headline {
+    font-weight: ${typography.weight.semibold};
+  }
+
+  .bar-score {
+    font-family: ${typography.display};
+    font-weight: ${typography.weight.extrabold};
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bar-error {
+    flex-basis: 100%;
+    color: ${colors.danger};
+  }
+
+  .bar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: ${spacing[2]};
   }
 
   .primary {
