@@ -78,6 +78,13 @@ export interface VersusStrings {
   pairs: (count: number) => string
   moves: (count: number) => string
   yourTurn: string
+  /** Tab title while the tab is hidden, by priority: pause, incoming rematch offer, my turn. */
+  titlePaused: string
+  titleRematch: string
+  titleYourTurn: string
+  /** Notice over the board of a rematch's successor: who starts. */
+  rematchIntro: (nickname: string) => string
+  rematchIntroYou: string
   turnOf: (nickname: string) => string
   flipped: (who: string, position: number, name: string) => string
   pairFound: (who: string) => string
@@ -302,6 +309,11 @@ export const translations: Record<Language, TranslationStrings> = {
       pairs: n => `${n} ${n === 1 ? 'pareja' : 'parejas'}`,
       moves: spanishMoves,
       yourTurn: 'Tu turno',
+      titlePaused: 'En pausa · Memo Clash',
+      titleRematch: '¡Revancha! · Memo Clash',
+      titleYourTurn: 'Tu turno · Memo Clash',
+      rematchIntro: nickname => `¡Revancha! Empieza ${nickname}`,
+      rematchIntroYou: '¡Revancha! Empiezas tú',
       turnOf: nickname => `Turno de ${nickname}`,
       flipped: (who, n, name) => `${who} volteó la carta ${n}: ${name}.`,
       pairFound: who => `Pareja de ${who}.`,
@@ -507,6 +519,11 @@ export const translations: Record<Language, TranslationStrings> = {
       pairs: n => `${n} ${n === 1 ? 'pair' : 'pairs'}`,
       moves: englishMoves,
       yourTurn: 'Your turn',
+      titlePaused: 'Paused · Memo Clash',
+      titleRematch: 'Rematch! · Memo Clash',
+      titleYourTurn: 'Your turn · Memo Clash',
+      rematchIntro: nickname => `Rematch! ${nickname} starts`,
+      rematchIntroYou: 'Rematch! You start',
       turnOf: nickname => `${nickname}'s turn`,
       flipped: (who, n, name) => `${who} flipped card ${n}: ${name}.`,
       pairFound: who => `Pair found by ${who}.`,

@@ -563,6 +563,29 @@ describe('a new challenge from the result', () => {
   })
 })
 
+describe('the tab title while hidden', () => {
+  const setHidden = (hidden: boolean) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  afterEach(() => setHidden(false))
+
+  it('keeps the notice, in the new language, when the language changes, and the normal title when visible again', async () => {
+    const { user, socket } = setup({ session: ANA, path: `/r/${CODE}`, preview: { difficulty: 'easy', creatorNickname: 'Zorro', status: 'full', seated: true, expiresAt: '2026-12-16T12:00:00.000Z' } })
+    expect(await screen.findByRole('heading', { name: 'Sala del reto' })).toBeInTheDocument()
+    act(() => socket.open())
+    await waitFor(() => expect(socket.emitsOf('room:join')).toHaveLength(1))
+    act(() => socket.emitsOf('room:join')[0]!.ack!({ ok: true, seat: 0 }))
+    act(() => socket.serverEmit('room:state', roomView('playing')))
+    act(() => setHidden(true))
+    expect(document.title).toBe('Tu turno · Memo Clash')
+    await user.click(screen.getByRole('button', { name: 'English' }))
+    expect(document.title).toBe('Your turn · Memo Clash')
+    act(() => setHidden(false))
+    expect(document.title).toBe('Memo Clash')
+  })
+})
+
 describe('late answers and stored messages', () => {
   it('ignores a cancel that completes after leaving the share screen', async () => {
     let finish!: () => void

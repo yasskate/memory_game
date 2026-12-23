@@ -1,7 +1,7 @@
 import styled, { css } from 'styled-components'
 import { dialogActions } from './gameDialog'
 import { primaryButton, secondaryButton } from './controls'
-import { colors, focus, motion, radii, ring, spacing, touchTarget, typography } from './tokens'
+import { colors, focus, motion, opacity, radii, ring, spacing, touchTarget, typography } from './tokens'
 
 const dialogTitle = css`
   margin: ${spacing[3]} 0;
@@ -225,7 +225,78 @@ export const ResultBarContainer = styled.div`
 /** Wraps the board so the reconnection veil can cover exactly it. */
 export const BoardArea = styled.div`
   position: relative;
+  display: grid;
+  gap: ${spacing[3]};
   min-width: 0;
+
+  .board-wrap {
+    position: relative;
+    min-width: 0;
+    transition: opacity ${motion.fast} ease;
+  }
+
+  &[data-dimmed='true'] .board-wrap > :first-child {
+    opacity: ${opacity.dimmed};
+  }
+
+  /* Cards focused by keyboard scroll clear of the sticky inactivity banner. */
+  .board-wrap button {
+    scroll-margin-top: calc(var(--inactivity-height, 0px) + ${spacing[3]});
+  }
+
+  .inactivity {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    flex-wrap: wrap;
+    gap: ${spacing[1]} ${spacing[3]};
+    align-items: center;
+    justify-content: space-between;
+    padding: ${spacing[3]} ${spacing[4]};
+    color: ${colors.text};
+    background: ${colors.dangerBg};
+    border: 1px solid ${colors.danger};
+    border-radius: ${radii.control};
+  }
+
+  .turn-pill,
+  .intro-pill {
+    display: inline-flex;
+    gap: ${spacing[2]};
+    align-items: center;
+    justify-self: center;
+    padding: ${spacing[1]} ${spacing[4]};
+    color: ${colors.text};
+    background: ${colors.surface};
+    border: 1px solid ${colors.border};
+    border-radius: ${radii.pill};
+    font-weight: ${typography.weight.semibold};
+  }
+
+  .intro-pill {
+    animation: intro-in ${motion.fast} ease-out;
+  }
+
+  @keyframes intro-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  .dot {
+    width: ${spacing[2]};
+    height: ${spacing[2]};
+    border-radius: ${radii.pill};
+
+    &[data-player='you'] {
+      background: ${colors.player1};
+    }
+
+    &[data-player='rival'] {
+      background: ${colors.player2};
+    }
+  }
 
   .veil {
     position: absolute;
@@ -269,8 +340,13 @@ export const BoardArea = styled.div`
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .dots span {
+    .dots span,
+    .intro-pill {
       animation: none;
+    }
+
+    .board-wrap {
+      transition: none;
     }
   }
 `

@@ -1,12 +1,13 @@
 import { REMATCH_OFFER_TTL_MS, type Difficulty } from '@memory-game/game'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useRoomTitle } from '../../hooks/useRoomTitle'
 import { useRematchWait } from '../../hooks/useRematchWait'
 import { useRoomAnnouncements } from '../../hooks/useRoomAnnouncements'
 import { useScreenFocus } from '../../hooks/useScreenFocus'
 import { useServerNow } from '../../hooks/useServerNow'
 import { useVersusGame } from '../../hooks/useVersusGame'
 import type { TranslationStrings } from '../../i18n/translations'
-import { BoardArea, Toast } from '../../styles/roomDialogs'
+import { Toast } from '../../styles/roomDialogs'
 import { RoomLayout } from '../../styles/versus'
 import { describeFailure, fromVersusFailure, toFailure, type Failure } from '../../versus/failureMessage'
 import type { VersusSocket } from '../../versus/socketClient'
@@ -17,8 +18,9 @@ import ResultDialog from './ResultDialog'
 import RoomClosureDialog from './RoomClosureDialog'
 import { isActivePhase, nicknameOf, pickCountdown, resultActions, secondsUntil } from './roomLogic'
 import Scoreboard from './Scoreboard'
+import { useRematchIntro } from './useRematchIntro'
 import { useRoomPresentation } from './useRoomPresentation'
-import VersusBoard from './VersusBoard'
+import RoomBoardArea from './RoomBoardArea'
 
 interface VersusRoomProps {
   strings: TranslationStrings
@@ -227,9 +229,15 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
     if (room.startBlockedReason) alert = t.catalogInsufficient
   } else if (room.phase === 'finished' && room.rematch.state === 'accepted' && !resultBar) {
     status = inline(t.rematchStarting)
-  } else if (countdown?.kind === 'inactivity') {
-    status = inline(room.turn === room.you ? t.inactivityYou : t.inactivityOther(nicknameOf(room, room.turn)), true)
   }
+
+  const inactivityWarning =
+    room && isActivePhase(room) && room.phase !== 'paused' && countdown?.kind === 'inactivity' && seconds !== null
+      ? { text: room.turn === room.you ? t.inactivityYou : t.inactivityOther(nicknameOf(room, room.turn)), seconds }
+      : null
+  const starter = useRematchIntro(room)
+  const introText = room && starter ? (starter.seat === room.you ? t.rematchIntroYou : t.rematchIntro(starter.nickname)) : null
+  useRoomTitle(room, strings)
 
   // A finished room rebuilt by the server (after the retention, or on another process) has no board: only its result.
   const showBoard = room !== null && (isActivePhase(room) || (room.phase === 'finished' && room.board.length > 0))
@@ -294,7 +302,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
           </button>
         </div>
       </section>
-      {room && room.players.length > 0 && room.phase !== 'cancelled' && room.phase !== 'expired' && <Scoreboard room={room} t={t} />}
+      {room && !showBoard && room.players.length > 0 && room.phase !== 'cancelled' && room.phase !== 'expired' && <Scoreboard room={room} t={t} />}
       {resultBar && room && actions && (
         <ResultBar
           room={room}
@@ -310,27 +318,17 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
         />
       )}
       {showBoard && (
-        <BoardArea>
-          <VersusBoard
-            room={room}
-            difficulty={room.difficulty}
-            t={t}
-            cardNames={strings.cardNames}
-            canFlip={canFlip}
-            boardRef={boardRef}
-            onFlip={index => void flip(index)}
-          />
-          {reconnecting && (
-            <div className='veil' role='status'>
-              <span>{t.reconnecting}</span>
-              <span className='dots' aria-hidden='true'>
-                <span />
-                <span />
-                <span />
-              </span>
-            </div>
-          )}
-        </BoardArea>
+        <RoomBoardArea
+          room={room}
+          t={t}
+          cardNames={strings.cardNames}
+          canFlip={canFlip}
+          boardRef={boardRef}
+          onFlip={index => void flip(index)}
+          reconnecting={reconnecting}
+          inactivity={inactivityWarning}
+          intro={introText}
+        />
       )}
       {(room === null || room.phase === 'waiting') && waitingExtras}
       {room && activeDialog === 'pause' && (

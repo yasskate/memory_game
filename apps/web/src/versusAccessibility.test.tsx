@@ -140,8 +140,8 @@ describe('focus and keyboard', () => {
     vi.setSystemTime(Date.parse(SERVER_NOW))
     const deadlines = { inactivityWarningAt: at(-1), inactivityForfeitAt: at(60) }
     const other = await mountRoom('es', roomView({ turn: 1, deadlines }))
-    expect(within(other.container.querySelector<HTMLElement>('.panel')!).getByText(/Zorro lleva un rato sin jugar/)).toBeInTheDocument()
+    expect(within(other.container.querySelector<HTMLElement>('[data-inactivity]')!).getByText(/Zorro lleva un rato sin jugar/)).toBeInTheDocument()
     const mine = await mountRoom('es', roomView({ turn: 0, deadlines }))
-    expect(within(mine.container.querySelector<HTMLElement>('.panel')!).getByText(/Llevas un rato sin jugar/)).toBeInTheDocument()
+    expect(within(mine.container.querySelector<HTMLElement>('[data-inactivity]')!).getByText(/Llevas un rato sin jugar/)).toBeInTheDocument()
   })
 })
