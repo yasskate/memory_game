@@ -1,6 +1,6 @@
 # Plan de implementación: experiencia de la sala 1 vs 1
 
-**Estado:** propuesto; pendiente de aprobación de los cambios al sistema de diseño del PR 1 (2026-12-23).  
+**Estado:** aprobado; el usuario aprobó el sistema de diseño del PR 1 el 2026-12-23.  
 **Autor:** Codex, rol de planificación.
 
 ## Objetivo y alcance
@@ -173,3 +173,4 @@ Esta sección prevalece sobre el resto del plan.
 7. **Decisión 3 aceptada**: el aviso "¡Revancha! Empieza X" no bloquea jugadas; la inactividad la mide el servidor.
 8. **Duraciones y opacidades como tokens** (`motion.dialog`, `motion.toast`, `motion.resultDelay`, `motion.rematchIntro`, `opacity.dimmed`, `opacity.disabled`, `typography.size.score`, `ring.*`), añadidos en el PR 2 con `tokens.test.ts`. El literal `220ms` de `styles/winDialog.ts` pasa a `motion.dialog`.
 9. **El reto nuevo usa la dificultad de la partida**, pero si la ruta llega del historial sin dificultad o con una inválida, cae a la de solitario como hoy (prueba en `route.test.ts`).
+10. **Solo un abandono voluntario pierde al instante** (decisión del usuario, 2026-12-23). Únicamente "Abandonar la partida" (pausa) y "Salir de la sala" confirmado envían `room:leave`. Perder la red, cerrar o recargar la pestaña, el botón Atrás del navegador o navegar a otra pantalla de la app solo desconectan el socket: la partida se pausa y hay 60 s de gracia para volver con el mismo enlace (regla 16). Hoy ya es así (el desmontaje de `useVersusGame` desconecta sin `room:leave`, y no hay manejador de `beforeunload`/`pagehide`); el PR 3 añade pruebas que lo fijan: desmontar la sala, cambiar de ruta y perder la conexión durante una partida activa nunca emiten `room:leave`. No se añade `beforeunload` ni `pagehide` que envíe `room:leave`.

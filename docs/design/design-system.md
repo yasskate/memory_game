@@ -1,6 +1,6 @@
 # Sistema de diseño: Noche ártica
 
-Estado: **Aprobado** por el usuario el 2026-12-15, sobre el prototipo interactivo publicado como artefacto privado ("Memo Clash: prototipo de rediseño"). La sección "Sala 1 contra 1: avisos y diálogos" está **en propuesta** (2026-12-23) hasta que el usuario la apruebe.
+Estado: **Aprobado** por el usuario el 2026-12-15, sobre el prototipo interactivo publicado como artefacto privado ("Memo Clash: prototipo de rediseño"). La sección "Sala 1 contra 1: avisos y diálogos" fue aprobada el 2026-12-23.
 
 Esta guía rige toda la interfaz de `apps/web`. Reemplaza la regla anterior de "no hacer rediseños visuales": el rediseño ya está pedido y aprobado. Los cambios a esta guía se acuerdan con el usuario y se anotan al final, en "Historial".
 
@@ -75,7 +75,7 @@ Contraste medido (WCAG): sobre `bg`, `text` 15:1, `textMuted` 10:1, `textSubtle`
 
 ## Sala 1 contra 1: avisos y diálogos
 
-Propuesta del 2026-12-23 (plan `docs/plans/versus-ux-plan.md`). Regla general: **lo que detiene la partida o la cierra va en un diálogo centrado; lo que pide jugar va junto al tablero; lo pasajero va en un aviso breve.** Nunca hay más de un diálogo a la vez; la prioridad es cierre de sala > pausa > resultado.
+Aprobada el 2026-12-23 (plan `docs/plans/versus-ux-plan.md`). Regla general: **lo que detiene la partida o la cierra va en un diálogo centrado; lo que pide jugar va junto al tablero; lo pasajero va en un aviso breve.** Nunca hay más de un diálogo a la vez; la prioridad es cierre de sala > pausa > resultado.
 
 ### Tokens nuevos
 
@@ -97,7 +97,7 @@ No hay colores nuevos: se usan los existentes. El anillo y las barras de progres
 | Componente | Diseño y comportamiento |
 |---|---|
 | Diálogo base (`GameDialog`) | El del diálogo de victoria, compartido por solitario y 1 contra 1: `<dialog>` nativo con `showModal()`, velo `scrim`, panel `surface` con radio `dialog` y sombra `dialog`, ancho `min(100% - 2rem, 26rem)`, entrada `motion.dialog`, texto centrado. Foco inicial en la acción principal. Las acciones se apilan a 320 px y van en fila desde 30rem. |
-| Diálogo de pausa | Ícono de pausa (dos barras redondeadas, `textMuted`), título "Partida en pausa", texto actual ("X se desconectó. Si no vuelve a tiempo, perderá por abandono."), anillo con la cuenta de 60 s y el número dentro (cifra `figure`). **No se cierra** con Escape ni tocando fuera. Una sola acción, secundaria: "Abandonar la partida", que pide confirmación en el mismo diálogo ("Si sales, pierdes la partida") porque salir de una partida en curso da la victoria al rival. Se cierra solo al volver el rival. |
+| Diálogo de pausa | Ícono de pausa (dos barras redondeadas, `textMuted`), título "Partida en pausa", texto actual ("X se desconectó. Si no vuelve a tiempo, perderá por abandono."), anillo con la cuenta de 60 s y el número dentro (cifra `figure`). **No se cierra** con Escape ni tocando fuera. Una sola acción, secundaria: "Abandonar la partida", que pide confirmación en el mismo diálogo ("Si sales, pierdes la partida") porque salir a propósito de una partida en curso da la victoria al rival. Perder la conexión o cerrar la pestaña no es salir: pausa la partida y el jugador puede volver durante la gracia. Se cierra solo al volver el rival. |
 | Aviso breve (toast) | Píldora `surface` con borde `border`, arriba al centro de la sala, texto `text`; dura `motion.toast` y entra con desvanecimiento. Solo informa ("¡X volvió!"), nunca lleva acciones ni toma el foco. |
 | Diálogo de resultado | Ícono según el desenlace: victoria (el del solitario), derrota (círculo `textSubtle` con una carta boca abajo), empate (dos cartas iguales en `accent`). Título: "¡Ganaste!", "Ganó X: ¡la próxima es tuya!" o "Empate". Marcador grande `score` con tu cifra en `player1`, la del rival en `player2` y los nombres debajo con su inicial (el color nunca va solo). Debajo, por jugador: parejas y movimientos; luego duración y movimientos totales; si hubo abandono, la causa. Acciones: principal (revancha o reto nuevo, ver tabla), secundaria "Ver tablero" (Escape hace lo mismo) y terciaria "Volver al inicio" (botón de texto). |
 | Oferta de revancha | Dentro del diálogo de resultado, bajo el marcador: "X quiere la revancha", barra de progreso de 4 px (`accent`, píldora) que se vacía en 30 s, y "Aceptar" (principal) / "Rechazar" (secundario). Si el jugador había cerrado el diálogo, la oferta lo vuelve a abrir. Quien pidió la revancha ve "Esperando la respuesta de X" con la misma barra. |
@@ -150,4 +150,4 @@ El diálogo se anuncia por su título y descripción al abrirse; la región `ari
 ## Historial
 
 - 2026-12-15: versión inicial aprobada.
-- 2026-12-23: propuesta "Sala 1 contra 1: avisos y diálogos" (pendiente de aprobación).
+- 2026-12-23: aprobada la sección "Sala 1 contra 1: avisos y diálogos".
