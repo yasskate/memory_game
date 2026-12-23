@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { loadProgress, PROGRESS_STORAGE_KEY, saveProgress } from './progressStorage'
+import { loadProgress, loadSoundEnabled, PROGRESS_STORAGE_KEY, saveProgress, saveSoundEnabled, SOUND_STORAGE_KEY } from './progressStorage'
 
 const memoryStorage = (initial?: string) => {
   const values = new Map<string, string>(initial === undefined ? [] : [[PROGRESS_STORAGE_KEY, initial]])
@@ -53,5 +53,33 @@ describe('progressStorage', () => {
     expect(loadProgress(null).difficulty).toBe('medium')
     expect(loadProgress(throwingStorage).difficulty).toBe('medium')
     expect(() => saveProgress(loadProgress(null), throwingStorage)).not.toThrow()
+  })
+})
+
+describe('sound setting', () => {
+  it('is on by default', () => {
+    expect(loadSoundEnabled(memoryStorage())).toBe(true)
+    expect(loadSoundEnabled(null)).toBe(true)
+  })
+
+  it('round-trips under its own key, without touching the progress', () => {
+    const storage = memoryStorage()
+    saveSoundEnabled(false, storage)
+    expect(storage.values.get(SOUND_STORAGE_KEY)).toBe('off')
+    expect(storage.values.has(PROGRESS_STORAGE_KEY)).toBe(false)
+    expect(loadSoundEnabled(storage)).toBe(false)
+    saveSoundEnabled(true, storage)
+    expect(loadSoundEnabled(storage)).toBe(true)
+  })
+
+  it.each(['maybe', '', '{"on":false}', 'null'])('falls back to on for corrupted data: %s', raw => {
+    const storage = memoryStorage()
+    storage.values.set(SOUND_STORAGE_KEY, raw)
+    expect(loadSoundEnabled(storage)).toBe(true)
+  })
+
+  it('keeps working when storage is blocked', () => {
+    expect(loadSoundEnabled(throwingStorage)).toBe(true)
+    expect(() => saveSoundEnabled(false, throwingStorage)).not.toThrow()
   })
 })

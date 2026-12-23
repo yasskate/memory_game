@@ -78,6 +78,10 @@ export interface VersusStrings {
   pairs: (count: number) => string
   moves: (count: number) => string
   yourTurn: string
+  /** Name of the sound button and the text of its two states. */
+  sound: string
+  soundOn: string
+  soundOff: string
   /** Tab title while the tab is hidden, by priority: pause, incoming rematch offer, my turn. */
   titlePaused: string
   titleRematch: string
@@ -309,6 +313,9 @@ export const translations: Record<Language, TranslationStrings> = {
       pairs: n => `${n} ${n === 1 ? 'pareja' : 'parejas'}`,
       moves: spanishMoves,
       yourTurn: 'Tu turno',
+      sound: 'Sonido',
+      soundOn: 'activado',
+      soundOff: 'silenciado',
       titlePaused: 'En pausa · Memo Clash',
       titleRematch: '¡Revancha! · Memo Clash',
       titleYourTurn: 'Tu turno · Memo Clash',
@@ -519,6 +526,9 @@ export const translations: Record<Language, TranslationStrings> = {
       pairs: n => `${n} ${n === 1 ? 'pair' : 'pairs'}`,
       moves: englishMoves,
       yourTurn: 'Your turn',
+      sound: 'Sound',
+      soundOn: 'on',
+      soundOff: 'off',
       titlePaused: 'Paused · Memo Clash',
       titleRematch: 'Rematch! · Memo Clash',
       titleYourTurn: 'Your turn · Memo Clash',

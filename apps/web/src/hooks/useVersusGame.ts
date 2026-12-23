@@ -37,6 +37,16 @@ import type { VersusSocket } from '../versus/socketClient'
  * if `connected` is still true before the ping expires) with an ack timeout, and every in-flight command
  * settles with a local `disconnected` result when the connection drops, the hook unmounts or the socket changes.
  */
+/** A moment worth a sound, found as the state is received (before React batches renders). */
+export type RoomCue = 'pause' | 'offer' | 'turn'
+
+/** A cue with the match it belongs to and its place in the order of reception. */
+export interface ReceivedCue {
+  cue: RoomCue
+  matchId: string
+  index: number
+}
+
 export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'disconnected'
 
 type QuotaLimit = Extract<z.infer<typeof joinAckSchema>, { error: 'quota-exceeded' }>['limit']
@@ -105,6 +115,14 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
 
   /** My offer was declined: when it was received, so a local wait can start. Tracked at receipt, not at render. */
   const [rematchRejectedMine, setRematchRejectedMine] = useState<{ matchId: string; at: number } | null>(null)
+  /** Cues found at receipt and not yet taken; `cueSeq` says when there are new ones. */
+  const pendingCuesRef = useRef<ReceivedCue[]>([])
+  const cueCountRef = useRef(0)
+  const [cueSeq, setCueSeq] = useState(0)
+  /** The latest state received (even a repeat), the offer last cued, and whether the next state is a snapshot after (re)connecting. */
+  const lastReceivedRef = useRef<RoomView | null>(null)
+  const cuedOfferRef = useRef<string | null>(null)
+  const resyncRef = useRef(true)
   /** Match in which my rematch offer is out (my request was acknowledged, or a received state showed it). */
   const offerOutRef = useRef<string | null>(null)
 
@@ -347,6 +365,28 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
       attempt(0)
     }
 
+    /** Cues from the transition between this state and the previous one of the same match. A snapshot (the first state of a connection) makes none. */
+    const trackCues = (next: RoomView) => {
+      const last = lastReceivedRef.current
+      const before = last?.matchId === next.matchId ? last : null
+      if (before && next.version < before.version) return
+      lastReceivedRef.current = next
+      const offerId = next.phase === 'finished' && next.rematch.state === 'offered' && next.rematch.offeredBy !== next.you ? next.rematch.offerId : null
+      const newOffer = offerId !== null && offerId !== cuedOfferRef.current
+      if (offerId !== null) cuedOfferRef.current = offerId
+      const snapshot = resyncRef.current
+      resyncRef.current = false
+      if (snapshot || before?.version === next.version) return
+      const cues: RoomCue[] = []
+      if (next.phase === 'paused' && before !== null && before.phase !== 'paused') cues.push('pause')
+      if (newOffer) cues.push('offer')
+      const started = before === null && last?.phase === 'finished' && last.rematch.state === 'accepted' && last.rematch.next.matchId === next.matchId
+      if (next.phase === 'playing' && next.turn === next.you && (started || (before !== null && (before.phase === 'waiting' || before.turn !== next.turn)))) cues.push('turn')
+      if (cues.length === 0) return
+      pendingCuesRef.current.push(...cues.map(cue => ({ cue, matchId: next.matchId, index: cueCountRef.current++ })))
+      setCueSeq(n => n + 1)
+    }
+
     /** Follows who has an offer out as each state is received, so batching renders cannot hide it. */
     const trackOffer = (next: RoomView) => {
       if (offerOutRef.current !== null && offerOutRef.current !== next.matchId) offerOutRef.current = null
@@ -376,6 +416,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
         return
       }
       if (next.code !== desired.code) return
+      trackCues(next)
       const current = roomRef.current
       const sameMatch = current !== null && current.matchId === next.matchId
       // Versions only mean something within one match; a successor restarts them.
@@ -419,6 +460,7 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     const onDisconnect = () => {
       // Before any reconnection: nothing Socket.IO buffered may reach the new connection.
       socket.sendBuffer.length = 0
+      resyncRef.current = true
       setConnection('disconnected')
       settleAll()
     }
@@ -550,6 +592,10 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
   const respondRematch = (offerId: string, accept: boolean) =>
     withRoom(matchId => send('rematch:respond', { matchId, offerId, accept }, rematchAckSchema, COMMAND_ACK_TIMEOUT_MS))
 
+  /** The cues received since the last call that belong to the current match (an older match's are stale). */
+  const takeCues = useCallback(() => pendingCuesRef.current.splice(0).filter(received => received.matchId === roomRef.current?.matchId), [])
+  /** How many cues have been received so far: a setting change at this point governs the cues after it. */
+  const cueCount = useCallback(() => cueCountRef.current, [])
   const phase: RoomPhase | null = room?.phase ?? null
   return {
     /** Waiting for a room another process serves (`moved`); not a failure, and independent of `connection`. */
@@ -568,6 +614,11 @@ export function useVersusGame({ socket }: UseVersusGameOptions) {
     /** The successor of an accepted rematch (the hook joins it on its own). */
     successor,
     rematchRejectedMine,
+    /** Bumps when `takeCues` has something new. */
+    cueSeq,
+    /** The cues found at receipt since the last call. */
+    takeCues,
+    cueCount,
     join,
     flip,
     leave,
