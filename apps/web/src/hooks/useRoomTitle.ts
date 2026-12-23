@@ -1,7 +1,7 @@
 import type { RoomView } from '@memory-game/game'
 import { useEffect, useState } from 'react'
 import type { TranslationStrings } from '../i18n/translations'
-import { setTitleNotice } from '../utils/documentTitle'
+import { clearTitleNotice, setTitleNotice } from '../utils/documentTitle'
 
 const useTabHidden = () => {
   const [hidden, setHidden] = useState(() => document.hidden)
@@ -30,10 +30,7 @@ export function useRoomTitle(room: RoomView | null, strings: TranslationStrings)
   const normal = strings.documentTitle
   useEffect(() => {
     if (title === null) return
-    setTitleNotice(title, normal)
-    return () => {
-      // Only if the title is still ours: a newer screen may have set its own.
-      if (document.title === title) setTitleNotice(null, normal)
-    }
+    const token = setTitleNotice(title, normal)
+    return () => clearTitleNotice(token)
   }, [title, normal])
 }

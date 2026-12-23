@@ -1,6 +1,7 @@
 import type { RoomView } from '@memory-game/game'
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setNormalTitle } from './utils/documentTitle'
 import { mountRoom, NEXT_ID, roomView, SERVER_NOW, withCards } from './test/versusRoom'
 
 const at = (seconds: number) => new Date(Date.parse(SERVER_NOW) + seconds * 1000).toISOString()
@@ -132,6 +133,9 @@ describe('tab title', () => {
     document.title = 'Otra pantalla'
     second.unmount()
     expect(document.title).toBe('Otra pantalla')
+    // The superseded notice is gone for good: a later normal title is not replaced by it.
+    setNormalTitle('Memo Clash')
+    expect(document.title).toBe('Memo Clash')
   })
 })
 
