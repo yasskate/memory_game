@@ -128,4 +128,16 @@ describe('feedback player', () => {
     throwing.unlock()
     expect(() => throwing.stop()).not.toThrow()
   })
+
+  it('keeps a context whose resume throws synchronously: it is retried on the next gesture and closed on dispose', () => {
+    const { context } = fakeContext({ state: 'suspended', resume: vi.fn(() => { throw new Error('sync') }) })
+    const factory = vi.fn(() => context)
+    const player = createFeedbackPlayer({ audioContext: factory, vibrate: null })
+    expect(() => player.unlock()).not.toThrow()
+    expect(() => player.unlock()).not.toThrow()
+    expect(factory).toHaveBeenCalledTimes(1)
+    expect(context.resume).toHaveBeenCalledTimes(2)
+    player.dispose()
+    expect(context.close).toHaveBeenCalledTimes(1)
+  })
 })

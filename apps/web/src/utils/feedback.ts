@@ -52,9 +52,15 @@ export function createFeedbackPlayer(env: FeedbackEnv = browserEnv()): FeedbackP
   const ensure = () => {
     try {
       context ??= env.audioContext()
-      if (context?.state === 'suspended') void context.resume().catch(() => {})
     } catch {
       context = null
+      return
+    }
+    // A failing resume keeps the context: the next gesture retries it, and dispose still closes it.
+    try {
+      if (context?.state === 'suspended') void context.resume().catch(() => {})
+    } catch {
+      // Retried on the next gesture.
     }
   }
 
