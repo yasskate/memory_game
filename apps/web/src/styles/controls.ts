@@ -1,5 +1,5 @@
 import { css } from 'styled-components'
-import { colors, focus, motion, radii, spacing, touchTarget, typography } from './tokens'
+import { colors, focus, motion, opacity, radii, spacing, touchTarget, typography } from './tokens'
 
 /** Shared look of every button; variants below add the colors. Interactive targets are at least 44px. */
 const buttonBase = css`
@@ -33,7 +33,7 @@ const buttonBase = css`
 
   &:disabled {
     cursor: default;
-    opacity: 0.45;
+    opacity: ${opacity.disabled};
   }
 
   @media (prefers-reduced-motion: reduce) {

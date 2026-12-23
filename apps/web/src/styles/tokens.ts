@@ -42,6 +42,8 @@ export const typography = {
     body: '16px',
     control: '15px',
     label: '12px',
+    /** Result score ("8 – 5"), weight 800, tabular numbers. */
+    score: 'clamp(40px, 9vw, 56px)',
   },
   weight: { regular: 400, medium: 500, semibold: 600, extrabold: 800 },
   lineHeight: { text: 1.5, display: 1.05, tight: 1 },
@@ -79,6 +81,26 @@ export const motion = {
   flipEasing: 'cubic-bezier(.4, 0, .2, 1)',
   shake: '320ms',
   pressScale: 0.97,
+  /** Entrance of any dialog (duration and easing). */
+  dialog: '220ms ease-out',
+  /** Time the brief toast stays visible. */
+  toast: '3000ms',
+  /** Wait between the last pair and the result dialog. */
+  resultDelay: '800ms',
+  /** Duration of the "rematch started" notice. */
+  rematchIntro: '3000ms',
+} as const
+
+export const opacity = {
+  /** Board when it is not your turn. */
+  dimmed: 0.6,
+  disabled: 0.45,
+} as const
+
+/** Countdown ring of the pause dialog. */
+export const ring = {
+  size: '96px',
+  stroke: '6px',
 } as const
 
 export const focus = {

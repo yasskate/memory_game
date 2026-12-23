@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { colors, focus, motion, radii, shadows, spacing, typography } from './tokens'
+import { colors, focus, motion, opacity, radii, ring, shadows, spacing, typography } from './tokens'
 
 describe('design tokens (docs/design/design-system.md)', () => {
   it('defines the approved palette, including the phase 5 player colors', () => {
@@ -27,5 +27,17 @@ describe('design tokens (docs/design/design-system.md)', () => {
     expect(shadows.dialog).toBe('0 24px 60px rgba(0,0,0,.5)')
     expect(motion).toMatchObject({ fast: '150ms', flip: '450ms', shake: '320ms' })
     expect(focus).toMatchObject({ width: '3px', offset: '3px', color: colors.text })
+  })
+
+  it('defines the 1 vs 1 dialog tokens', () => {
+    expect(typography.size.score).toBe('clamp(40px, 9vw, 56px)')
+    expect(motion).toMatchObject({
+      dialog: '220ms ease-out',
+      toast: '3000ms',
+      resultDelay: '800ms',
+      rematchIntro: '3000ms',
+    })
+    expect(opacity).toEqual({ dimmed: 0.6, disabled: 0.45 })
+    expect(ring).toEqual({ size: '96px', stroke: '6px' })
   })
 })
