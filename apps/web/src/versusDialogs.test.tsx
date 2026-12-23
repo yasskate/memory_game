@@ -293,3 +293,19 @@ describe('the leave confirmation belongs to one match', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })
+
+describe('the return notice ends with the match', () => {
+  it.each([
+    ['finished', { phase: 'finished' as const, result: { kind: 'draw' as const }, summary: { durationMs: 1000, totalMoves: 2 } }],
+    ['cancelled', { phase: 'cancelled' as const, cancelReason: 'both-absent' as const }],
+    ['expired', { phase: 'expired' as const }],
+  ])('is dropped when the room becomes %s right after the resume', async (_name, ending) => {
+    fakeClock()
+    const { push } = await mountRoom('es', roomView())
+    push(paused())
+    push(roomView({ version: 3 }))
+    expect(screen.getByText('¡Zorro volvió!')).toBeInTheDocument()
+    push(roomView({ version: 4, ...ending }))
+    expect(screen.queryByText('¡Zorro volvió!')).not.toBeInTheDocument()
+  })
+})

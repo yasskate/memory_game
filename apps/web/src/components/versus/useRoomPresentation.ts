@@ -1,7 +1,7 @@
 import type { RoomView } from '@memory-game/game'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { motion } from '../../styles/tokens'
-import { nicknameOf } from './roomLogic'
+import { isActivePhase, nicknameOf } from './roomLogic'
 
 /** The one modal the room shows. Priority: closure > pause (> result, added with the result dialog). */
 export type ActiveDialog = 'closure' | 'pause' | null
@@ -22,7 +22,7 @@ export function useRoomPresentation(room: RoomView | null, boardRef: RefObject<H
   useEffect(() => {
     const before = previous.current
     previous.current = room ? { matchId: room.matchId, phase: room.phase, absent: room.phase === 'paused' ? absentNickname(room) : '' } : null
-    if (!room || room.phase === 'paused' || (before !== null && before.matchId !== room.matchId)) {
+    if (!room || !isActivePhase(room) || room.phase === 'paused' || (before !== null && before.matchId !== room.matchId)) {
       setReturned(null)
       return
     }
