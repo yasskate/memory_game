@@ -156,7 +156,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
     else leaveRoom()
   }
 
-  const { seconds: rematchWait, markOffered } = useRematchWait(room)
+  const rematchWait = useRematchWait(room?.matchId, versus.rematchRejectedMine)
   const actions = room?.phase === 'finished' ? resultActions(room, t, rematchWait, onCreateChallenge !== undefined) : null
   // A new challenge from the result: the finished match is left first, then the create screen opens.
   const createNewChallenge = () => {
@@ -165,17 +165,6 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
     releaseToken.current += 1
     leave()
     onCreateChallenge(difficulty)
-  }
-
-  // My request, once acknowledged, means an offer of mine is out for this match (see `useRematchWait`).
-  const requestAgain = () => {
-    const matchId = room?.matchId
-    command(() =>
-      requestRematch().then(result => {
-        if (result.ok && matchId) markOffered(matchId)
-        return result
-      }),
-    )
   }
 
   const createOwn = async () => {
@@ -315,7 +304,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
           error={rematchMessage}
           actions={actions}
           onCreate={createNewChallenge}
-          onRequest={requestAgain}
+          onRequest={() => command(requestRematch)}
           onAccept={offerId => command(() => respondRematch(offerId, true))}
           onOpen={openResult}
         />
@@ -363,7 +352,7 @@ const VersusRoom = ({ strings, code, socket, onLeave, waitingExtras, releaseRese
           onCreate={createNewChallenge}
           busy={rematchBusy}
           error={rematchMessage}
-          onRequest={requestAgain}
+          onRequest={() => command(requestRematch)}
           onRespond={(offerId, accept) => command(() => respondRematch(offerId, accept))}
           onClose={closeResult}
           onHome={leaveRoom}

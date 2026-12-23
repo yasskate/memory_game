@@ -191,4 +191,39 @@ describe('review fixes', () => {
     push(finished({ version: 3, rematch: { state: 'rejected' } }))
     expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pedir otra vez (30 s)' })).toBeDisabled()
   })
+
+  it('does not start a wait when my offer expired, the rival offered and I declined, all delivered in one batch', async () => {
+    fakeClock()
+    const { socket } = await mountRoom('es', finished({ version: 1 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pedir revancha' }))
+    await act(async () => socket.emitsOf('rematch:request')[0]!.ack!({ ok: true, next: null }))
+    act(() => {
+      socket.serverEmit('room:state', finished({ version: 2, rematch: { state: 'expired' } }))
+      socket.serverEmit('room:state', offer(1, 3))
+      socket.serverEmit('room:state', finished({ version: 4, rematch: { state: 'rejected' } }))
+    })
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pedir otra vez' })).toBeEnabled()
+  })
+
+  it('starts the wait from my own offer seen in a state after a reconnection, with no ack in this lifetime', async () => {
+    fakeClock()
+    const { socket } = await mountRoom('es', finished({ version: 1 }))
+    act(() => {
+      socket.serverEmit('room:state', offer(0, 2))
+      socket.serverEmit('room:state', finished({ version: 3, rematch: { state: 'rejected' } }))
+    })
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pedir otra vez (30 s)' })).toBeDisabled()
+  })
+
+  it('does not carry an offer of one match into the next', async () => {
+    fakeClock()
+    const { socket } = await mountRoom('es', finished({ version: 1 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pedir revancha' }))
+    await act(async () => socket.emitsOf('rematch:request')[0]!.ack!({ ok: true, next: null }))
+    act(() => {
+      socket.serverEmit('room:state', finished({ matchId: NEXT_ID, version: 1 }))
+      socket.serverEmit('room:state', finished({ matchId: NEXT_ID, version: 2, rematch: { state: 'rejected' } }))
+    })
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Pedir otra vez' })).toBeEnabled()
+  })
 })
